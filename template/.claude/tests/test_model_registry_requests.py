@@ -3,7 +3,11 @@ ARM-T11-HAIKU55-r1.progress.jsonl: first message below and above 100k, all repea
 content and wire_tool_inputs removed. Record keeps only pricing/timing fields.
 """
 import copy
+import contextlib
+import io
+import os
 import json
+from unittest.mock import patch
 import sys
 import tempfile
 import unittest
@@ -94,8 +98,7 @@ class RequestPricingTests(unittest.TestCase):
 
     def test_sidecar_record_writer_prices_progress_and_marks_basis(self):
         import os
-        import subprocess
-        import sidecar_launch
+        import run_record
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / 'registry.json').write_text(json.dumps(self.data))
@@ -113,29 +116,14 @@ class RequestPricingTests(unittest.TestCase):
                          cacheCreationInputTokens=self.rec['cacheWriteTokens'])
             (root / 'raw.json').write_text(json.dumps(result))
             (root / 'run.progress.jsonl').write_text((FIX / 'haiku55.progress.jsonl').read_text())
-            script = root / 'writer.sh'
-            script.write_text('''set -euo pipefail
-source "$COMMON"
-SC_RECORD="$FIXTURE/run.record.json"
-SC_LEDGER="$FIXTURE/ledger.jsonl"
-SC_LEDGER_DEFAULT="$FIXTURE/default.jsonl"
-SC_WORKDIR="$FIXTURE"
-SC_MODEL="$MODEL"
-SC_TRANSPORT="anthropic"
-SC_COST_MODEL="plan-quota"
-SC_REGISTRY_CLI="$REGISTRY"
-SC_RECORD_PARSER="claude"
-SC_PROGRESS="$FIXTURE/run.progress.jsonl"
-SC_LABEL="tier-fixture"
-sc_write_record "$(< "$FIXTURE/raw.json")" 0
-''', newline='\n')
-            env = dict(os.environ, COMMON=(ROOT / '.claude/scripts/lib/sidecar_common.sh').as_posix(),
-                       FIXTURE=root.as_posix(), MODEL=MODEL,
-                       REGISTRY=(ROOT / '.claude/tools/model_registry.py').as_posix(),
-                       HARNESS_MODEL_REGISTRY=str(root / 'registry.json'))
-            proc = subprocess.run([sidecar_launch.git_bash(), str(script)], env=env,
-                                  capture_output=True, text=True, timeout=60)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
+            with patch.dict(os.environ, HARNESS_MODEL_REGISTRY=str(root / 'registry.json')), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                run_record.write({'rec': str(root / 'run.record.json'), 'model': MODEL, 'rc': '0',
+                                  'transport': 'anthropic', 'costmodel': 'plan-quota', 'effort': '', 'hb': '',
+                                  'hs': '', 'stall': '', 'maxout': '', 'label': 'tier-fixture',
+                                  'ledger': str(root / 'ledger.jsonl'),
+                                  'ledger_default': str(root / 'default.jsonl'),
+                                  'progress': str(root / 'run.progress.jsonl')}, (root / 'raw.json').read_text())
             rec = json.loads((root / 'run.record.json').read_text())
             self.assertEqual(rec['costTierBasis'], 'per-request (stream-partial-output)')
             self.assertAlmostEqual(rec['costUSD'], self.expected, places=6)

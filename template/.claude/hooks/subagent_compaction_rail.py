@@ -31,7 +31,7 @@ import json
 import os
 import sys
 
-from _compaction_rail import SUBAGENT_RESUME, rail_text, selected_rail
+from _compaction_rail import SUBAGENT_RESUME, rail_text
 from _hook_state import (clear_compaction_keys, is_subagent_payload, mark_parent_precompact,
                          mark_subagent_precompact, skill_in_context, subagent_precompact)
 
@@ -45,7 +45,7 @@ def main() -> int:
         if not sidecar:
             if is_subagent_payload(payload):
                 mark_subagent_precompact(session_id)
-                print(rail_text(selected_rail(os.environ), "subagent"))
+                print(rail_text("subagent"))
             else:
                 mark_parent_precompact(session_id)
     elif payload.get("source") == "compact":

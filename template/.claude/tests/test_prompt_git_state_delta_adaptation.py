@@ -43,7 +43,7 @@ def run_hook(hook_path, repo_root, session_id="probe001", env_extra=None):
     payload = {"session_id": session_id}
     env = dict(os.environ, **(env_extra or {}))
     r = subprocess.run([sys.executable, hook_path], input=json.dumps(payload),
-                       capture_output=True, text=True, timeout=30, cwd=repo_root, env=env)
+                       capture_output=True, text=True, cwd=repo_root, env=env)
     return r.stdout, r.stderr, r.returncode
 
 

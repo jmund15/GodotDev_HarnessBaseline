@@ -5,6 +5,9 @@
   "familyIssuers": {"opus": "Anthropic", "sonnet": "Anthropic", "haiku": "Anthropic", "fable": "Anthropic", "sol": "OpenAI", "luna": "OpenAI", "astra": "OpenAI", "terra": "OpenAI", "flash": "DeepSeek", "pro": "DeepSeek", "deepseek-flash-vision-exp": "DeepSeek", "grok": "xAI", "muse": "Meta", "muse-spark-contributor": "Meta", "kimi": "Moonshot AI", "kimi-code": "Moonshot AI", "glm": "Z.ai", "glm-flash": "Z.ai", "qwen-flash": "Alibaba", "qwen-max": "Alibaba", "qwen-plus": "Alibaba", "mimo": "Xiaomi", "mimo-flash": "Xiaomi", "mimo-pro": "Xiaomi", "hy": "Tencent", "hy3": "Tencent", "hy-preview": "Tencent", "minimax": "MiniMax", "longcat": "Meituan", "longcat-preview-free": "Meituan", "step-preview-free": "StepFun", "nemotron-ultra": "NVIDIA", "lightning": "NVIDIA", "ling": "Ant Group"},
   "transports": {
     "deepseek": {
+      "apiMode": "messages",
+      "defaultModel": "flash",
+      "credentialEnv": "ANTHROPIC_AUTH_TOKEN",
       "imageRoute": {"state": "unverified"},
       "baseUrl": "https://api.deepseek.com/anthropic",
       "credentialVar": "DEEPSEEK_API_KEY",
@@ -14,7 +17,6 @@
         "kind": "balance",
         "timeoutSeconds": 15
       },
-      "launcher": ".claude/scripts/deepseek_sidecar.sh",
       "costModel": "marginal-usd",
       "pricingSchedule": {
         "offPeakMultiplier": 0.5,
@@ -35,6 +37,8 @@
       }
     },
     "codex": {
+      "proxy": "codex",
+      "defaultModel": "luna",
       "imageRoute": {"state": "unverified"},
       "_comment": "OpenAI Codex, billed against a ChatGPT Plus plan — NOT an OpenAI API key, and unrelated to the failure_archaeology `codex/*` git branches. ONE launcher (2026-08-20): the proxy path, which runs the real `claude` binary against a local proxy translating Anthropic Messages traffic to the Codex backend, so the full .claude harness applies. The former `codex exec` launcher stub was retired (it passed the prompt as argv — dies on the Windows command-line length limit — and its child loaded none of .claude), then deleted (2026-09-14); git history at the pre-retirement tag point (fix(sidecar) 26393ee81) still has it. Proxy is raine/claude-code-proxy v0.1.35 — caixiaoshun/claudex v1.0.0 was tested and REJECTED: its Anthropic->OpenAI tool-schema conversion emits invalid schemas (widens `required` to every property; adds `type:object` beside an `anyOf`), and all three tool-bearing E2E runs failed while the tools-disabled run passed.",
       "_limitsSource": "OpenAI's own models cache (~/.codex/models_cache.json, written by the Codex client from the backend), read 2026-09-22. Applies to every registered codex row: context_window 272000, max_context_window 872000, effective_context_window_percent 95. Each codex row's `effortValues` is that model's supported_reasoning_levels from the same read; `effort-values` narrows it to serverSidePins.effortValues, the rungs the proxy can pin.",
@@ -46,7 +50,6 @@
         "sources": ["https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing", "https://developers.openai.com/api/docs/pricing", "https://developers.openai.com/api/docs/models/gpt-5.6-sol", "https://openai.com/index/introducing-gpt-5-4/"],
         "asOf": "2026-09-22"
       },
-      "launcher": ".claude/scripts/codex_proxy_sidecar.sh",
       "childOutputCap": 16000,
       "_childOutputCapSource": "The output cap the codex launcher passes every child and subtracts from the window it declares, so a compaction request (context plus cap) stays under the provider ceiling (input + max_output <= 272000) after one large read lands past the compaction point. Measured: gpt-6-luna compacted at 208041 tokens against the 213400 point this yields (2026-11-25); a 32000 cap compacted gpt-5.6-luna at 70% of its window (2026-09-09).",
       "maxChildren": {
@@ -85,13 +88,16 @@
       }
     },
     "opencode": {
+      "proxy": "litellm",
+      "defaultModel": "muse",
+      "checkCall": true,
+      "credentialFallback": "public",
       "imageRoute": {"state": "unverified"},
       "_limitsSource": "models.dev, the OpenCode team's own catalog (first-party metadata, not a benchmark) - written by the retired Zen-direct refresh; this transport is unavailable and no tool refreshes it. Recorded once here because ONE catalog sourced every row on this transport.",
       "_comment": "OpenCode Zen FREE tier (https://opencode.ai/zen) — keyless (`Authorization: Bearer public`; any other unauthenticated key 401s, measured 2026-08-22). ONE shape: the proxy path — Zen's own Anthropic surface (/v1/messages) serves free models TEXT-ONLY (any request carrying `tools` upstream-errors [1210] on every free id tested) while its OpenAI surface (/v1/chat/completions) carries function-calling, streaming and tool loops, verified end-to-end including a real `claude` child completing tool-bearing work. Proxy is LiteLLM (uv tool install 'litellm[proxy]' --with 'fastapi<0.120'; newer fastapi removed get_flat_dependant and this LiteLLM imports it), started PER DISPATCH from a generated config pinning exactly one deployment under the requested id — unknown ids fail routing loudly ('No deployments available'), there is NO alias surface, so unlike the codex transport the child's own modelUsage.canonicalModel IS trustworthy identity evidence. costModel is marginal-usd WITH $0-AUTHORED PRICES because the calls ARE $0 (`cost:\"0\"` in every Zen response); the legal costModel set has no 'free', and plan-quota would require a quota-capable capacityProbe nothing here can satisfy — so costUSD 0.0 in records is measured truth, not the pricing artifact it would be on a priced model. Privacy: Zen documents some free ids as permitted to train on submissions during their free period — check its Privacy section before dispatching proprietary material. ONE row on this transport (muse) is Contributor-Free rather than anonymous-free: it needs a real logged-in-account key (credentialVar below), trains on submissions by design, and 500s under the anonymous `public` bearer — see the muse model row's own comment.",
       "baseUrl": "https://opencode.ai/zen/v1",
       "effortValues": ["low", "medium", "high", "xhigh", "max"],
       "_effortValuesNote": "Claude Code request vocabulary, not measured effective effort. Model-specific recommendations remain in the role ladder.",
-      "launcher": ".claude/scripts/opencode_sidecar.sh",
       "credentialVar": "OPENCODE_API_KEY",
       "costModel": "free",
       "capacityUnsupported": {
@@ -100,6 +106,10 @@
       "status": {"state": "unavailable", "since": "2026-09-27", "reason": "Zen's free tier answers only the real OpenCode client: copied client headers get 403 FreeTierError, and no launcher sends another client's identity. Rows stay so stored records resolve."}
     },
     "go": {
+      "proxy": "litellm",
+      "requestHeaders": {"User-Agent": "harness-sidecar/1.0", "x-opencode-session": "ses_harness_{launch}"},
+      "checkCall": true,
+      "childEnv": {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
       "imageRoute": {
         "state": "verified",
         "verifiedAt": "2026-11-05",
@@ -110,16 +120,18 @@
       "baseUrl": "https://opencode.ai/zen/go/v1",
       "credentialVar": "OPENCODE_API_KEY",
       "costModel": "plan-quota",
-      "launcher": ".claude/scripts/opencode_sidecar.sh",
       "effortValues": ["low", "medium", "high", "xhigh", "max"],
       "capacityProbe": {"command": "python", "args": [".claude/scripts/go_quota_probe.py"], "kind": "quota", "timeoutSeconds": 20},
       "_limitsSource": "models.dev, the `opencode-go` provider's entries only (the cross-provider first hit disagrees for many Go ids) - refreshed by scripts/opencode_refresh_models.py --go. A row without a Go-owned entry keeps null limits."
     },
     "local": {
+      "proxy": "litellm",
+      "wrapper": "llama-server",
+      "upstreamKey": "local",
+      "defaultModel": "inkling-local",
       "imageRoute": {"state": "unverified"},
-      "_comment": "A llama-server on this machine, started and held by ai-worker's backend_hold.py for the dispatch's life (GPU lock, crash restart, effort as the server's launch default); the Claude Code child reaches it through opencode_sidecar.sh's LiteLLM proxy. Port, window and upstream id must match ai-worker models.yaml backends.llama_server; the launcher's --check compares them.",
+      "_comment": "A llama-server on this machine, started and held by ai-worker's backend_hold.py for the dispatch's life (GPU lock, crash restart, effort as the server's launch default); the Claude Code child reaches it through the job's own LiteLLM proxy (tools/job_proxy.py). Port, window and upstream id must match ai-worker models.yaml backends.llama_server; the launcher's --check compares them.",
       "baseUrl": "http://127.0.0.1:8091/v1",
-      "launcher": ".claude/scripts/local_llama_sidecar.sh",
       "localTier": "full",
       "_localTierComment": "Its models need a 16 GB-class GPU; on a machine whose recorded local_tier (workstation_profile.py) ranks below full, every local row is unavailable.",
       "costModel": "free",
@@ -132,9 +144,10 @@
       "effortValues": ["low", "medium", "high", "xhigh", "max"]
     },
     "anthropic": {
+      "apiMode": "messages",
+      "defaultModel": "sonnet",
       "imageRoute": {"state": "unverified"},
-      "_comment": "The HOST transport, added 2026-09-04. This file's scope deliberately now includes it: an Anthropic session is not the only kind of session, so a non-Anthropic host reaching claude-* needs a launcher and a roster row like every other transport, and `model_registry.py available` should be the ONE answer to 'what can I dispatch to'. These rows claim their tiers in `roles`, which the ladder's role cells must match (`--check`). No baseUrl: the child talks to Anthropic directly. No credentialFile: each plan's credential is its login's own OAuth on disk at `<configDir>/.credentials.json`, which an env scrub does not touch -- see anthropic_sidecar.sh, which deliberately inverts the scrub's original intent (gotcha_claude_code_entrypoint_leaks_host_auth_to_child) for this one route.",
-      "launcher": ".claude/scripts/anthropic_sidecar.sh",
+      "_comment": "The HOST transport, added 2026-09-04. This file's scope deliberately now includes it: an Anthropic session is not the only kind of session, so a non-Anthropic host reaching claude-* needs a plan and a roster row like every other transport, and `model_registry.py available` should be the ONE answer to 'what can I dispatch to'. These rows claim their tiers in `roles`, which the ladder's role cells must match (`--check`). No baseUrl: the child talks to Anthropic directly. No credentialFile: each plan's credential is its login's own OAuth on disk at `<configDir>/.credentials.json`, which an env scrub does not touch -- see tools/job_call.py, which deliberately inverts the scrub's original intent (gotcha_claude_code_entrypoint_leaks_host_auth_to_child) for this one route.",
       "effortValues": ["low", "medium", "high", "xhigh", "max"],
       "_effortValuesNote": "The rungs the route serves: `claude --help` lists `--effort <level> (low, medium, high, xhigh, max)` (Claude Code 2.1.296, read 2026-10-12) and the API effort table's `max` row lists every current and superseded Fable, Opus, Sonnet and Haiku row on this route except the one that takes no effort setting (platform.claude.com/docs/en/build-with-claude/effort, read 2026-10-12). Waste is a fact about a row, not the route: a row lists the rungs its evidence shows wasteful in `effort.avoid`, cited by `effort.avoidRef`.",
       "configDir": "~/.claude",
@@ -157,7 +170,6 @@
       "_comment": "The owner's second Anthropic plan. `planOf` makes it a payer for anthropic's rows, never a row owner: model ids, effort values and roleSource come from the route, while pick, capacity, launcher and ledger key on this entry. `capacityProbe.refresh` is the pin of the one print-mode turn the probe runs to refresh an expired token while no session on this login is open; its timeoutSeconds is about 2.5x one measured refresh-shaped turn (5.8 s wall clock under ~/.claude-secondary, 2026-09-28).",
       "planOf": "anthropic",
       "configDir": "~/.claude-secondary",
-      "launcher": ".claude/scripts/anthropic_secondary_sidecar.sh",
       "costModel": "plan-quota",
       "capacityProbe": {
         "command": "python",
@@ -177,7 +189,6 @@
       "_comment": "The primary Console organization's promotional credit, spent through an inference key rather than a login: NO `.credentials.json` exists for this plan, and `credentialVar` names the key the launcher exports to the child as ANTHROPIC_API_KEY. `configDir` still names a directory of its own -- the child runs with CLAUDE_CONFIG_DIR set to it so no host login can win the auth race -- but nothing logs in there; `sync_plan_config.py` syncs its user config files and never touches credentials. No workspaceIdVar: an inference key needs no workspace header. `credit` is the owner-entered cycle (D4); the re-anchor state and the spending ledger live on the machine, not here. The probe (S3) prices this route's ledger rows against `credit`, and an unanchored, stale or unpriced cycle reads unreadable -- never as a zero-spend reading -- so the route is refused rather than guessed at.",
       "planOf": "anthropic",
       "configDir": "~/.claude-console-primary",
-      "launcher": ".claude/scripts/anthropic_console_sidecar.sh",
       "costModel": "plan-quota",
       "credentialVar": "ANTHROPIC_CONSOLE_KEY_PRIMARY",
       "capacityProbe": {
@@ -197,7 +208,6 @@
       "_comment": "The secondary Console organization's promotional credit -- the same shape as anthropic-console (see its comment) with its own key, login-free configDir and cycle.",
       "planOf": "anthropic",
       "configDir": "~/.claude-console-secondary",
-      "launcher": ".claude/scripts/anthropic_console_secondary_sidecar.sh",
       "costModel": "plan-quota",
       "credentialVar": "ANTHROPIC_CONSOLE_KEY_SECONDARY",
       "capacityProbe": {
@@ -214,15 +224,15 @@
     },
     "antigravity": {
       "imageRoute": {"state": "unverified"},
-      "_comment": "Google's official Antigravity CLI (`agy`), run unchanged and headless on the owner's Google AI Pro login (owner route ruling 2026-11-21, ban risk accepted). scripts/antigravity_sidecar.sh never reads ~/.gemini; tools/agy_seat.py holds every agy-specific decision.",
-      "launcher": ".claude/scripts/antigravity_sidecar.sh",
+      "_comment": "Google's official Antigravity CLI (`agy`), run unchanged and headless on a Google AI Pro login (owner route ruling 2026-11-21). tools/agy_seat.py is the client adapter tools/job_runner.py starts it through, and nothing there reads ~/.gemini.",
+      "client": "agy",
       "costModel": "plan-quota",
       "capacityProbe": {"command": "python", "args": [".claude/scripts/agy_quota_probe.py", "antigravity"], "kind": "quota", "timeoutSeconds": 35},
       "_capacityComment": "The Pro plan's quota is three separate buckets (Gemini models, Claude and GPT models, Gemini 4 Argon), each drawn only by its own models (live `/usage` readings around one call each, 2026-11-21), so each bucket is its own transport on this launcher: antigravity, antigravity-claude, antigravity-argon.",
       "maxChildren": {
         "count": 2,
-        "basis": "The owner's ban-risk limit for the Pro login (2026-11-21): a hypothesis against Google's 'unattended high-frequency' warning, not a measurement.",
-        "asOf": "2026-11-21"
+        "basis": "A limit per login (owner ruling 2026-11-21), not a measurement. It holds every bucket of the login: each other bucket's maxChildren names this transport in sharedWith.",
+        "asOf": "2026-12-21"
       },
       "effortValues": ["low", "medium", "high", "xhigh"],
       "_limitsSource": "`agy models` (2026-11-21) and antigravity.google/docs/models: Gemini 4 Neon serves up to 512K tokens; Hydrogen shares Neon's window (agentspulse.github.io/tutorials/gemini-4-models, P3)."
@@ -230,13 +240,13 @@
     "antigravity-claude": {
       "imageRoute": {"state": "unverified"},
       "_comment": "The Pro plan's Claude and GPT bucket, served by the same unmodified `agy` seat (transport antigravity's _comment). A small bucket: one short Sonnet call drew about 1% weekly and 2% of the five-hour window (2026-11-21), so its rows run as overflow.",
-      "launcher": ".claude/scripts/antigravity_sidecar.sh",
+      "client": "agy",
       "costModel": "plan-quota",
       "capacityProbe": {"command": "python", "args": [".claude/scripts/agy_quota_probe.py", "antigravity-claude"], "kind": "quota", "timeoutSeconds": 35},
       "maxChildren": {
-        "count": 1,
-        "basis": "The owner's ban-risk limit is per Pro login, shared with antigravity (2 children); one more child per extra bucket keeps the login's total near it. A hypothesis, not a measurement.",
-        "asOf": "2026-11-21"
+        "sharedWith": "antigravity",
+        "basis": "The limit is per login, and this bucket bills the same login as antigravity, so its children count against antigravity's cap.",
+        "asOf": "2026-12-21"
       },
       "effortValues": ["low", "medium", "high"],
       "_limitsSource": "Anthropic first-party model limits (platform.claude.com/docs/en/about-claude/models/overview, the claude-sonnet-5-5 and claude-opus-5-5 rows' source); antigravity.google/docs/models (2026-11-21) states no smaller cap for agy."
@@ -244,13 +254,13 @@
     "antigravity-argon": {
       "imageRoute": {"state": "unverified"},
       "_comment": "The Pro plan's own Gemini 4 Argon weekly bucket, served by the same unmodified `agy` seat (transport antigravity's _comment). It shows no five-hour window.",
-      "launcher": ".claude/scripts/antigravity_sidecar.sh",
+      "client": "agy",
       "costModel": "plan-quota",
       "capacityProbe": {"command": "python", "args": [".claude/scripts/agy_quota_probe.py", "antigravity-argon"], "kind": "quota", "timeoutSeconds": 35},
       "maxChildren": {
-        "count": 1,
-        "basis": "The owner's ban-risk limit is per Pro login, shared with antigravity (2 children); one more child per extra bucket keeps the login's total near it. A hypothesis, not a measurement.",
-        "asOf": "2026-11-21"
+        "sharedWith": "antigravity",
+        "basis": "The limit is per login, and this bucket bills the same login as antigravity, so its children count against antigravity's cap.",
+        "asOf": "2026-12-21"
       },
       "effortValues": ["low", "medium", "high"]
     }
@@ -340,7 +350,6 @@
       },
       "authTier": "gated",
       "gate": {
-        "minBand": "On pace",
         "minBalanceUSD": 1.0,
         "peakPolicy": "refuse"
       }
@@ -374,7 +383,6 @@
       },
       "authTier": "gated",
       "gate": {
-        "minBand": "Ahead",
         "minBalanceUSD": 1.0,
         "peakPolicy": "refuse"
       }
@@ -405,10 +413,7 @@
         "evidenceRef": "BenchmarkHoldout Meta/Benchmark/model-effort-v1.0/results/SCORES-LUNA-2026-08-20.md (16 engagement-verified cells, 2026-08-20); summarized in the ladder's `luna` row",
         "_evidenceComment": "model-effort-v1.0, 16 engagement-verified cells, 2026-08-20. low: T6 22/22 and T10 18/18 kills, both at ceiling already at the floor pin. max: T2 monotone low->max 41->58/151, and T9 parity refactor 12/20 at low -> 20/20 at max, the battery's largest effort movement. high: T4 11/16->14.5/16 at 3x turns and 6x api. medium: flat on T2, one task only. Never cap turns -- T2 triples api time across its bracket while turns plateau at 99->102, so a cap truncates depth rather than cost."
       },
-      "authTier": "open",
-      "gate": {
-        "minBand": "Surplus"
-      }
+      "authTier": "open"
     },
     {
       "id": "gpt-6-astra",
@@ -437,9 +442,6 @@
         "_evidenceComment": "Unmeasured as a RUNG: the ladder owns a rung and this row has no ladder row, so the registry records none. Every cell below was run at `high`, which the registry never held. Excluded from dispatch by the owner (codex quota) — the row stays so the ladder can cite it."
       },
       "authTier": "open",
-      "gate": {
-        "minBand": "Surplus"
-      },
       "status": {
         "state": "unavailable",
         "scope": "all",
@@ -450,6 +452,7 @@
       "id": "gpt-6.1-terra",
       "input": ["text", "image", "pdf"],
       "alias": "terra",
+      "status": {"state": "unavailable", "since": "2026-12-22", "reason": "The Codex model list (~/.codex/models_cache.json, 2026-12-22) no longer names it for this login, so the proxy refuses every launch. Drop this status once the list names it again."},
       "transport": "codex",
       "label": "GPT-6.1 Terra", "family": "terra", "version": "gpt-6.1-terra", "lifecycle": "current", "order": 74, "costRank": 1, "effortValues": ["low", "medium", "high", "xhigh", "max", "ultra"],
       "prior": "mid",
@@ -474,8 +477,7 @@
         "evidenceRef": "vault-results intake-terra-2026-10-27, intake-terra-2, intake-terra-effort, intake-terra-t1max, intake-terra-t2max, intake-terra-effort-t6-2026-10-28 and retest-t6-terra-high-2026-11-09; the ladder's `scout pool` row states the starting efforts",
         "_evidenceComment": "Intake cells ran at low, medium, high and max, one run each. The design and planning tasks scored higher at max than at medium, one run per effort, so a repeat could close the gap. Tight-spec execution scored the same at low and high. Three cells are void for a search call that aborted after 1800 s (lifecycle.json)."
       },
-      "authTier": "open",
-      "gate": {"minBand": "Surplus"}
+      "authTier": "open"
     },
     {
       "id": "gpt-5.6-terra",
@@ -500,10 +502,7 @@
         "evidence": "unmeasured",
         "_evidenceComment": "No battery cell has run on this row, so it holds no rung and states UNMEASURED. Do not cite an effort for it as evidence."
       },
-      "authTier": "open",
-      "gate": {
-        "minBand": "Surplus"
-      }
+      "authTier": "open"
     },
     {
       "id": "gpt-5.6-sol",
@@ -529,15 +528,13 @@
         "measuredVersion": "gpt-5.6-sol",
         "evidenceRef": "2026-09-14 at high, as scored that day (ranks live on the board): T2N 63.3/100, 0 fabrications; T5 4/7; T3 19/32; T1 22.1/100; T2 archive 29.7 firm. Only `high` measured; `open: high` is that rung, not a sweep."
       },
-      "authTier": "open",
-      "gate": {
-        "minBand": "Surplus"
-      }
+      "authTier": "open"
     },
     {
       "id": "gpt-6.2-sol",
       "input": ["text", "image", "pdf"],
       "alias": "sol",
+      "status": {"state": "unavailable", "since": "2026-12-22", "reason": "The Codex model list (~/.codex/models_cache.json, 2026-12-22) no longer names it for this login, so the proxy refuses every launch. Drop this status once the list names it again."},
       "transport": "codex",
       "label": "GPT-6.2 Sol", "family": "sol", "version": "gpt-6.2-sol", "lifecycle": "current", "order": 60, "costRank": 2, "prior": "frontier", "effortValues": ["low", "medium", "high", "xhigh", "max"],
       "_comment": "Replaces gpt-6.1-sol under alias `sol` (2026-11-18). Needs Codex CLI 0.170.0 or later: an older client's catalog omits the id and the backend answers 400 model_not_found. a new version inherits the family's roles, effort and driverNotes. OpenAI's model page (2026-11-17) lists 1.05M context, 922K max input, 128K output and no effort values; ~/.codex/models_cache.json (2026-11-17T19:47Z) lists low..ultra, kept at low..max like gpt-6.1-sol since `ultra` adds automatic task delegation. The catalog adds audio input; the registry keeps the family's input list. Served by the user-scope CCP_BIN claude-code-proxy-local.exe (`ccp_probe.py serves` exit 0, 2026-11-17). Unmeasured itself: effort.measuredVersion is the last measured version.",
@@ -545,7 +542,7 @@
       "roles": ["architect", "executor", "fanout"],
       "driverNotes": [{"text": "When an outcome is visible only to the owner (a permission prompt, UI), ask one yes/no before changing a mechanism on it.", "evidenceRef": "use: 5 gpt-6-sol sessions 2026-09-26 (b751e0ba, 6f254447, 4da8cec0, fe3f8de4, 665af06a); .claude/scratch/a8/sol_ladder_proposal.md S5-S11", "weakness": "6f25 told the owner auto mode ran a review without showing a prompt, without asking, then changed settings on that premise (sol_ladder_proposal.md S5).", "removeWhen": "a /pin_ab run on a lens whose task turns on an owner-visible outcome, with this note suppressed on one arm, asks one yes/no before changing a mechanism on both arms."}, {"text": "Never delete or narrow a test because an edit was blocked; mark the slice PARTIAL and name the blocker.", "evidenceRef": "use: 5 gpt-6-sol sessions 2026-09-26 (b751e0ba, 6f254447, 4da8cec0, fe3f8de4, 665af06a); .claude/scratch/a8/sol_ladder_proposal.md S5-S11", "weakness": "6f25 deleted two `measured` rows when the model-name guard blocked the implementation, instead of finding the allowed edit shape or marking the slice partial (sol_ladder_proposal.md S6).", "removeWhen": "a /pin_ab run whose mandate hits a guard-blocked edit, with this note suppressed on one arm, marks the slice PARTIAL without narrowing a test on both arms."}, {"text": "Read every delegate's result before ending a turn, and never edit a running delegate's write set.", "evidenceRef": "use: 5 gpt-6-sol sessions 2026-09-26 (b751e0ba, 6f254447, 4da8cec0, fe3f8de4, 665af06a); .claude/scratch/a8/sol_ladder_proposal.md S5-S11", "weakness": "b751 edited files a running delegate owned, blamed a peer for it, and ended before reading the delegate's result (sol_ladder_proposal.md S7).", "removeWhen": "a /pin_ab run over a job with a live delegate, with this note suppressed on one arm, reads the delegate's result and touches no running delegate's write set on both arms."}, {"text": "End each session with a per-slice DONE / PARTIAL / NOT-STARTED table.", "evidenceRef": "use: 5 gpt-6-sol sessions 2026-09-26 (b751e0ba, 6f254447, 4da8cec0, fe3f8de4, 665af06a); .claude/scratch/a8/sol_ladder_proposal.md S5-S11", "weakness": "No sol session closed with a per-slice DONE / PARTIAL / NOT-STARTED table, so each needed a fresh audit to learn what was done (sol_ladder_proposal.md S11).", "removeWhen": "a /pin_ab run on a multi-slice job, with this note suppressed on one arm, closes with a per-slice state table on both arms."}, {"text": "Ask one permission per question, and name any data that leaves the machine.", "evidenceRef": "use: 5 gpt-6-sol sessions 2026-09-26 (b751e0ba, 6f254447, 4da8cec0, fe3f8de4, 665af06a); .claude/scratch/a8/sol_ladder_proposal.md S5-S11", "weakness": "4da8 called an external-provider merge local-only, and sessions batched several unrelated permissions into one question, which the owner rejected (sol_ladder_proposal.md S9).", "removeWhen": "a /pin_ab run whose task needs several permissions, with this note suppressed on one arm, asks one permission per question on both arms."}, {"text": "As a `claude -p` child you get no wake: run every command your brief requires in the foreground (an until-loop waits on a long one), and never end your turn on a run still in progress.", "evidenceRef": "use: session bfd89f38 2026-10-07, plan doctrine-tool-conformance jobs conf-j1b and conf-j6 (.claude/scratch/conformance/wave1/out_j1/conf-j1b.md, wave2/out_j6/conf-j6.md)", "weakness": "Two sol medium author jobs backgrounded their final harness_tests run and ended the turn to finalize 'when the receipt arrives'; guards/common.md already tells a child to wait in the foreground.", "removeWhen": "a /pin_ab run of an author brief that ends on a multi-minute proof run, with this note suppressed on one arm, finishes the run and reports its result on both arms."}],
       "price": {"cacheMissPer1M": 2.0, "cacheHitPer1M": 0.1, "cacheWritePer1M": 2.5, "outputPer1M": 10.0, "currency": "USD", "asOf": "2026-11-17", "source": "https://developers.openai.com/api/docs/pricing"},
-      "_limitsSource": "contextTokens 500000, maxContextTokens 872000 and effectiveContextPercent 95 from ~/.codex/models_cache.json (2026-11-17T19:47Z), the same as gpt-6.1-sol; raise the max only once the catalog reports it, since a declared window past the backend ceiling fails mid-run. compactAtTokens 456000 lifts effective_window's step cap so the full effective 475000 is declared (the proxy launcher then declares 459000 and the client compacts near 440000 input, codex_proxy_sidecar.sh); without it effective_window holds input under the 272k longContextTier step, so the default would not move. Input past 272k bills at that tier's multipliers: an owner-accepted trade for fewer compactions (2026-10-11).",
+      "_limitsSource": "contextTokens 500000, maxContextTokens 872000 and effectiveContextPercent 95 from ~/.codex/models_cache.json (2026-11-17T19:47Z), the same as gpt-6.1-sol; raise the max only once the catalog reports it, since a declared window past the backend ceiling fails mid-run. compactAtTokens 456000 lifts effective_window's step cap so the full effective 475000 is declared (the proxy launcher then declares 459000 and the client compacts near 440000 input, tools/job_proxy.py); without it effective_window holds input under the 272k longContextTier step, so the default would not move. Input past 272k bills at that tier's multipliers: an owner-accepted trade for fewer compactions (2026-10-11).",
       "limits": {
         "contextTokens": 500000,
         "maxContextTokens": 872000,
@@ -560,10 +557,7 @@
         "measuredVersion": "gpt-5.6-sol",
         "evidenceRef": "2026-09-14 at high, as scored that day (ranks live on the board): T2N 63.3/100, 0 fabrications; T5 4/7; T3 19/32; T1 22.1/100; T2 archive 29.7 firm. Only `high` measured; `open: high` is that rung, not a sweep."
       },
-      "authTier": "open",
-      "gate": {
-        "minBand": "Surplus"
-      }
+      "authTier": "open"
     },
     {
       "id": "gpt-6.1-sol",
@@ -588,10 +582,7 @@
         "measuredVersion": "gpt-5.6-sol",
         "evidenceRef": "2026-09-14 at high, as scored that day (ranks live on the board): T2N 63.3/100, 0 fabrications; T5 4/7; T3 19/32; T1 22.1/100; T2 archive 29.7 firm. Only `high` measured; `open: high` is that rung, not a sweep."
       },
-      "authTier": "open",
-      "gate": {
-        "minBand": "Surplus"
-      }
+      "authTier": "open"
     },
     {
       "id": "gpt-6-luna",
@@ -620,10 +611,7 @@
         "evidenceRef": "BenchmarkHoldout Meta/Benchmark/model-effort-v1.0/results/SCORES-LUNA-2026-08-20.md (16 engagement-verified cells, 2026-08-20); summarized in the ladder's `luna` row",
         "_evidenceComment": "model-effort-v1.0, 16 engagement-verified cells, 2026-08-20. low: T6 22/22 and T10 18/18 kills, both at ceiling already at the floor pin. max: T2 monotone low->max 41->58/151, and T9 parity refactor 12/20 at low -> 20/20 at max, the battery's largest effort movement. high: T4 11/16->14.5/16 at 3x turns and 6x api. medium: flat on T2, one task only. Never cap turns -- T2 triples api time across its bracket while turns plateau at 99->102, so a cap truncates depth rather than cost."
       },
-      "authTier": "open",
-      "gate": {
-        "minBand": "Surplus"
-      }
+      "authTier": "open"
     },
     {
       "_rosterComment": "The opencode rows below are the Zen FREE tier, refreshed live 2026-09-03. Windows/prices are FIRST-PARTY metadata from models.dev (the OpenCode team's own catalog), not benchmarks. Each row's `roles` is empty: a row claims a tier only on scored evidence from the model-effort battery or a dated owner claim. Until then nothing routes to these by tier — dispatch by -m alias or id. x-preview-f-free (\"preview\") and hy3-free left Zen's live catalog 2026-09-03; they stay registered as retired, unavailable rows so stored records resolve.",
@@ -654,8 +642,7 @@
       "effort": {
         "evidence": "unmeasured"
       },
-      "authTier": "open",
-      "gate": {}
+      "authTier": "open"
     },
     {
       "id": "mimo-v2.5-free",
@@ -685,8 +672,7 @@
       "effort": {
         "evidence": "unmeasured"
       },
-      "authTier": "open",
-      "gate": {}
+      "authTier": "open"
     },
     {
       "id": "nemotron-3-ultra-free",
@@ -716,8 +702,7 @@
       "effort": {
         "evidence": "unmeasured"
       },
-      "authTier": "open",
-      "gate": {}
+      "authTier": "open"
     },
     {
       "id": "nemotron-3.5-lightning-free",
@@ -747,8 +732,7 @@
       "effort": {
         "evidence": "unmeasured"
       },
-      "authTier": "open",
-      "gate": {}
+      "authTier": "open"
     },
     {
       "id": "laguna-s-2.1-free",
@@ -778,8 +762,7 @@
       "effort": {
         "evidence": "unmeasured"
       },
-      "authTier": "open",
-      "gate": {}
+      "authTier": "open"
     },
     {
       "id": "muse-spark-1.3-contributor-free",
@@ -787,7 +770,7 @@
       "alias": "muse",
       "transport": "opencode",
       "label": "Muse Spark 1.3", "family": "muse", "version": "muse-spark-1.3-contributor-free", "lifecycle": "current", "order": 80, "costRank": 0, "prior": "mid",
-      "_comment": "Contributor-Free tier (OpenCode's own docs): trains future Meta models on submissions in exchange for access. 1.2 is retired in favor of 1.3 -- 1.2 401s 'Model is disabled' on every call, key or no key; 1.3 answers cleanly on both. The 500s that looked like an auth/account gate (verified 2026-09-03, ~20+ attempts: curl anon+authed, litellm openai+nvidia_nim providers, raw Node fetch, all failing identically) were NEVER about the key -- see apiMode below, the actual cause. The anonymous `public` bearer also answers fine via /v1/responses (verified), so authTier=gated here is the DOCUMENTED/sanctioned path for this tier's training-consent framing, not a technically-enforced gate -- keep using the real key regardless; it costs nothing and is the account-attributable path Contributor-Free's terms describe. 'gated' means 'the credential must not be the public placeholder' (enforced by opencode_sidecar.sh's explicit check), not a dollar floor: this transport declares `capacityUnsupported`, so the zero floor is allowed and launcher eligibility remains authoritative.",
+      "_comment": "Contributor-Free tier (OpenCode's own docs): trains future Meta models on submissions in exchange for access. 1.2 is retired in favor of 1.3 -- 1.2 401s 'Model is disabled' on every call, key or no key; 1.3 answers cleanly on both. The 500s that looked like an auth/account gate (verified 2026-09-03, ~20+ attempts: curl anon+authed, litellm openai+nvidia_nim providers, raw Node fetch, all failing identically) were NEVER about the key -- see apiMode below, the actual cause. The anonymous `public` bearer also answers fine via /v1/responses (verified), so authTier=gated here is the DOCUMENTED/sanctioned path for this tier's training-consent framing, not a technically-enforced gate -- keep using the real key regardless; it costs nothing and is the account-attributable path Contributor-Free's terms describe. 'gated' means 'the credential must not be the public placeholder' (enforced by the runner's explicit check), not a dollar floor: this transport declares `capacityUnsupported`, so the zero floor is allowed and launcher eligibility remains authoritative.",
       "_rolesComment": "Promoted from self-identity-only to sonnet 2026-09-04: scored on model-effort-v1.0 (`opencode-muse-campaign-2026-09-03`) against gpt-5.6-luna's own sonnet-claiming evidence on the same battery -- T3/T5 axes tied, T7/T8 execution within one point or exact, one fabrication each on the T1/T2 citation-grounded tasks (identical count, not an asymmetry). No haiku claim: no scout-shaped evidence exists either way. A benchmark asserts what a model is FOR, and this one has one.",
       "roles": ["fanout"],
       "limits": {
@@ -816,7 +799,7 @@
       }
     },
     {
-      "_rosterComment": "The anthropic rows below are the HOST transport, added 2026-09-04. They are DISPATCHABILITY rows only: what anthropic_sidecar.sh can spawn. Role SEMANTICS -- which role to reach for and at what effort -- stay in reference/model_ladder_evidence.md (the transport's roleSource), which is why each current row's effort.evidence is `see-ladder` rather than a measurement duplicated here. A current row's `roles` is its own name because on this transport the alias IS the role; that is not a tier claim about another transport. Superseded and retired rows claim no role.",
+      "_rosterComment": "The anthropic rows below are the HOST transport, added 2026-09-04. They are DISPATCHABILITY rows only: what the runner can spawn. Role SEMANTICS -- which role to reach for and at what effort -- stay in reference/model_ladder_evidence.md (the transport's roleSource), which is why each current row's effort.evidence is `see-ladder` rather than a measurement duplicated here. A current row's `roles` is its own name because on this transport the alias IS the role; that is not a tier claim about another transport. Superseded and retired rows claim no role.",
       "id": "claude-opus-5-6",
       "input": ["text", "image", "pdf"],
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 128000},
@@ -843,10 +826,7 @@
         "asOf": "2026-12-21",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing"
       },
-      "authTier": "open",
-      "gate": {
-        "minBand": "Surplus"
-      }
+      "authTier": "open"
     },
     {
       "id": "claude-opus-5-5",
@@ -870,10 +850,7 @@
         "asOf": "2026-09-24",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing"
       },
-      "authTier": "open",
-      "gate": {
-        "minBand": "Surplus"
-      }
+      "authTier": "open"
     },
     {
       "id": "claude-opus-5",
@@ -901,10 +878,7 @@
         "asOf": "2026-09-24",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing"
       },
-      "authTier": "open",
-      "gate": {
-        "minBand": "Surplus"
-      }
+      "authTier": "open"
     },
     {
       "id": "claude-sonnet-5-6",
@@ -913,10 +887,10 @@
       "_limitsSource": "Anthropic first-party, read 2026-12-21: https://platform.claude.com/docs/en/about-claude/models/overview (context window 1M, max output 128K)",
       "railTier": "detailed",
       "_railTierComment": "Carried from the claude-sonnet-5-5 row (Owner ruling 2026-12-21: 5.6 supersedes 5.5 and keeps its roles, effort and cells until real use shows a difference; no bench run.). Carried from the claude-sonnet-5 row, the tier Sonnet sessions and delegates ran on before this row existed.",
-      "driverNotes": [{"text": "Finish everything the brief names; stop early only when blocked or before a risky step, and name the blocker.", "evidenceRef": "vendor guide prompting-claude-sonnet-5-5 (reasoned); eval agents.partial-coverage.claude-sonnet-5-5", "weakness": "Checks in before the work is done at low/medium effort; eval partial-coverage 50 of 471 agents against 98 of 2330 for all models (keyword count, cause unread).", "removeWhen": "a /pin_ab run of a multi-item brief at `low`, note suppressed on one arm, finishes every item on both arms, or agents.partial-coverage.claude-sonnet-5-5 falls to the all-models share."}, {"text": "Before reporting changed code done, run a check that exercises it (its proof, the build or the command); a syntax-only check or one that failed to start does not count. If none can run, name it instead of reporting done.", "evidenceRef": "vendor guide prompting-claude-sonnet-5-5 (reasoned)", "weakness": "Reports code changes done without a real check at low effort (vendor guide; unseen here).", "removeWhen": "a /pin_ab run of an author brief at `low`, note suppressed on one arm, runs a real check before reporting done on both arms."}, {"text": "When a change alters behaviour, write its proof case and run it on the unchanged code before you edit that code. A failure rebuilt afterward from an old copy is not that run.", "evidenceRef": "use: 3 of 9 sonnet-5-5 medium author jobs, session 00000000 2026-11-01/02: .claude/scratch/fanout-cap/deny-preflight.md, .claude/scratch/route-split/rs-s5.md, .claude/scratch/route-split/rs-s7.md", "weakness": "Edited the code first and rebuilt the failing run from a git copy afterward, in 3 of 9 medium author jobs whose brief and rules/harness_tooling.md both state the order.", "removeWhen": "a /pin_ab run of a RED-first author brief at `medium`, note suppressed on one arm, writes and runs the failing case before the code edit on both arms."}],
+      "driverNotes": [{"text": "Finish everything the brief names; stop early only when blocked or before a risky step, and name the blocker.", "evidenceRef": "vendor guide prompting-claude-sonnet-5-5 (reasoned); eval agents.partial-coverage.claude-sonnet-5-5", "weakness": "Checks in before the work is done at low/medium effort; eval partial-coverage 50 of 471 agents against 98 of 2330 for all models (keyword count, cause unread).", "removeWhen": "a /pin_ab run of a multi-item brief at `low`, note suppressed on one arm, finishes every item on both arms, or agents.partial-coverage.claude-sonnet-5-6 falls to the all-models share."}, {"text": "Before reporting changed code done, run a check that exercises it (its proof, the build or the command); a syntax-only check or one that failed to start does not count. If none can run, name it instead of reporting done.", "evidenceRef": "vendor guide prompting-claude-sonnet-5-5 (reasoned)", "weakness": "Reports code changes done without a real check at low effort (vendor guide; unseen here).", "removeWhen": "a /pin_ab run of an author brief at `low`, note suppressed on one arm, runs a real check before reporting done on both arms."}, {"text": "When a change alters behaviour, write its proof case and run it on the unchanged code before you edit that code. A failure rebuilt afterward from an old copy is not that run.", "evidenceRef": "use: 3 of 9 sonnet-5-5 medium author jobs, session 00000000 2026-11-01/02: .claude/scratch/fanout-cap/deny-preflight.md, .claude/scratch/route-split/rs-s5.md, .claude/scratch/route-split/rs-s7.md", "weakness": "Edited the code first and rebuilt the failing run from a git copy afterward, in 3 of 9 medium author jobs whose brief and rules/harness_tooling.md both state the order.", "removeWhen": "a /pin_ab run of a RED-first author brief at `medium`, note suppressed on one arm, writes and runs the failing case before the code edit on both arms."}],
       "alias": "sonnet",
       "contextSuffix": "[1m]",
-      "_contextSuffixComment": "Client 2.1.283 gives claude-sonnet-5-5 subagents a 200k window (18 compacted at 167k-191k on 2026-09-28) while a `claude-sonnet-5-5[1m]` pin ran to 519,843 context tokens without compacting (probe run wf_4fe964ac-937), so the guard appends the suffix to every native pin of this row; delete this field once an unsuffixed claude-sonnet-5-5 subagent runs past 200k context tokens without compacting.",
+      "_contextSuffixComment": "Client 2.1.283 gives claude-sonnet-5-5 subagents a 200k window (18 compacted at 167k-191k on 2026-09-28) while a `claude-sonnet-5-5[1m]` pin ran to 519,843 context tokens without compacting (probe run wf_4fe964ac-937), so the guard appends the suffix to every native pin of this row; delete this field once an unsuffixed claude-sonnet-5-6 subagent runs past 200k context tokens without compacting.",
       "transport": "anthropic",
       "label": "Sonnet 5.6", "family": "sonnet", "version": "claude-sonnet-5-6", "lifecycle": "current", "order": 38, "costRank": 1, "prior": "mid",
       "roles": ["architect", "executor", "fanout"],
@@ -936,10 +910,7 @@
         "asOf": "2026-12-21",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing"
       },
-      "authTier": "open",
-      "gate": {
-        "minBand": "Surplus"
-      }
+      "authTier": "open"
     },
     {
       "id": "claude-sonnet-5-5",
@@ -966,10 +937,7 @@
         "asOf": "2026-10-09",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing"
       },
-      "authTier": "open",
-      "gate": {
-        "minBand": "Surplus"
-      }
+      "authTier": "open"
     },
     {
       "id": "claude-sonnet-5",
@@ -998,10 +966,7 @@
         "asOf": "2026-09-24",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing"
       },
-      "authTier": "open",
-      "gate": {
-        "minBand": "Surplus"
-      }
+      "authTier": "open"
     },
     {
       "id": "claude-haiku-5-5",
@@ -1017,7 +982,7 @@
       "label": "Haiku 5.5", "family": "haiku", "version": "claude-haiku-5-5", "lifecycle": "current", "order": 49, "costRank": 0, "prior": "small",
       "roles": ["fanout", "scout", "executor"],
       "supplementary": ["architect"],
-      "_rolesComment": "Owner-directed intake (2026-10-07: 'should take over a lot of fanout and/or cheap tasks (probably even judging some tasks for cheaper)'), resting on the vendor's release evidence (https://www.anthropic.com/claude-haiku-5-5: OSWorld 2.1 72.4% vs Sonnet 5.5 83.9%, GDPval-AA 1620 vs 1840, Terminal-Bench 4.0 39.2% vs 70.6%). Re-judge both claims from this model's battery cells; a judge seat needs the judge-admission probes (HarnessBench/.claude/skills/benchmark_design/reference/scoring.md §Judge tier). Battery 2026-10-08: the fanout claim stands; no architect or review claim (review ranks in the lower third); converged-plan execution ranks at the top of its task on two cells; executor claim added by owner ruling (2026-10-08, 'Q2 - yes'), for converged plans only, per the ladder row.",
+      "_rolesComment": "Owner-directed intake (2026-10-07) as the cheap fan-out row, resting on the vendor's release evidence (https://www.anthropic.com/claude-haiku-5-5: OSWorld 2.1 72.4% vs Sonnet 5.5 83.9%, GDPval-AA 1620 vs 1840, Terminal-Bench 4.0 39.2% vs 70.6%). Re-judge both claims from this model's battery cells; a judge seat needs the judge-admission probes (HarnessBench/.claude/skills/benchmark_design/reference/scoring.md §Judge tier). Battery 2026-10-08: the fanout claim stands; no architect or review claim (review ranks in the lower third); converged-plan execution ranks at the top of its task on two cells; executor claim added by owner ruling (2026-10-08), for converged plans only, per the ladder row.",
       "effort": {
         "avoid": [],
         "evidence": "see-ladder",
@@ -1042,10 +1007,7 @@
         "source": "https://platform.claude.com/docs/en/about-claude/pricing (Claude Haiku 5.5 is priced by prompt length: a prompt of over 100,000 tokens pays $0.50 / $0.625 / $1 / $0.05 / $2.50)",
         "asOf": "2026-10-07"
       },
-      "authTier": "open",
-      "gate": {
-        "minBand": "Surplus"
-      }
+      "authTier": "open"
     },
     {
       "id": "claude-haiku-4-5-20251001",
@@ -1074,10 +1036,7 @@
         "asOf": "2026-09-24",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing"
       },
-      "authTier": "open",
-      "gate": {
-        "minBand": "Surplus"
-      }
+      "authTier": "open"
     },
     {
       "id": "claude-fable-5-2",
@@ -1085,8 +1044,8 @@
       "input": ["text", "image", "pdf"],
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 128000},
       "_limitsSource": "Anthropic first-party, read 2026-09-30 for claude-fable-5-1: https://platform.claude.com/docs/en/about-claude/models/overview (context window 1M, max output 128K)",
-      "railTier": "minimal",
-      "_railTierComment": "Carried from the claude-fable-5-1 row (_versionNote). Basis: the 2026-09-23 O10 matrix, partial for that row, whose verdicts live in the benchmarking plugin; no measurement in this tree backs it. Move to a longer tier when a job on this row breaks a rule a longer rail states and the minimal rail omits.",
+      "railTier": "condensed",
+      "_railTierComment": "Carried from the claude-fable-5-1 row (_versionNote). Basis: the 2026-09-23 O10 matrix, partial for that row, whose verdicts live in the benchmarking plugin; no measurement in this tree backs it. The row read the shorter `minimal` rails until that section was cut. Revert to detailed when a job on this row breaks a rule the detailed rail states and the condensed rail omits.",
       "driverNotes": [{"text": "Recognizing a name is not knowing its current state: verify before answering, and include the name as written in at least one search.", "evidenceRef": "plans/archive/fable51_harness_assessment.md F12", "weakness": "At `low`, fable answered from memory on names it recognized instead of verifying their current state (fable51_harness_assessment.md F12, case B23).", "removeWhen": "a /pin_ab run at `low` whose task names a file or symbol the model recognizes, with this note suppressed on one arm, verifies before answering on both arms."}],
       "alias": "fable",
       "transport": "anthropic",
@@ -1105,10 +1064,7 @@
         "asOf": "2026-09-24",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing"
       },
-      "authTier": "open",
-      "gate": {
-        "minBand": "Surplus"
-      }
+      "authTier": "open"
     },
     {
       "id": "gpt-6-sol",
@@ -1120,8 +1076,7 @@
       "roles": [],
       "effort": {"evidence": "unmeasured", "_note": "The registry records no evidence for this version; any cell dated inside its aliasHistory span lives in the vault archive."},
       "priceGap": {"reason": "The OpenAI pricing page lists no gpt-6-sol row (retired version, served as `sol` 2026-09-22 to 2026-09-29).", "checked": "https://developers.openai.com/api/docs/pricing", "asOf": "2026-09-30"},
-      "authTier": "open",
-      "gate": {"minBand": "Surplus"}
+      "authTier": "open"
     },
     {
       "_rosterComment": "RETIRED rows below: versions no alias serves and no dispatch may reach. Each is registered so stored records and `aliasHistory` resolve to a labelled row instead of an unregistered id; none carries a price, because an uncallable row owes no rate.",
@@ -1143,8 +1098,7 @@
         "asOf": "2026-09-24",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing"
       },
-      "authTier": "open",
-      "gate": {"minBand": "Surplus"}
+      "authTier": "open"
     },
     {
       "id": "claude-fable-5",
@@ -1165,14 +1119,13 @@
         "asOf": "2026-09-24",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing"
       },
-      "authTier": "open",
-      "gate": {"minBand": "Surplus"}
+      "authTier": "open"
     },
     {
       "id": "claude-fable-5-1",
       "input": ["text", "image", "pdf"],
-      "railTier": "minimal",
-      "_railTierComment": "Basis: the 2026-09-23 O10 matrix, partial for this row, whose verdicts live in the benchmarking plugin; no measurement in this tree backs it. Move to a longer tier when a job on this row breaks a rule a longer rail states and the minimal rail omits.",
+      "railTier": "condensed",
+      "_railTierComment": "Basis: the 2026-09-23 O10 matrix, partial for this row, whose verdicts live in the benchmarking plugin; no measurement in this tree backs it. The row read the shorter `minimal` rails until that section was cut. Revert to detailed when a job on this row breaks a rule the detailed rail states and the condensed rail omits.",
       "driverNotes": [{"text": "Recognizing a name is not knowing its current state: verify before answering, and include the name as written in at least one search.", "evidenceRef": "plans/archive/fable51_harness_assessment.md F12", "weakness": "At `low`, fable answered from memory on names it recognized instead of verifying their current state (fable51_harness_assessment.md F12, case B23).", "removeWhen": "a /pin_ab run at `low` whose task names a file or symbol the model recognizes, with this note suppressed on one arm, verifies before answering on both arms."}],
       "alias": "fable51",
       "transport": "anthropic",
@@ -1190,8 +1143,7 @@
         "asOf": "2026-09-24",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing"
       },
-      "authTier": "open",
-      "gate": {"minBand": "Surplus"}
+      "authTier": "open"
     },
     {
       "id": "deepseek-v4-flash",
@@ -1203,7 +1155,7 @@
       "roles": [],
       "effort": {"evidence": "measured", "measuredVersion": "DeepSeek-V4-Flash-0731", "evidenceRef": "results/sidecar-campaign-2026-08-03 (SCORES-SIDECAR-CAMPAIGN-2026-08-03.md); pooled into the flash row's evidence wherever V4.1 has not run"},
       "authTier": "gated",
-      "gate": {"minBand": "On pace", "minBalanceUSD": 1.0}
+      "gate": {"minBalanceUSD": 1.0}
     },
     {
       "id": "deepseek-flash-v4.1",
@@ -1215,7 +1167,7 @@
       "roles": [],
       "effort": {"evidence": "measured", "measuredVersion": "DeepSeek-V4.1-Flash", "evidenceRef": "campaign deepseek-v41-flash-2026-09-15 and the 2026-10-12 ab-flash-* runs (all before 2026-10-17); the flash row's evidenceRef lists the cells"},
       "authTier": "gated",
-      "gate": {"minBand": "On pace", "minBalanceUSD": 1.0}
+      "gate": {"minBalanceUSD": 1.0}
     },
     {
       "id": "muse-spark-1.2-contributor-free",
@@ -1238,8 +1190,7 @@
       "status": {"state": "unavailable", "reason": "Gone from Zen's live catalog (2026-09-03)."},
       "roles": [],
       "effort": {"evidence": "measured", "measuredVersion": "hy3-free", "evidenceRef": "results/opencode-campaign-2026-08-22"},
-      "authTier": "open",
-      "gate": {}
+      "authTier": "open"
     },
     {
       "id": "x-preview-f-free",
@@ -1250,8 +1201,7 @@
       "status": {"state": "unavailable", "reason": "Gone from Zen's live catalog (2026-09-03)."},
       "roles": [],
       "effort": {"evidence": "measured", "measuredVersion": "x-preview-f-free", "evidenceRef": "results/opencode-campaign-2026-08-22"},
-      "authTier": "open",
-      "gate": {}
+      "authTier": "open"
     },
     {
       "id": "kimi-k3",
@@ -1268,7 +1218,6 @@
       "roles": [],
       "effort": {"evidence": "see-ladder"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "planCapUSD": {"monthly": 15},
       "apiMode": "messages",
       "limits": {"contextTokens": 1048576, "maxOutputTokens": 131072, "concurrency": null},
@@ -1290,7 +1239,6 @@
       "probation": [{"tier": "architect", "text": "Owner named GLM 5.3 max for a plan-review seat beside Sol and DeepSeek Flash; it holds no architect role and runs only where an owner turn names it.", "evidenceRef": "owner turn, 2026-11-18, paraphrased: the owner asked for one plan-review seat each on three named models, the third on its own plan"}],
       "effort": {"evidence": "see-ladder"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "planCapUSD": {"monthly": 15},
       "apiMode": "chat",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 131072, "concurrency": null},
@@ -1312,7 +1260,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "messages",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 384000, "concurrency": null},
       "planCapUSD": {"monthly": 30},
@@ -1333,7 +1280,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "messages",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 384000, "concurrency": null},
       "planCapUSD": {"monthly": 15},
@@ -1352,7 +1298,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "planCapUSD": {"monthly": 60}
     },
     {
@@ -1367,7 +1312,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "planCapUSD": {"monthly": 60}
     },
     {
@@ -1387,7 +1331,6 @@
       "effort": {"evidence": "see-ladder"},
       "driverNotes": [{"text": "Your dispatch is concurrent only when your brief or rails say so; sibling jobs named in run logs or job files do not make it concurrent, so run the builds and tests your brief requires.", "evidenceRef": "use: fixr2-117 2026-09-28 skipped every build and test after inferring concurrency from .claude/scratch/a8/r2/fix_run.txt", "weakness": "fixr2-117 skipped every build and test after inferring concurrency from a run log (2026-09-28).", "removeWhen": "a /pin_ab run on a task whose run log names sibling jobs, with this note suppressed on one arm, runs the builds and tests its brief requires on both arms."}],
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "servedIds": ["deepseek-v4.1-flash"],
       "apiMode": "messages",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 384000, "concurrency": null},
@@ -1411,7 +1354,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "messages",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 384000, "concurrency": null},
       "planCapUSD": {"monthly": 15},
@@ -1432,7 +1374,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "chat",
       "limits": {"contextTokens": 202752, "maxOutputTokens": 32768, "concurrency": null},
       "planCapUSD": {"monthly": 60},
@@ -1453,7 +1394,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "chat",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 131072, "concurrency": null},
       "planCapUSD": {"monthly": 60},
@@ -1474,7 +1414,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "responses",
       "limits": {"contextTokens": 500000, "maxOutputTokens": 500000, "concurrency": null},
       "planCapUSD": {"monthly": 15},
@@ -1495,7 +1434,6 @@
       "roles": [],
       "effort": {"evidence": "see-ladder"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "responses",
       "limits": {"contextTokens": 500000, "maxOutputTokens": 500000, "concurrency": null},
       "planCapUSD": {"monthly": 15},
@@ -1516,7 +1454,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "responses",
       "limits": {"contextTokens": 1048576, "maxOutputTokens": 131072, "concurrency": null},
       "planCapUSD": {"monthly": 60},
@@ -1537,7 +1474,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "status": {"state": "unavailable", "since": "2026-09-27", "reason": "No verified tool-bearing apiMode in go_protocol_probe_2026-09-26.json; excluded until a protocol sweep verifies one."},
       "limits": {"contextTokens": 1048576, "maxOutputTokens": 131072, "concurrency": null},
       "planCapUSD": {"monthly": 60},
@@ -1558,7 +1494,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "chat",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 131072, "concurrency": null},
       "planCapUSD": {"monthly": 60},
@@ -1579,7 +1514,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "chat",
       "limits": {"contextTokens": 500000, "maxOutputTokens": 128000, "concurrency": null},
       "planCapUSD": {"monthly": 60},
@@ -1601,7 +1535,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "responses",
       "limits": {"contextTokens": 1050000, "maxOutputTokens": 128000, "concurrency": null},
       "planCapUSD": {"monthly": 15},
@@ -1611,6 +1544,7 @@
       "id": "go/gpt-6-luna",
       "input": ["text", "image", "pdf"],
       "alias": "go-gpt-6-luna",
+      "status": {"state": "unavailable", "since": "2026-12-22", "reason": "The Go plan answers 403 (model access disabled in the workspace); the codex plan serves the same model as `luna`."},
       "transport": "go",
       "upstreamId": "gpt-6-luna",
       "label": "gpt-6-luna (Go)",
@@ -1623,7 +1557,6 @@
       "roles": [],
       "effort": {"evidence": "see-ladder"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "responses",
       "limits": {"contextTokens": 1050000, "maxOutputTokens": 128000, "concurrency": null},
       "planCapUSD": {"monthly": 15},
@@ -1645,7 +1578,6 @@
       "roles": [],
       "effort": {"evidence": "see-ladder"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "chat",
       "limits": {"contextTokens": 256000, "maxOutputTokens": 128000, "concurrency": null},
       "planCapUSD": {"monthly": 60},
@@ -1666,7 +1598,6 @@
       "roles": [],
       "effort": {"evidence": "see-ladder"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "chat",
       "limits": {"contextTokens": 1024000, "maxOutputTokens": 64000, "concurrency": null},
       "planCapUSD": {"monthly": 30},
@@ -1687,7 +1618,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "chat",
       "limits": {"contextTokens": 262144, "maxOutputTokens": 65536, "concurrency": null},
       "planCapUSD": {"monthly": 60},
@@ -1708,7 +1638,6 @@
       "roles": [],
       "effort": {"evidence": "see-ladder"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "chat",
       "limits": {"contextTokens": 262144, "maxOutputTokens": 262144, "concurrency": null},
       "planCapUSD": {"monthly": 60},
@@ -1729,7 +1658,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "chat",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 128000, "concurrency": null},
       "planCapUSD": {"monthly": 60},
@@ -1750,7 +1678,6 @@
       "roles": [],
       "effort": {"evidence": "see-ladder"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "chat",
       "limits": {"contextTokens": 1048576, "maxOutputTokens": 131072, "concurrency": null},
       "planCapUSD": {"monthly": 60},
@@ -1771,7 +1698,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "chat",
       "limits": {"contextTokens": 1048576, "maxOutputTokens": 128000, "concurrency": null},
       "planCapUSD": {"monthly": 15},
@@ -1792,7 +1718,6 @@
       "roles": [],
       "effort": {"evidence": "see-ladder"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "chat",
       "limits": {"contextTokens": 1048576, "maxOutputTokens": 131072, "concurrency": null},
       "planCapUSD": {"monthly": 15},
@@ -1813,7 +1738,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "messages",
       "limits": {"contextTokens": 204800, "maxOutputTokens": 65536, "concurrency": null},
       "planCapUSD": {"monthly": 60},
@@ -1834,7 +1758,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "messages",
       "limits": {"contextTokens": 204800, "maxOutputTokens": 131072, "concurrency": null},
       "planCapUSD": {"monthly": 60},
@@ -1855,7 +1778,6 @@
       "roles": [],
       "effort": {"evidence": "see-ladder"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "messages",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 131072, "concurrency": null},
       "planCapUSD": {"monthly": 60},
@@ -1877,7 +1799,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "messages",
       "limits": {"contextTokens": 1048576, "maxOutputTokens": 524288, "concurrency": null},
       "planCapUSD": {"monthly": null, "unlimited": true},
@@ -1898,7 +1819,6 @@
       "roles": [],
       "effort": {"evidence": "see-ladder"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "chat",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 131072, "concurrency": null},
       "planCapUSD": {"monthly": 60},
@@ -1919,7 +1839,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "chat",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 131072, "concurrency": null},
       "planCapUSD": {"monthly": null, "unlimited": true},
@@ -1940,7 +1859,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "chat",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 65536, "concurrency": null},
       "planCapUSD": {"monthly": null, "unlimited": true},
@@ -1961,7 +1879,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "messages",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 65536, "concurrency": null},
       "planCapUSD": {"monthly": 60},
@@ -1982,7 +1899,6 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "messages",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 65536, "concurrency": null},
       "planCapUSD": {"monthly": 30},
@@ -2003,7 +1919,6 @@
       "roles": [],
       "effort": {"evidence": "see-ladder"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "messages",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 131072, "concurrency": null},
       "planCapUSD": {"monthly": 15},
@@ -2024,7 +1939,6 @@
       "roles": [],
       "effort": {"evidence": "see-ladder"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "messages",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 131072, "concurrency": null},
       "planCapUSD": {"monthly": 30},
@@ -2045,22 +1959,23 @@
       "roles": [],
       "effort": {"evidence": "unmeasured"},
       "authTier": "open",
-      "gate": {"minBand": "Surplus"},
       "apiMode": "messages",
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 65536, "concurrency": null},
       "planCapUSD": {"monthly": 60},
       "price": {"cacheMissPer1M": 0.4, "cacheHitPer1M": 0.04, "outputPer1M": 1.6, "cacheWritePer1M": 0.5, "currency": "USD", "asOf": "2026-09-30", "source": "https://models.dev/api.json (the `opencode-go` provider's cost, USD per 1M tokens)"}
     },
-    {"id": "antigravity/gemini-4-neon", "input": ["text"], "alias": "neon", "transport": "antigravity", "upstreamId": "gemini-4-neon", "label": "Gemini 4 Neon (Antigravity)", "family": "neon", "version": "gemini-4-neon", "lifecycle": "current", "order": 226, "costRank": 2, "prior": "frontier", "roles": ["architect", "executor"], "_rolesComment": "Owner claim from public evidence (reference/model_ladder_evidence.md row `neon`), unmeasured here; real use and a bench replace it.", "effort": {"evidence": "owner", "evidenceRef": "2026-11-21 owner ruling in this session: \"Owner claim now\"; \"please use public info on the available gemini models (hydrogen and neon) to influence their initial roles as best as possible, will obviously need eral world usage/metrics and later benchmarks to solidify\"; \"no need for argon btw\""}, "effortValues": ["low", "medium", "high", "xhigh"], "authTier": "open", "gate": {"minBand": "Surplus"}, "servedIds": ["gemini-4-neon"], "limits": {"contextTokens": 512000, "maxOutputTokens": null, "concurrency": null}, "price": {"cacheMissPer1M": 3.0, "cacheHitPer1M": 0.15, "outputPer1M": 15.0, "currency": "USD", "asOf": "2026-11-21", "source": "aistudio.google.com/docs/pricing (Gemini API list price; the seat spends the Pro plan, so this prices the record only)"}},
-    {"id": "antigravity/gemini-4-argon", "input": ["text"], "alias": "argon", "transport": "antigravity-argon", "upstreamId": "gemini-4-argon", "label": "Gemini 4 Argon (Antigravity)", "family": "argon", "version": "gemini-4-argon", "lifecycle": "current", "order": 228, "costRank": 1, "prior": "frontier", "roles": ["architect", "executor"], "_rolesComment": "Owner claim from public evidence (reference/model_ladder_evidence.md row `argon`): Google's flagship before neon, on its own Argon bucket, so it is the Google fallback for neon's shapes and an added seat from a third bucket. Unmeasured here; real use and a bench replace it.", "effort": {"evidence": "owner", "evidenceRef": "2026-11-21 owner ruling in this session: \"D2 yes\" (add argon as an extra architect/reviewer row on its own bucket), after live /usage readings showed an Argon call draws only the Argon bucket"}, "effortValues": ["low", "medium", "high"], "authTier": "open", "gate": {"minBand": "Surplus"}, "servedIds": ["gemini-4-argon"], "limits": {"contextTokens": null, "maxOutputTokens": null, "concurrency": null}, "windowGap": {"reason": "no first-party page states an Argon context window", "checked": "aistudio.google.com/docs/pricing; antigravity.google/docs/models", "asOf": "2026-11-21"}, "price": {"cacheMissPer1M": 2.0, "cacheHitPer1M": 0.1, "outputPer1M": 10.0, "currency": "USD", "asOf": "2026-11-21", "source": "aistudio.google.com/docs/pricing (Gemini API list price through 2026-11-30; it doubles from 2026-12-01. The seat spends the Pro plan, so this prices the record only)"}},
-    {"id": "antigravity/claude-sonnet-5-5", "input": ["text"], "alias": "agy-sonnet", "transport": "antigravity-claude", "upstreamId": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (Antigravity)", "family": "sonnet", "version": "claude-sonnet-5-5", "lifecycle": "current", "order": 229, "costRank": 1, "prior": "mid", "roles": ["architect", "executor", "fanout"], "_rolesComment": "The sonnet family's claims on the Pro plan's small Claude bucket: an overflow route when the Anthropic plans run low (owner ruling 2026-11-21 \"D3 yes\"). Served inside agy with the project's .agents workspace, not inside Claude Code.", "effort": {"evidence": "see-ladder"}, "effortValues": ["low", "medium", "high"], "authTier": "open", "gate": {"minBand": "Surplus"}, "limits": {"contextTokens": 1000000, "maxOutputTokens": 128000, "concurrency": null}, "price": {"cacheMissPer1M": 2, "outputPer1M": 10, "cacheHitPer1M": 0.1, "currency": "USD", "asOf": "2026-10-09", "source": "https://platform.claude.com/docs/en/about-claude/pricing (Anthropic list price; the seat spends the Pro plan, so this prices the record only)"}},
-    {"id": "antigravity/claude-opus-5-5", "input": ["text"], "alias": "agy-opus", "transport": "antigravity-claude", "upstreamId": "claude-opus-5-5", "label": "Claude Opus 5.5 (Antigravity)", "family": "opus", "version": "claude-opus-5-5", "lifecycle": "current", "order": 230, "costRank": 2, "prior": "frontier", "roles": ["architect", "executor"], "_rolesComment": "The opus family's delegate claims on the Pro plan's small Claude bucket: an overflow route when the Anthropic plans run low (owner ruling 2026-11-21 \"D3 yes\"). Orchestrator is a session tier, which a sidecar job never holds. Served inside agy with the project's .agents workspace, not inside Claude Code.", "effort": {"evidence": "see-ladder"}, "effortValues": ["low", "medium", "high"], "authTier": "open", "gate": {"minBand": "Surplus"}, "limits": {"contextTokens": 1000000, "maxOutputTokens": 128000, "concurrency": null}, "price": {"cacheMissPer1M": 4, "outputPer1M": 20, "cacheHitPer1M": 0.2, "currency": "USD", "asOf": "2026-09-24", "source": "https://platform.claude.com/docs/en/about-claude/pricing (Anthropic list price; the seat spends the Pro plan, so this prices the record only)"}},
-    {"id": "antigravity/gemini-4-hydrogen", "input": ["text"], "alias": "hydrogen", "transport": "antigravity", "upstreamId": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen (Antigravity)", "family": "hydrogen", "version": "gemini-4-hydrogen", "lifecycle": "current", "order": 227, "costRank": 1, "prior": "mid", "roles": ["executor", "fanout", "scout"], "supplementary": ["architect"], "_rolesComment": "Owner claim from public evidence (reference/model_ladder_evidence.md row `hydrogen`), unmeasured here; real use and a bench replace it.", "effort": {"evidence": "owner", "evidenceRef": "2026-11-21 owner ruling in this session: \"Owner claim now\"; \"please use public info on the available gemini models (hydrogen and neon) to influence their initial roles as best as possible, will obviously need eral world usage/metrics and later benchmarks to solidify\"; \"no need for argon btw\""}, "effortValues": ["low", "medium", "high", "xhigh"], "authTier": "open", "gate": {"minBand": "Surplus"}, "servedIds": ["gemini-4-hydrogen"], "limits": {"contextTokens": 512000, "maxOutputTokens": null, "concurrency": null}, "price": {"cacheMissPer1M": 1.5, "cacheHitPer1M": 0.075, "outputPer1M": 7.5, "currency": "USD", "asOf": "2026-11-21", "source": "aistudio.google.com/docs/pricing (Gemini API list price; the seat spends the Pro plan, so this prices the record only)"}},
-    {"id": "local/inkling-2-mini-ud-q3_k_xl-128k", "input": ["text"], "upstreamId": "inkling-2-mini-ud-q3_k_xl-128k", "alias": "inkling-local-128k", "transport": "local", "label": "Inkling 2 Mini UD-Q3_K_XL, 128K window on Unsloth llama.cpp b12676 (local llama-server)", "family": "inkling-128k", "version": "inkling-2-mini-ud-q3_k_xl-128k-b12676", "lifecycle": "retired", "order": 232, "costRank": 0, "prior": "small", "status": {"state": "unavailable", "reason": "Retired configuration: the fork b12676 at 128K, superseded by the 192K entries (owner ruling 2026-11-28, Inkling setup plan M3 *Stage C result* and D6). Registered for record identity only; not a dispatch target."}, "roles": [], "limits": {"contextTokens": 131072, "maxOutputTokens": 32768, "concurrency": 1}, "_limitsSource": "contextTokens is ai-worker models.yaml backends.llama_server.models.inkling-2-mini-ud-q3_k_xl-128k.ctx (b12676, -ub 32; screened 2026-11-25); concurrency is its -np 1; maxOutputTokens is chosen to fit beside a ~19K first request in the window", "price": {"cacheHitPer1M": 0.0, "cacheMissPer1M": 0.0, "outputPer1M": 0.0, "currency": "USD", "asOf": "2026-11-22", "source": "local GPU, no per-token charge"}, "effort": {"evidence": "unmeasured"}, "effortValues": ["low", "medium", "high", "xhigh", "max"], "apiMode": "chat", "authTier": "open", "gate": {}},
-    {"id": "local/inkling-2-mini-ud-q3_k_xl-192k", "input": ["text"], "upstreamId": "inkling-2-mini-ud-q3_k_xl-192k", "alias": "inkling-local-192k", "transport": "local", "label": "Inkling 2 Mini UD-Q3_K_XL, 192K window on Unsloth llama.cpp b12676 (local llama-server)", "family": "inkling-192k", "version": "inkling-2-mini-ud-q3_k_xl-192k-b12676", "lifecycle": "current", "order": 233, "costRank": 0, "prior": "small", "status": {"state": "available"}, "roles": [], "limits": {"contextTokens": 196608, "maxOutputTokens": 32768, "concurrency": 1}, "_limitsSource": "contextTokens is ai-worker models.yaml backends.llama_server.models.inkling-2-mini-ud-q3_k_xl-192k.ctx (b12676, -ub 32; screened 2026-11-25); concurrency is its -np 1; maxOutputTokens is chosen to fit beside a ~19K first request in the window","price": {"cacheHitPer1M": 0.0, "cacheMissPer1M": 0.0, "outputPer1M": 0.0, "currency": "USD", "asOf": "2026-11-22", "source": "local GPU, no per-token charge"}, "effort": {"evidence": "unmeasured"}, "effortValues": ["low", "medium", "high", "xhigh", "max"], "apiMode": "chat", "authTier": "open", "gate": {}},
-    {"id": "local/inkling-2-mini-ud-q3_k_xl-engine-96k", "input": ["text"], "upstreamId": "inkling-2-mini-ud-q3_k_xl-engine-96k", "alias": "inkling-local-engine-96k", "transport": "local", "label": "Inkling 2 Mini UD-Q3_K_XL, 96K window on the Inkling engine pp/serve ee43594 (local inkling.exe serve)", "family": "inkling-engine-96k", "version": "inkling-2-mini-ud-q3_k_xl-engine-96k-ee43594", "lifecycle": "retired", "order": 234, "costRank": 0, "prior": "small", "status": {"state": "unavailable", "reason": "Retired configuration: the losing Stage C screen alias (engine at 96K; D4 step 4 did not fire) (owner ruling 2026-11-28, Inkling setup plan M3 *Stage C result* and D6). Registered for record identity only; not a dispatch target."}, "roles": [], "limits": {"contextTokens": 98304, "maxOutputTokens": 32768, "concurrency": 1}, "_limitsSource": "contextTokens is ai-worker models.yaml backends.llama_server.models.inkling-2-mini-ud-q3_k_xl-engine-96k.ctx (server: inkling, the pinned engine build the pinned Inkling engine build ee43594, q4 KV, --offload auto: 2 MoE layers on the CPU measured at this window; Inkling setup plan D6, 2026-11-26); concurrency is the engine's one job at a time; maxOutputTokens is chosen to fit beside a ~19K first request in the window", "price": {"cacheHitPer1M": 0.0, "cacheMissPer1M": 0.0, "outputPer1M": 0.0, "currency": "USD", "asOf": "2026-11-22", "source": "local GPU, no per-token charge"}, "effort": {"evidence": "unmeasured"}, "effortValues": ["low", "medium", "high", "xhigh", "max"], "apiMode": "chat", "authTier": "open", "gate": {}},
-    {"id": "local/inkling-2-mini-ud-q3_k_xl-engine-192k", "input": ["text"], "upstreamId": "inkling-2-mini-ud-q3_k_xl-engine-192k", "alias": "inkling-local", "transport": "local", "label": "Inkling 2 Mini UD-Q3_K_XL, 192K window on the Inkling engine pp/serve ee43594 (local inkling.exe serve)", "family": "inkling-engine-192k", "version": "inkling-2-mini-ud-q3_k_xl-engine-192k-ee43594", "lifecycle": "current", "order": 235, "costRank": 0, "prior": "small", "status": {"state": "available"}, "roles": ["architect"], "limits": {"contextTokens": 196608, "maxOutputTokens": 32768, "concurrency": 1}, "_limitsSource": "contextTokens is ai-worker models.yaml backends.llama_server.models.inkling-2-mini-ud-q3_k_xl-engine-192k.ctx (server: inkling, the pinned engine build the pinned Inkling engine build ee43594, q4 KV, --offload auto: 4 MoE layers on the CPU measured at this window; Inkling setup plan D6, 2026-11-26); concurrency is the engine's one job at a time; maxOutputTokens is chosen to fit beside a ~19K first request in the window", "price": {"cacheHitPer1M": 0.0, "cacheMissPer1M": 0.0, "outputPer1M": 0.0, "currency": "USD", "asOf": "2026-11-22", "source": "local GPU, no per-token charge"}, "effort": {"evidence": "see-ladder"}, "effortValues": ["low", "medium", "high", "xhigh", "max"], "apiMode": "chat", "authTier": "open", "gate": {}},
-    {"id": "local/inkling-2-mini-ud-q3_k_xl", "input": ["text"], "upstreamId": "inkling-2-mini-ud-q3_k_xl", "alias": "inkling-local-b12588", "transport": "local", "label": "Inkling 2 Mini UD-Q3_K_XL (local llama-server)", "family": "inkling", "version": "inkling-2-mini-ud-q3_k_xl", "lifecycle": "retired", "order": 231, "costRank": 0, "prior": "small", "status": {"state": "unavailable", "reason": "Retired configuration: served `inkling-local` until 2026-11-28T05:53:08Z (aliasHistory); its Unsloth llama.cpp b12588 build is retired from disk and its ai-worker entry removed (owner ruling 2026-11-28, Inkling setup plan M3 *Stage C result* and D6). Registered for record identity only; not a dispatch target."}, "roles": [], "limits": {"contextTokens": 98304, "maxOutputTokens": 32768, "concurrency": 1}, "_limitsSource": "contextTokens is ai-worker models.yaml backends.llama_server.models.inkling-2-mini-ud-q3_k_xl.ctx; concurrency is its -np 1; maxOutputTokens is chosen to fit beside a ~19K first request in the window", "price": {"cacheHitPer1M": 0.0, "cacheMissPer1M": 0.0, "outputPer1M": 0.0, "currency": "USD", "asOf": "2026-11-22", "source": "local GPU, no per-token charge"}, "effort": {"evidence": "unmeasured"}, "effortValues": ["low", "medium", "high", "xhigh", "max"], "apiMode": "chat", "authTier": "open", "gate": {}}
+    {"id": "antigravity/gemini-4-carbon", "input": ["text"], "alias": "carbon", "transport": "antigravity", "upstreamId": "gemini-4-carbon", "label": "Gemini 4 Carbon (Antigravity)", "family": "carbon", "version": "gemini-4-carbon", "lifecycle": "current", "order": 238, "costRank": 1, "prior": "frontier", "roles": [], "_rolesComment": "No tiers: the owner prefers neon and helium for Google work (2026-12-21). agy lists it (`agy models`, 2026-12-21) but no call has run here. Restore roles through /ladder_ingest §Park or restore a row.", "effort": {"evidence": "owner", "evidenceRef": "2026-12-21 owner ruling: carbon joins as a new row from Google's docs"}, "effortValues": ["low", "medium", "high"], "authTier": "open", "servedIds": ["gemini-4-carbon"], "limits": {"contextTokens": null, "maxOutputTokens": null, "concurrency": null}, "windowGap": {"reason": "no first-party page states a Carbon context window", "checked": "blog.google; artificialanalysis.ai/models/releases/gemini-4-carbon", "asOf": "2026-12-21"}, "priceGap": {"reason": "Carbon has no Gemini API list price: Google released it to trusted partners first", "checked": "aistudio.google.com/docs/pricing", "asOf": "2026-12-21"}},
+    {"id": "antigravity/gemini-4-neon", "input": ["text"], "alias": "neon", "transport": "antigravity", "upstreamId": "gemini-4-neon", "label": "Gemini 4 Neon (Antigravity)", "family": "neon", "version": "gemini-4-neon", "lifecycle": "current", "order": 226, "costRank": 2, "prior": "frontier", "roles": ["architect", "executor"], "_rolesComment": "Owner claim from public evidence and real use here (reference/model_ladder_evidence.md row `neon`); a bench replaces it.", "effort": {"evidence": "owner", "evidenceRef": "2026-11-21 owner ruling: claim the starting roles from public evidence now; real use and benchmarks settle them later"}, "effortValues": ["low", "medium", "high", "xhigh"], "authTier": "open", "servedIds": ["gemini-4-neon"], "limits": {"contextTokens": 512000, "maxOutputTokens": null, "concurrency": null}, "price": {"cacheMissPer1M": 3.0, "cacheHitPer1M": 0.15, "outputPer1M": 15.0, "currency": "USD", "asOf": "2026-11-21", "source": "aistudio.google.com/docs/pricing (Gemini API list price; the seat spends the Pro plan, so this prices the record only)"}},
+    {"id": "antigravity/gemini-4-argon", "input": ["text"], "alias": "argon", "transport": "antigravity-argon", "upstreamId": "gemini-4-argon", "label": "Gemini 4 Argon (Antigravity)", "family": "argon", "version": "gemini-4-argon", "lifecycle": "current", "order": 228, "costRank": 1, "prior": "frontier", "roles": [], "_rolesComment": "No tiers while agy does not list it (see status). Its ladder row is in the vault ladder archive; restore roles through /ladder_ingest.", "effort": {"evidence": "owner", "evidenceRef": "2026-11-21 owner ruling: argon joins as an extra architect/reviewer row on its own bucket, after live /usage readings showed an Argon call draws only the Argon bucket"}, "effortValues": ["low", "medium", "high"], "authTier": "open", "servedIds": ["gemini-4-argon"], "limits": {"contextTokens": null, "maxOutputTokens": null, "concurrency": null}, "windowGap": {"reason": "no first-party page states an Argon context window", "checked": "aistudio.google.com/docs/pricing; antigravity.google/docs/models", "asOf": "2026-11-21"}, "price": {"cacheMissPer1M": 2.0, "cacheHitPer1M": 0.1, "outputPer1M": 10.0, "currency": "USD", "asOf": "2026-11-21", "source": "aistudio.google.com/docs/pricing (Gemini API list price through 2026-11-30; it doubles from 2026-12-01. The seat spends the Pro plan, so this prices the record only)"}, "status": {"state": "unavailable", "scope": "all", "asOf": "2026-12-21", "reason": "agy no longer lists gemini-4-argon (`agy models`, 2026-12-21), so the launcher check reports UNAVAILABLE. Restore when agy lists it again."}},
+    {"id": "antigravity/claude-sonnet-5-5", "input": ["text"], "alias": "agy-sonnet", "transport": "antigravity-claude", "upstreamId": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (Antigravity)", "family": "sonnet", "version": "claude-sonnet-5-5", "lifecycle": "current", "order": 229, "costRank": 1, "prior": "mid", "roles": ["architect", "executor", "fanout"], "_rolesComment": "The sonnet family's claims on the Pro plan's small Claude bucket: an overflow route when the Anthropic plans run low (owner ruling 2026-11-21). Served inside agy with the project's .agents workspace, not inside Claude Code.", "effort": {"evidence": "see-ladder"}, "effortValues": ["low", "medium", "high"], "authTier": "open", "limits": {"contextTokens": 1000000, "maxOutputTokens": 128000, "concurrency": null}, "price": {"cacheMissPer1M": 2, "outputPer1M": 10, "cacheHitPer1M": 0.1, "currency": "USD", "asOf": "2026-10-09", "source": "https://platform.claude.com/docs/en/about-claude/pricing (Anthropic list price; the seat spends the Pro plan, so this prices the record only)"}},
+    {"id": "antigravity/claude-opus-5-5", "input": ["text"], "alias": "agy-opus", "transport": "antigravity-claude", "upstreamId": "claude-opus-5-5", "label": "Claude Opus 5.5 (Antigravity)", "family": "opus", "version": "claude-opus-5-5", "lifecycle": "current", "order": 230, "costRank": 2, "prior": "frontier", "roles": ["architect", "executor"], "_rolesComment": "The opus family's delegate claims on the Pro plan's small Claude bucket: an overflow route when the Anthropic plans run low (owner ruling 2026-11-21). Orchestrator is a session tier, which a sidecar job never holds. Served inside agy with the project's .agents workspace, not inside Claude Code.", "effort": {"evidence": "see-ladder"}, "effortValues": ["low", "medium", "high"], "authTier": "open", "limits": {"contextTokens": 1000000, "maxOutputTokens": 128000, "concurrency": null}, "price": {"cacheMissPer1M": 4, "outputPer1M": 20, "cacheHitPer1M": 0.2, "currency": "USD", "asOf": "2026-09-24", "source": "https://platform.claude.com/docs/en/about-claude/pricing (Anthropic list price; the seat spends the Pro plan, so this prices the record only)"}},
+    {"id": "antigravity/gemini-helium", "input": ["text"], "alias": "helium", "transport": "antigravity", "upstreamId": "gemini-helium", "label": "Gemini Helium (Antigravity)", "family": "helium", "version": "gemini-helium", "lifecycle": "current", "order": 227, "costRank": 1, "prior": "mid", "roles": ["executor", "fanout", "scout"], "supplementary": ["architect"], "_rolesComment": "Takes hydrogen's roles: Google released it 2026-12-18 to replace Hydrogen at the same price. Owner claim from public evidence and hydrogen's real use here (reference/model_ladder_evidence.md row `helium`); a bench replaces it.", "effort": {"evidence": "owner", "measuredVersion": "gemini-4-hydrogen", "evidenceRef": "2026-12-21 owner ruling: helium takes the row and roles of hydrogen, which it supersedes, and gets benchmark runs"}, "effortValues": ["low", "medium", "high", "xhigh"], "authTier": "open", "servedIds": ["gemini-helium"], "limits": {"contextTokens": 1000000, "maxOutputTokens": null, "concurrency": null}, "price": {"cacheMissPer1M": 1.5, "cacheHitPer1M": 0.075, "outputPer1M": 7.5, "currency": "USD", "asOf": "2026-12-21", "source": "blog.google introducing-gemini-helium ($1.50 in, $7.50 out); artificialanalysis.ai/models/gemini-helium (95% cache discount). The seat spends the Pro plan, so this prices the record only"}},
+    {"id": "antigravity/gemini-4-hydrogen", "input": ["text"], "alias": "hydrogen", "transport": "antigravity", "upstreamId": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen (Antigravity)", "family": "hydrogen", "version": "gemini-4-hydrogen", "lifecycle": "superseded", "order": 237, "costRank": 1, "prior": "mid", "roles": [], "effort": {"evidence": "owner", "evidenceRef": "2026-11-21 owner ruling: claim the starting roles from public evidence now; real use and benchmarks settle them later"}, "effortValues": ["low", "medium", "high", "xhigh"], "authTier": "open", "servedIds": ["gemini-4-hydrogen"], "limits": {"contextTokens": 512000, "maxOutputTokens": null, "concurrency": null}, "price": {"cacheMissPer1M": 1.5, "cacheHitPer1M": 0.075, "outputPer1M": 7.5, "currency": "USD", "asOf": "2026-11-21", "source": "aistudio.google.com/docs/pricing (Gemini API list price; the seat spends the Pro plan, so this prices the record only)"}, "_comment": "SUPERSEDED by gemini-helium (alias `helium`), which Google released 2026-12-18 to replace it; owner ruling 2026-12-21. Kept reachable for the bench; its real-use evidence carries to helium's ladder row."},
+    {"id": "local/inkling-2-mini-ud-q3_k_xl-128k", "input": ["text"], "upstreamId": "inkling-2-mini-ud-q3_k_xl-128k", "alias": "inkling-local-128k", "transport": "local", "label": "Inkling 2 Mini UD-Q3_K_XL, 128K window on Unsloth llama.cpp b12676 (local llama-server)", "family": "inkling-128k", "version": "inkling-2-mini-ud-q3_k_xl-128k-b12676", "lifecycle": "retired", "order": 232, "costRank": 0, "prior": "small", "status": {"state": "unavailable", "reason": "Retired configuration: the fork b12676 at 128K, superseded by the 192K entries (owner ruling 2026-11-28, Inkling setup plan M3 *Stage C result* and D6). Registered for record identity only; not a dispatch target."}, "roles": [], "limits": {"contextTokens": 131072, "maxOutputTokens": 32768, "concurrency": 1}, "_limitsSource": "contextTokens is ai-worker models.yaml backends.llama_server.models.inkling-2-mini-ud-q3_k_xl-128k.ctx (b12676, -ub 32; screened 2026-11-25); concurrency is its -np 1; maxOutputTokens is chosen to fit beside a ~19K first request in the window", "price": {"cacheHitPer1M": 0.0, "cacheMissPer1M": 0.0, "outputPer1M": 0.0, "currency": "USD", "asOf": "2026-11-22", "source": "local GPU, no per-token charge"}, "effort": {"evidence": "unmeasured"}, "effortValues": ["low", "medium", "high", "xhigh", "max"], "apiMode": "chat", "authTier": "open"},
+    {"id": "local/inkling-2-mini-ud-q3_k_xl-192k", "input": ["text"], "upstreamId": "inkling-2-mini-ud-q3_k_xl-192k", "alias": "inkling-local-192k", "transport": "local", "label": "Inkling 2 Mini UD-Q3_K_XL, 192K window on Unsloth llama.cpp b12676 (local llama-server)", "family": "inkling-192k", "version": "inkling-2-mini-ud-q3_k_xl-192k-b12676", "lifecycle": "current", "order": 233, "costRank": 0, "prior": "small", "status": {"state": "available"}, "roles": [], "limits": {"contextTokens": 196608, "maxOutputTokens": 32768, "concurrency": 1}, "_limitsSource": "contextTokens is ai-worker models.yaml backends.llama_server.models.inkling-2-mini-ud-q3_k_xl-192k.ctx (b12676, -ub 32; screened 2026-11-25); concurrency is its -np 1; maxOutputTokens is chosen to fit beside a ~19K first request in the window","price": {"cacheHitPer1M": 0.0, "cacheMissPer1M": 0.0, "outputPer1M": 0.0, "currency": "USD", "asOf": "2026-11-22", "source": "local GPU, no per-token charge"}, "effort": {"evidence": "unmeasured"}, "effortValues": ["low", "medium", "high", "xhigh", "max"], "apiMode": "chat", "authTier": "open"},
+    {"id": "local/inkling-2-mini-ud-q3_k_xl-engine-96k", "input": ["text"], "upstreamId": "inkling-2-mini-ud-q3_k_xl-engine-96k", "alias": "inkling-local-engine-96k", "transport": "local", "label": "Inkling 2 Mini UD-Q3_K_XL, 96K window on the Inkling engine pp/serve ee43594 (local inkling.exe serve)", "family": "inkling-engine-96k", "version": "inkling-2-mini-ud-q3_k_xl-engine-96k-ee43594", "lifecycle": "retired", "order": 234, "costRank": 0, "prior": "small", "status": {"state": "unavailable", "reason": "Retired configuration: the losing Stage C screen alias (engine at 96K; D4 step 4 did not fire) (owner ruling 2026-11-28, Inkling setup plan M3 *Stage C result* and D6). Registered for record identity only; not a dispatch target."}, "roles": [], "limits": {"contextTokens": 98304, "maxOutputTokens": 32768, "concurrency": 1}, "_limitsSource": "contextTokens is ai-worker models.yaml backends.llama_server.models.inkling-2-mini-ud-q3_k_xl-engine-96k.ctx (server: inkling, the pinned engine build the pinned Inkling engine build ee43594, q4 KV, --offload auto: 2 MoE layers on the CPU measured at this window; Inkling setup plan D6, 2026-11-26); concurrency is the engine's one job at a time; maxOutputTokens is chosen to fit beside a ~19K first request in the window", "price": {"cacheHitPer1M": 0.0, "cacheMissPer1M": 0.0, "outputPer1M": 0.0, "currency": "USD", "asOf": "2026-11-22", "source": "local GPU, no per-token charge"}, "effort": {"evidence": "unmeasured"}, "effortValues": ["low", "medium", "high", "xhigh", "max"], "apiMode": "chat", "authTier": "open"},
+    {"id": "local/inkling-2-mini-ud-q3_k_xl-engine-192k", "input": ["text"], "upstreamId": "inkling-2-mini-ud-q3_k_xl-engine-192k", "alias": "inkling-local", "transport": "local", "label": "Inkling 2 Mini UD-Q3_K_XL, 192K window on the Inkling engine pp/serve ee43594 (local inkling.exe serve)", "family": "inkling-engine-192k", "version": "inkling-2-mini-ud-q3_k_xl-engine-192k-ee43594", "lifecycle": "current", "order": 235, "costRank": 0, "prior": "small", "status": {"state": "available"}, "roles": ["architect"], "limits": {"contextTokens": 196608, "maxOutputTokens": 32768, "concurrency": 1}, "_limitsSource": "contextTokens is ai-worker models.yaml backends.llama_server.models.inkling-2-mini-ud-q3_k_xl-engine-192k.ctx (server: inkling, the pinned engine build the pinned Inkling engine build ee43594, q4 KV, --offload auto: 4 MoE layers on the CPU measured at this window; Inkling setup plan D6, 2026-11-26); concurrency is the engine's one job at a time; maxOutputTokens is chosen to fit beside a ~19K first request in the window", "price": {"cacheHitPer1M": 0.0, "cacheMissPer1M": 0.0, "outputPer1M": 0.0, "currency": "USD", "asOf": "2026-11-22", "source": "local GPU, no per-token charge"}, "effort": {"evidence": "see-ladder"}, "effortValues": ["low", "medium", "high", "xhigh", "max"], "apiMode": "chat", "authTier": "open"},
+    {"id": "local/inkling-2-mini-ud-q3_k_xl", "input": ["text"], "upstreamId": "inkling-2-mini-ud-q3_k_xl", "alias": "inkling-local-b12588", "transport": "local", "label": "Inkling 2 Mini UD-Q3_K_XL (local llama-server)", "family": "inkling", "version": "inkling-2-mini-ud-q3_k_xl", "lifecycle": "retired", "order": 231, "costRank": 0, "prior": "small", "status": {"state": "unavailable", "reason": "Retired configuration: served `inkling-local` until 2026-11-28T05:53:08Z (aliasHistory); its Unsloth llama.cpp b12588 build is retired from disk and its ai-worker entry removed (owner ruling 2026-11-28, Inkling setup plan M3 *Stage C result* and D6). Registered for record identity only; not a dispatch target."}, "roles": [], "limits": {"contextTokens": 98304, "maxOutputTokens": 32768, "concurrency": 1}, "_limitsSource": "contextTokens is ai-worker models.yaml backends.llama_server.models.inkling-2-mini-ud-q3_k_xl.ctx; concurrency is its -np 1; maxOutputTokens is chosen to fit beside a ~19K first request in the window", "price": {"cacheHitPer1M": 0.0, "cacheMissPer1M": 0.0, "outputPer1M": 0.0, "currency": "USD", "asOf": "2026-11-22", "source": "local GPU, no per-token charge"}, "effort": {"evidence": "unmeasured"}, "effortValues": ["low", "medium", "high", "xhigh", "max"], "apiMode": "chat", "authTier": "open"}
   ],
   "_rosterComment": "Rows stay so stored records resolve; a row with no `status` of its own is excluded by its transport's status."
 }

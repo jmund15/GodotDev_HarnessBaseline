@@ -1,4 +1,5 @@
-"""Proofs for `hooks/job_inbox_deliver.py`: a dispatcher's words in `.claude/scratch/inbox/<key>.md` reach the running job."""
+"""Proofs for `hooks/job_inbox_deliver.py`: a dispatcher's words in `.claude/scratch/inbox/<key>.md` reach the running job
+through the two PostToolUse dispatchers (`_hook_parts.job_messages`)."""
 import json
 import os
 import subprocess
@@ -9,13 +10,15 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _hook_call  # noqa: E402
+import _settings_probe  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks"))
+import _hook_entry  # noqa: E402
+import _hook_parts  # noqa: E402
 from amend_delivery import HOOK_TEXT_CAP  # noqa: E402
 
 CLAUDE = Path(__file__).resolve().parents[1]
-HOOK = CLAUDE / "hooks" / "job_inbox_deliver.py"
+DISPATCHERS = ("post_edit_dispatch.py", "post_read_dispatch.py")
 HEAD = "Message from your dispatcher (binds like your brief):"
 AGENT = "ae4084af70f433908"
 
@@ -36,21 +39,16 @@ class JobInboxDeliverTests(unittest.TestCase):
         env = {"CLAUDE_PROJECT_DIR": str(root or self.root)}
         if sidecar:
             env["CLAUDE_CODE_SIDECAR"] = "1"
-        if patch_open:
-            real_open = open
+        real_open = open
 
-            def refuse(path, *args, **kwargs):
-                if str(path).endswith(".md"):
-                    raise PermissionError(13, "denied", str(path))
-                return real_open(path, *args, **kwargs)
+        def refuse(path, *args, **kwargs):
+            if patch_open and str(path).endswith(".md"):
+                raise PermissionError(13, "denied", str(path))
+            return real_open(path, *args, **kwargs)
 
-            with mock.patch("builtins.open", refuse):
-                code, out, err, hso = _hook_call.call(HOOK, payload, env=env)
-        else:
-            code, out, err, hso = _hook_call.call(HOOK, payload, env=env)
-        self.assertEqual(0, code, err)
-        self.assertNotIn("Traceback", err)
-        return hso
+        with mock.patch("builtins.open", refuse):
+            found = _hook_parts.job_messages(payload, env)
+        return {"additionalContext": found[0][1]} if found else {}
 
     def plant(self, key, text):
         with open(self.inbox / (key + ".md"), "ab") as fh:
@@ -63,7 +61,6 @@ class JobInboxDeliverTests(unittest.TestCase):
     def test_a_native_job_receives_its_inbox_under_the_dispatcher_heading(self):
         self.plant(AGENT, _blocks("widen the scope to the revision pass"))
         hso = self.run_hook(self.agent_call())
-        self.assertEqual("PostToolUse", hso["hookEventName"])
         self.assertTrue(hso["additionalContext"].startswith(HEAD))
         self.assertIn("widen the scope to the revision pass", hso["additionalContext"])
 
@@ -104,10 +101,10 @@ class JobInboxDeliverTests(unittest.TestCase):
         self.plant("escape", _blocks("outside"))
         self.assertEqual({}, self.run_hook(self.agent_call(agent="../inbox/escape")))
 
-    def test_a_malformed_payload_passes_silently(self):
-        for raw in ("{not json", "", "[]", "null", '"text"', '{"agent_id": 7}'):
-            with self.subTest(raw=raw):
-                self.assertEqual({}, self.run_hook(raw))
+    def test_a_payload_that_is_no_object_delivers_nothing(self):
+        for payload in (None, [], "text"):
+            with self.subTest(payload=payload):
+                self.assertEqual({}, self.run_hook(payload, sidecar=True))
 
     def test_an_unreadable_inbox_fails_open_and_keeps_its_bytes_for_the_next_call(self):
         self.plant(AGENT, _blocks("kept"))
@@ -159,25 +156,28 @@ class JobInboxDeliverTests(unittest.TestCase):
         hso = self.run_hook(self.agent_call(), root=worktree)
         self.assertIn("main inbox word", hso["additionalContext"])
 
-    def test_the_hook_runs_from_its_registered_command(self):
-        self.plant(AGENT, _blocks("spawned word"))
+    def test_both_dispatchers_deliver_the_message_ahead_of_their_own_context(self):
         env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.root)}
         env.pop("CLAUDE_CODE_SIDECAR", None)
-        done = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(self.agent_call()), text=True,
-                              capture_output=True, env=env, timeout=60)
-        self.assertEqual(0, done.returncode, done.stderr)
-        self.assertIn("spawned word", json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"])
-        bad = subprocess.run([sys.executable, str(HOOK)], input="{not json", text=True, capture_output=True,
-                             env=env, timeout=60)
-        self.assertEqual(0, bad.returncode, bad.stderr)
-        self.assertEqual("", bad.stdout.strip())
+        for name, tool in zip(DISPATCHERS, ("Bash", "Read")):
+            with self.subTest(name=name):
+                self.plant(AGENT, _blocks("word for " + name))
+                call = self.agent_call(tool_name=tool, tool_input={"command": "ls", "file_path": "x"})
+                done = subprocess.run([sys.executable, str(CLAUDE / "hooks" / name)], input=json.dumps(call),
+                                      text=True, capture_output=True, env=env)
+                self.assertEqual(0, done.returncode, done.stderr)
+                text = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
+                self.assertTrue(text.startswith(HEAD), text)
+                self.assertIn("word for " + name, text)
 
-    def test_the_base_registers_the_hook_on_every_tool(self):
-        base = json.loads((CLAUDE / "settings.base.json").read_text(encoding="utf-8"))
-        rows = [entry for entry in base["hooks"]["PostToolUse"]
-                if any("job_inbox_deliver.py" in hook["command"] for hook in entry["hooks"])]
-        self.assertEqual(1, len(rows))
-        self.assertNotIn("matcher", rows[0])
+    def test_the_dispatchers_carry_delivery_with_no_hook_of_its_own_per_call(self):
+        hooks = _settings_probe.settings(CLAUDE)["hooks"]
+        for event in ("PreToolUse", "PostToolUse"):
+            lines = [_hook_entry.line(hook) for entry in hooks[event] for hook in entry["hooks"]]
+            self.assertFalse([x for x in lines if "amend_delivery.py" in x or "job_inbox_deliver.py" in x])
+        registered = [_hook_entry.line(hook) for entry in hooks["PostToolUse"] for hook in entry["hooks"]]
+        for name in DISPATCHERS:
+            self.assertTrue(any(name in x for x in registered), name)
 
 
 if __name__ == "__main__":

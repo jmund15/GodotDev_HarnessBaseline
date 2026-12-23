@@ -6,6 +6,7 @@ proven standalone.
 """
 import io
 import json
+import os
 import sys
 import traceback
 
@@ -20,9 +21,15 @@ class Capture(io.StringIO):
 def run_hook(module, argv_tail, raw_payload):
     """Run `module.main()` on `raw_payload`. Returns (exit_code, stdout, stderr).
 
-    An exception in the member is exit code 1 with its traceback on stderr; a `SystemExit` carries its code.
+    An exception in the member is exit code 1 with its traceback on stderr; a `SystemExit` carries its code. The
+    process directory comes back after it: a member that moves into the repository a commit targets moves no later
+    member.
     """
     saved = (sys.stdin, sys.stdout, sys.stderr, sys.argv)
+    try:
+        here = os.getcwd()
+    except OSError:
+        here = None
     out, err = Capture(), Capture()
     sys.stdin = io.StringIO(raw_payload)
     sys.stdout, sys.stderr = out, err
@@ -39,6 +46,11 @@ def run_hook(module, argv_tail, raw_payload):
         err.write(traceback.format_exc())
     finally:
         sys.stdin, sys.stdout, sys.stderr, sys.argv = saved
+        if here is not None:
+            try:
+                os.chdir(here)
+            except OSError:
+                pass
     return code, out.getvalue(), err.getvalue()
 
 

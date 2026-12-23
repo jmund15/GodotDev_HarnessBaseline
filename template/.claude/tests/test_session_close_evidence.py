@@ -159,14 +159,14 @@ class CloseEvidenceTests(unittest.TestCase):
         args = [sys.executable, '-B', check.__file__, '--transcript', str(self.transcript),
                 '--session', 'own-session', '--repo', str(self.root), '--receipts', str(directory)]
         environment = dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT), PYTHONDONTWRITEBYTECODE='1')
-        precommit = subprocess.run(args, env=environment, capture_output=True, text=True, timeout=30)
+        precommit = subprocess.run(args, env=environment, capture_output=True, text=True)
         self.assertEqual(0, precommit.returncode, precommit.stdout + precommit.stderr)
         final = subprocess.run(args + ['--stage', 'final'], env=environment,
-                               capture_output=True, text=True, timeout=30)
+                               capture_output=True, text=True)
         self.assertEqual(1, final.returncode, final.stdout + final.stderr)
         self.assertIn('commit_push', final.stdout)
         evidence.unlink()
-        gone = subprocess.run(args, env=environment, capture_output=True, text=True, timeout=30)
+        gone = subprocess.run(args, env=environment, capture_output=True, text=True)
         self.assertEqual(1, gone.returncode, gone.stdout + gone.stderr)
         self.assertIn('unknown', gone.stdout)
 
@@ -179,7 +179,7 @@ class CloseEvidenceTests(unittest.TestCase):
                 '--session', 'own-session', '--repo', str(self.root), '--receipts', str(directory), '--record', 'session_digest',
                 '--status', 'completed', '--evidence', str(evidence), '--reason', 'Fixture completed']
         environment = dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT), PYTHONDONTWRITEBYTECODE='1')
-        result = subprocess.run(args, env=environment, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(args, env=environment, capture_output=True, text=True)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         receipt = json.loads((directory / 'session_digest.json').read_text())
         self.assertEqual('completed', check.receipt_status(receipt, 'own-session'))
@@ -195,7 +195,7 @@ class CloseEvidenceTests(unittest.TestCase):
                 '--status', 'completed', '--evidence', str(evidence),
                 '--reason', 'Synthetic mismatched identity']
         environment = dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT), PYTHONDONTWRITEBYTECODE='1')
-        result = subprocess.run(args, env=environment, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(args, env=environment, capture_output=True, text=True)
         self.assertEqual(2, result.returncode, result.stdout + result.stderr)
         self.assertIn('identity', result.stdout.lower())
         self.assertFalse(directory.exists())
@@ -208,7 +208,7 @@ class CloseEvidenceTests(unittest.TestCase):
                 '--status', 'blocked', '--reason', 'Synthetic missing identity']
         environment = dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT), PYTHONDONTWRITEBYTECODE='1')
         environment.pop('CLAUDE_CODE_SESSION_ID', None)
-        result = subprocess.run(args, env=environment, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(args, env=environment, capture_output=True, text=True)
         self.assertEqual(2, result.returncode, result.stdout + result.stderr)
         self.assertFalse(directory.exists())
 

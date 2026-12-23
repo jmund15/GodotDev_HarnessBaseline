@@ -41,7 +41,7 @@ def run_hook(tmp_path, used, registry, cache=None):
     for key in ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_TRANSPORT", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR"):
         env.pop(key, None)
     done = subprocess.run([sys.executable, HOOK], input=json.dumps({"session_id": "bps00001", "prompt": "next"}),
-                          capture_output=True, text=True, env=env, cwd=str(tmp_path), encoding="utf-8", timeout=60)
+                          capture_output=True, text=True, env=env, cwd=str(tmp_path), encoding="utf-8")
     assert done.returncode == 0, done.stderr
     return done.stdout
 

@@ -1,6 +1,6 @@
 """LiteLLM proxy hook: a Claude Code compaction request runs at its own reasoning effort and thinking budget.
 
-opencode_sidecar.sh copies this file beside the proxy config when OC_COMPACTION_EFFORT or OC_COMPACTION_THINK_BUDGET
+tools/job_proxy.py copies this file beside the proxy config when OC_COMPACTION_EFFORT or OC_COMPACTION_THINK_BUDGET
 is set, and names it in `litellm_settings.callbacks`. On a request whose newest user turn carries Claude Code's
 compaction instruction (a text block that opens with it), it adds `chat_template_kwargs.reasoning_effort` and `thinking_budget_tokens` to the upstream
 body (llama-server reads both per request) and overwrites the top-level `reasoning_effort` the client set from the

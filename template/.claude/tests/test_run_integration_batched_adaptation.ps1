@@ -546,9 +546,9 @@ Write-Output ('RETRYKEYS=' + (((Get-Content -Raw `$retryMan | ConvertFrom-Json).
     $cases += @{ label = 'A8 split: a sub unit with no manifest entry gets its own batch'
                  ok = ($out -match '(?m)^CASTB=AI\.Casting$') }
     $cases += @{ label = 'A8 split: the remainder filter excludes every sub namespace, so the units partition the segment'
-                 ok = ($out -match '(?m)^REMF=\(FullyQualifiedName~Tests\.Integration\.AI\.\)&FullyQualifiedName!~Tests\.Integration\.AI\.Casting\.&FullyQualifiedName!~Tests\.Integration\.AI\.HSM\.&FullyQualifiedName!~Tests\.Integration\.AI\.Steering\.&') }
+                 ok = ($out -match '(?m)^REMF=\(FullyQualifiedName~Tests\.Integration\.AI\.\)&FullyQualifiedName!~Tests\.Integration\.AI\.Casting\.&FullyQualifiedName!~Tests\.Integration\.AI\.HSM\.&FullyQualifiedName!~Tests\.Integration\.AI\.Steering\.\r?$') }
     $cases += @{ label = 'A8 split: a sub unit filters on its own namespace'
-                 ok = ($out -match '(?m)^STEERF=\(FullyQualifiedName~Tests\.Integration\.AI\.Steering\.\)&') }
+                 ok = ($out -match '(?m)^STEERF=\(FullyQualifiedName~Tests\.Integration\.AI\.Steering\.\)\r?$') }
     $cases += @{ label = 'A8 split: the TRX parser keys sub-namespace tests as seg.sub and the rest as the segment'
                  ok = ($out -match '(?m)^TRXKEYS=AI,AI\.Steering$') }
     $cases += @{ label = 'A8 split: a green run measures each split unit under its own key'

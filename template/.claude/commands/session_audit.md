@@ -117,7 +117,7 @@ Before `prepare`, write `.claude/scratch/session_audit_<sid8>_context.md` (the s
   "fold": {"tier": "<fold tier>", "model": "<row>", "effort": "<rung>"},
   "subjectFiles": ["<subject files>"],
   "task": "<task id>",
-  "sessionAudit": {"sessionBase": "<session base>", "baseRef": "<base>", "files": ["<subject files>"], "session": "<sid>", "plan": "<resolved plan path>", "widen": false, "committedOnly": []}
+  "sessionAudit": {"sessionBase": "<session base>", "baseRef": "<base>", "files": ["<subject files>"], "session": "<sid>", "widen": false, "committedOnly": []}
 }
 ```
 
@@ -125,9 +125,9 @@ Before `prepare`, write `.claude/scratch/session_audit_<sid8>_context.md` (the s
 python3 .claude/tools/lens_briefs.py prepare --spec <run dir>/spec.json --out <run dir>
 ```
 
-`prepare` launches the panel (`reference/sidecar_dispatch.md` owns the recipe). Issue the `NATIVE` Workflow call it prints for the seats on this session's plan; the `--review-close` call it prints consolidates every seat once they have all ended.
+`prepare` launches the panel and waits for it, so run it with `run_in_background` and `timeout` 7200000 (`reference/sidecar_dispatch.md` owns the recipe). Issue the `NATIVE` Workflow call it prints for the seats on this session's plan; the `--review-close` call it prints consolidates every seat once they have all ended.
 
-`prepare` briefs only the mandates the ledger returns (add `"ignoreLedger": true` inside `ledger` for an owner-named scope). Each seat's must-read list is the diff of its §1b files (`git diff <base>..HEAD` plus the uncommitted `git diff`) and each new file whole; `sa-cross-unit`'s is its units' diffs. Write one list file per seat and name it in the spec's `seatFiles` (`agents/review_agents.md` *Seat coverage contract*); a placeholder the checklists do not fill (`TRANSCRIPT_CORRECTIONS`) rides in `subs` as `<NAME>=<file>`. Each seat takes its lenses' `seat_tier`; a written tier cannot override it. For §1a's admitted harness seat, `sessionAudit` runs `session_audit_inputs.py freeze` and fills that seat's must-read list from its mandate views; `inputs.mustRead` is forwarded even for an empty file subject, since earlier coverage narrows what it reads, not whether it runs. The frozen `inputs`, `head` and `blobs` paths ride unchanged into the ledger flags `prepare` passes; missing forwarding stops premise recording and is reported, never inferred from current HEAD or replaced with an inline substitute audit row. Never hand-build `<run dir>/roster.json`; `prepare` writes it. Consume the result per [protocol Step 1.5](agents/orchestrator_action_protocol.md), each subject's fold per [Step 4 *Fold subject*](agents/orchestrator_action_protocol.md#fold-subject).
+`prepare` briefs only the mandates the ledger returns (add `"ignoreLedger": true` inside `ledger` for an owner-named scope). Each seat's must-read list is the diff of its §1b files (`git diff <base>..HEAD` plus the uncommitted `git diff`) and each new file whole; `sa-cross-unit`'s is its units' diffs. Write one list file per seat and name it in the spec's `seatFiles` (`agents/review_agents.md` *Seat coverage contract*); a placeholder the checklists do not fill (`TRANSCRIPT_CORRECTIONS`) rides in `subs` as `<NAME>=<file>`. Each seat takes its lenses' `seat_tier`; a written tier cannot override it. For §1a's admitted harness seat, `sessionAudit` runs `session_audit_inputs.py freeze` and fills that seat's must-read list from its mandate views. The frozen `head` and `blobs` paths ride unchanged into the ledger flags `prepare` passes, never inferred from current HEAD or replaced with an inline substitute audit row. Never hand-build `<run dir>/roster.json`; `prepare` writes it. Consume the result per [protocol Step 1.5](agents/orchestrator_action_protocol.md), each subject's fold per [Step 4 *Fold subject*](agents/orchestrator_action_protocol.md#fold-subject).
 
 ---
 
@@ -153,7 +153,7 @@ Then present findings grouped by action tier (FIX → ASK → PLAN) per the prot
 
 Issue **two** verdicts: **correctness** (findings tagged `bug` or `rule` — silent failures, regressions, violated project rules) and **design** (findings tagged `improvement` — structure, seams, naming, taste). Never average them into one rating: strong design plus one data-loss bug is `REVISE` on correctness and `APPROVE` on design, never "pretty good".
 
-Before a passing correctness verdict, run `python3 .claude/tools/task_record.py check <task_id> --rerun` for `--task`, or the session's active record if one exists. Read the flagged rows under [Task decisions](../reference/evidence_contract.md#task-decisions). Hold correctness at `REVISE` while a source is stale or missing, supplied evidence cannot be verified, or a load-bearing premise lacks evidence. For a row with no items, state why no premise needed checking or name the unchecked premise. A nonzero exit with no usable rows leaves the check incomplete.
+Before a passing correctness verdict, run `python3 .claude/tools/task_record.py check <task_id> --rerun` for `--task`, or the session's active record if one exists. Hold correctness at `REVISE` while a decision's stored source is stale, missing or no longer verifies ([Task decisions](../reference/evidence_contract.md#task-decisions)), because work rests on a fact that changed.
 
 Each axis's verdict is set by its **worst surviving finding** that counts at the run's rigor (`orchestration` reference `rigor.md`); a finding below the bar is listed `below bar: noted` and moves no verdict — not the average, not the count:
 

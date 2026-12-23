@@ -8,11 +8,10 @@ Two kinds of case, split at the boundary each one decides on:
   the stage in this process (gate and finalize as their functions, the close through the CLI) on a local repository
   with no remote. The state the stages read and push is held in memory (`load_state` and `update_state` are the
   seams), the child a stage starts (the project's pytest, the declared gate command) replays a planted plan through
-  `main_check.run_logged` unless the case names it `live`, and the starvation probe (a python process per pass) is
-  off: `StarvationProbe` runs it for real.
+  `main_check.run_logged` unless the case names it `live`.
 * Live (`MainCheckCase`): one case per real transport, on a repository whose `origin` is a bare `file://` remote under a
   temp root (nothing reaches the network or the real `origin`): the state fetch (a missing branch included) and the
-  push with its lease, a lost lease, the second clone that reads what was pushed, the CLI with its console encoding
+  push with its lease, a lost lease, the CLI with its console encoding
   and a planted `pwsh` gate, and the whole run's chain from one range to the next. Two live cases need no repository
   and are plain TestCases: a real child ended at its cap (`RunLogged`) and a `gh` .cmd shim (`GhRead`).
 
@@ -34,7 +33,6 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -51,9 +49,8 @@ SCRIPT = ROOT / '.claude' / 'scripts' / 'main_check.py'
 sys.path.insert(0, str(SCRIPT.parent))
 import main_check  # noqa: E402
 from _git_run import GitResult  # noqa: E402
-from _proof_runner import attempt as proof_attempt, evidence  # noqa: E402
+from _proof_runner import attempt as proof_attempt  # noqa: E402
 
-REAL_PROFILE_PROGRAM = proof_attempt._profile_program
 REAL_RUN_LOGGED = main_check.run_logged
 REAL_PROCESS_TREE = main_check.ProcessTree
 REAL_REMOTE_GIT = main_check.remote_git
@@ -104,22 +101,6 @@ def fixture_lines(name):
     return [l for l in (FIXTURES / name).read_text(encoding='utf-8').splitlines() if not l.startswith('#')]
 
 
-@contextlib.contextmanager
-def no_probe(path, cap_seconds):
-    yield
-
-
-_PROGRAMS = {}
-
-
-def program_once(name):
-    """The profile's program version line (a process start per program), asked once per process: the cases that key a
-    pass on the launch profile decide on its other parts, and this process's programs do not change between them."""
-    if name not in _PROGRAMS:
-        _PROGRAMS[name] = REAL_PROFILE_PROGRAM(name)
-    return list(_PROGRAMS[name])
-
-
 def iso(seconds_ago=0):
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - seconds_ago))
 
@@ -143,25 +124,6 @@ def write_junit(record, path):
             ElementTree.SubElement(case(name), 'skipped', type='pytest.xfail', message='q')
     root = ElementTree.Element('testsuites')
     root.append(suite)
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    ElementTree.ElementTree(root).write(path, encoding='utf-8')
-
-
-
-def write_marks(path, cases):
-    """A junit file from `cases`: (proof, properties, failure text) each. `conftest` writes the reuse facts as
-    properties, and `main_check.close_record` reads them back."""
-    suite = ElementTree.Element('testsuite', name='pytest')
-    root = ElementTree.Element('testsuites')
-    root.append(suite)
-    for name, marks, failure in cases:
-        case = ElementTree.SubElement(suite, 'testcase', classname='x', name='proof', file='.claude/tests/' + name)
-        if marks:
-            props = ElementTree.SubElement(case, 'properties')
-            for key, value in marks.items():
-                ElementTree.SubElement(props, 'property', name=key, value=value)
-        if failure:
-            ElementTree.SubElement(case, 'failure', message=failure)
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     ElementTree.ElementTree(root).write(path, encoding='utf-8')
 
@@ -205,11 +167,10 @@ class MainCheckCase(RepoCase):
         self.tips = [self.base]
 
     def plant_seams(self):
-        """What no case here decides on: the git config a file:// submodule clone needs, the children a stage starts (a
-        planted plan answers) and the starvation probe, a python process per pass that `StarvationProbe` runs for real."""
+        """What no case here decides on: the git config a file:// submodule clone needs and the children a stage starts (a
+        planted plan answers)."""
         patch.dict(os.environ, SUB_ENV).start()
         patch.object(main_check, 'run_logged', self.run_child).start()
-        patch.object(main_check, 'starvation_probe', no_probe).start()
 
     def declare_gate(self, declared=True, **main):
         """Plant the project's `gate_cadence.main`: no keyword is the stub's own declaration, a None value drops that field,
@@ -400,7 +361,7 @@ class MainCheckCase(RepoCase):
     def spawn(self, *args, env=None):
         """The same call as its own process: the CLI path, the console encoding and the planted `pwsh` gate are real."""
         result = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
-                                env=dict(os.environ, **(env or {})), timeout=600, cwd=str(self.repo), encoding='utf-8',
+                                env=dict(os.environ, **(env or {})), cwd=str(self.repo), encoding='utf-8',
                                 errors='replace')
         return result.returncode, result.stdout + result.stderr
 
@@ -414,7 +375,7 @@ class MainCheckCase(RepoCase):
         return outs[-1][0], self.last_out
 
     def ran(self):
-        """The targets of the close's parallel pass: its targets file's lines, or the folder it names."""
+        """The targets of the close's pytest pass: its targets file's lines, or the folder it names."""
         *_, option, folder = self.close_cmds[0]
         flag, _, listing = option.partition('=')
         return Path(listing).read_text(encoding='utf-8').splitlines() if flag == '--harness-targets' else [folder]
@@ -427,7 +388,7 @@ class MainCheckCase(RepoCase):
             'liveUntil': began + JOB_MINUTES * 60})
         return tip
 
-    def plant_close(self, run_id='r1', record='green', code=0, lines=(), quarantine=None, load=None):
+    def plant_close(self, run_id='r1', record='green', code=0, lines=(), quarantine=None):
         """The `close` record of a pytest pass that ended `code` and printed `lines`, from the junit file `record`
         describes (None: the pass left no junit file) through the close stage's own `close_doc`."""
         repo, start = str(self.repo), main_check.record(str(self.repo), run_id, 'start')
@@ -437,8 +398,6 @@ class MainCheckCase(RepoCase):
         began = time.time()
         doc = main_check.close_doc(code, ''.join(line + '\n' for line in lines), [str(junit)], start['tip'],
                                    start['rangeStart'], quarantine or {}, began, began + 1)
-        if load is not None:
-            doc['load'] = load
         main_check.put_record(repo, run_id, 'close', doc)
 
 
@@ -532,8 +491,8 @@ class Verdict(StageCase):
         rc, out = self.run_planted('r2', self.red_record(self.red('test_unit.py')))
         self.assertEqual((self.state['checkedTo'], self.state['run']['outcome']), (sha, 'red'), out)
 
-    def test_a_red_row_names_the_session_only_when_one_session_landed_the_range(self):
-        # The close runs no bisect, so a red names a session only when every commit of its range carries that session.
+    def test_a_red_row_names_every_session_that_landed_in_the_range(self):
+        # The close runs no bisect, so a red belongs to each session whose commits its range holds.
         self.land('first', session='sess-a', **{'.claude__notes.md': 'a\n'})
         self.land('second', session='sess-a', **{'.claude__notes.md': 'b\n'})
         self.run_planted('r1', self.red_record(self.red('test_unit.py')))
@@ -543,9 +502,8 @@ class Verdict(StageCase):
         self.land('fourth', session='sess-c', **{'.claude__notes.md': 'd\n'})
         self.run_planted('r2', self.red_record(self.red('test_other.py')))
         rows = [r for r in self.state['rows'] if r['name'] == 'test_other.py']
-        self.assertEqual([(r['commit'], r['session']) for r in rows], [(None, None)])
-        # A commit with no trailer (a cherry-picked delegate commit) claims no session, so it never hides the red from the
-        # one session that landed the rest of the range.
+        self.assertEqual([(r['commit'], r['session']) for r in rows], [(None, 'sess-b sess-c')])
+        # A commit with no trailer (a cherry-picked delegate commit) claims no session.
         self.land('fifth', session='sess-d', **{'.claude__notes.md': 'e\n'})
         self.land('sixth', **{'.claude__notes.md': 'f\n'})
         self.run_planted('r3', self.red_record(self.red('test_third.py')))
@@ -566,17 +524,6 @@ class Verdict(StageCase):
                           'test_unit.py': (None, None)}, out)
         self.assertEqual(self.state['checkedTo'], self.tips[-1], out)
 
-    def test_a_timeout_row_carries_the_load_of_the_pass_that_ran_it(self):
-        # A timeout can be the machine's: its row keeps the pass's load, so its reader judges it from the row.
-        self.land('first', **{'.claude__tests__test_slow_unit.py': 'print("ok")\n',
-                              '.claude__tests__test_unit.py': 'print("ok")\n'})
-        load = {'cores': 24, 'wall_s': 10.0, 'machine_busy': 0.95, 'pass_cores': 2.4, 'outside_cores': 20.4}
-        rc, out = self.run_planted('r1', self.red_record(
-            self.red('test_slow_unit.py', 'test_slow_unit.py: fail\nTIMEOUT after 120s\n'), self.red('test_unit.py')),
-            load={'parallel': load})
-        rows = {r['name']: r for r in self.open_rows()}
-        self.assertEqual(rows['test_slow_unit.py'].get('load'), main_check.load_line(load), out)
-        self.assertIsNone(rows['test_unit.py'].get('load'), out)
 
     def test_a_close_with_no_record_is_no_verdict_and_leaves_checked_to(self):
         # Each way a close ends without a record: a pytest that crashed (its cause line), one the cap killed, and a
@@ -1162,8 +1109,8 @@ class GateEcho(unittest.TestCase):
     def test_the_job_log_keeps_the_counts_and_every_lock_line_the_verdict_rests_on(self):
         kept = ['TOTAL passed=12046 failed=0 baseline=12046 sentinel=1000 elapsed=282.4s lockwait=1.2s',
                 'LOCKWAIT_TOTAL_MS=1200',
-                'LOCKED label=Integration_B4 lock=machine-slots dur=3001s wait=2999s',
-                'BUSY site=locked lock=machine-slots holder=lane pid=41 waited=0s others=0 next="re-invoke with -RetryOnly"',
+                'LOCKED label=Integration_B4 lock=runtime-slots dur=3001s wait=2999s',
+                'BUSY site=locked lock=runtime-slots holder=slot pid=41 waited=0s others=0 next="re-invoke with -RetryOnly"',
                 'BATCH 1/15 label=Integration_B1 status=GREEN passed=12 failed=0 elapsed=37.2s expected=24.7s']
         for line in kept:
             with self.subTest(line):
@@ -1424,8 +1371,8 @@ class PassCommand(unittest.TestCase):
     """What the close runs and what it prints about it: the pass commands, the record a pass leaves, and the line that
     shows each pass's own verdict."""
 
-    def passes(self, serial=None, workers='auto'):
-        return main_check.pytest_passes('folder', serial or {}, workers)
+    def command(self, workers='auto'):
+        return main_check.pytest_pass('folder', workers)
 
     def test_the_default_width_is_half_the_logical_cores_and_the_env_overrides_it(self):
         with patch.object(os, 'cpu_count', return_value=24):
@@ -1437,27 +1384,18 @@ class PassCommand(unittest.TestCase):
             self.assertEqual(main_check.close_workers({}), '1')
 
     def test_the_parallel_pass_runs_the_tests_folder_at_the_asked_width(self):
-        (command, junit), = self.passes(workers='7')
+        command, junit = self.command(workers='7')
         self.assertEqual(command[command.index('-n') + 1], '7')
         self.assertEqual(command[-1], '.claude/tests')
         self.assertIn('--junitxml=' + junit, command)
 
-    def test_a_serial_pass_runs_the_conftest_selection_alone_and_no_serial_proof_means_no_pass(self):
-        self.assertEqual(len(self.passes()), 1)
-        (_, _), (command, junit) = self.passes({'test_a.py': 'alone'})
-        self.assertEqual(command[-1], '.claude/tests')
-        self.assertIn('--harness-serial', command)
-        self.assertIn('no:xdist', command)
-        self.assertNotIn('-n', command)
-        self.assertIn('--junitxml=' + junit, command)
-
     def test_a_quiet_pass_ends_on_a_bare_summary_and_the_close_prints_it_with_the_exit(self):
         tail = '\n'.join(fixture_lines('close_quiet_tail.log')) + '\n'
-        line = main_check.pass_line('parallel', 1, tail)
+        line = main_check.pass_line(1, tail)
         self.assertIn('29 failed, 2673 passed, 59 skipped in 1338.64s (0:22:18)', line)
         self.assertIn('exit 1', line)
-        self.assertIn('killed', main_check.pass_line('parallel', None, '..\n'))
-        self.assertIn('no output', main_check.pass_line('serial', 3, ''))
+        self.assertIn('killed', main_check.pass_line(None, '..\n'))
+        self.assertIn('no output', main_check.pass_line(3, ''))
 
     def test_the_echo_streams_a_failure_line_and_not_a_progress_line(self):
         shown = [l for l in fixture_lines('close_quiet_tail.log') if main_check.CLOSE_ECHO.match(l)]
@@ -1569,135 +1507,25 @@ class RunLogged(unittest.TestCase):
         self.assertIn('FAILED planted::proof - fail', out)
         self.assertEqual(shown.getvalue().splitlines(), ['  FAILED planted::proof - fail'])
 
-    def test_load_summary_names_the_machines_busy_share_and_the_cpu_outside_the_pass(self):
-        # r6cost: a proof cost 2x its old time because 14.7 cores ran outside the pool; a slow close now names its load.
-        got = main_check.load_summary(100.0, 0.87, 680.0, 24)
-        self.assertEqual(got, {'cores': 24, 'wall_s': 100.0, 'machine_busy': 0.87, 'pass_cores': 6.8, 'outside_cores': 14.08})
-        self.assertEqual(main_check.load_line(got), 'load: machine 87% busy, the pass 6.8 cores, outside it 14.1 of 24 cores')
-        quiet = main_check.load_summary(100.0, 0.1, 680.0, 24)
-        self.assertEqual(quiet['outside_cores'], 0.0, 'a pass that used more than the machine counted leaves no negative outside load')
-        unread = main_check.load_summary(100.0, None, None, 24)
-        self.assertIsNone(unread['machine_busy'], 'an unreadable counter is named unreadable, never zero')
-        self.assertIsNone(unread['outside_cores'])
-        self.assertEqual(main_check.load_line(unread), 'load: unreadable')
-
-    def test_a_crowded_pass_names_the_processes_that_ran_across_it(self):
-        # Runs 50333740904 and 50364913562 each ran 20 cores outside the pass; leftover spinning shells from an
-        # earlier day were the load, and the line named only a number.
-        alive = [['bash.exe', 9.0], ['MsMpEng.exe', 2.0]]
-        line = main_check.load_line(main_check.load_summary(10.0, 0.95, 10.0, 24, alive))
-        self.assertIn('bash.exe 9.0', line)
-        self.assertIn('MsMpEng.exe 2.0', line)
-        unread = main_check.load_line(main_check.load_summary(10.0, 0.95, 10.0, 24, None))
-        self.assertNotIn('bash.exe', unread, 'a platform with no process table names nothing')
-
-    def test_a_real_pass_fills_its_load(self):
-        child = [sys.executable, '-c',
-                 'import os, time; print(os.getpid(), flush=True); t = time.time()\nwhile time.time() - t < 2: pass']
-        load, readings = {}, []
-        real_read = main_check.machine_slots.process_cpu
-
-        def recorded_read():
-            readings.append(real_read())
-            return readings[-1]
-        with tempfile.TemporaryDirectory(prefix='run_logged_', ignore_cleanup_errors=True) as tmp, \
-                patch.object(main_check.machine_slots, 'process_cpu', recorded_read):
-            log_path = os.path.join(tmp, 'log', 'x.log')
-            code, _ = REAL_RUN_LOGGED(child, cwd=tmp, env=dict(os.environ), log_path=log_path,
-                                      echo=main_check.CLOSE_ECHO, cap_seconds=30, load=load)
-            with open(log_path, encoding='utf-8') as fh:
-                child_pid = int(fh.read().split()[0])
-        self.assertEqual(code, 0)
-        self.assertEqual(set(load) - {'outside_alive'}, {'cores', 'wall_s', 'machine_busy', 'pass_cores', 'outside_cores'})
-        self.assertGreaterEqual(load['wall_s'], 2.0)
-        if os.name == 'nt':
-            self.assertGreater(load['pass_cores'], 0.5, 'the spinning child is the pass: its job counts its CPU')
-            self.assertIsNotNone(load['machine_busy'])
-            self.assertEqual(len(readings), 2, readings and len(readings))
-            self.assertNotIn(child_pid, {pid for pid, _ in readings[0]},
-                             'the first reading precedes the pass, so its tree never counts as outside load')
-
-    def test_a_pass_reads_its_load_through_the_rooms_window_and_process_reading(self):
-        """The load around a pass is machine_slots.Room's reading, not a second window rule in main_check: the pass's
-        busy share and running rows come from the Room's mark/watch, and no raw counter is read beside it."""
-        class PlantedRoom:
-            def __init__(self):
-                self.marks, self.watches = [], []
-
-            def mark(self):
-                self.marks.append(True)
-                return ('mark', len(self.marks))
-
-            def watch(self):
-                self.watches.append(True)
-                return ('watch', len(self.watches))
-
-            def busy(self, mark):
-                assert mark[0] == 'mark', mark
-                return 0.5
-
-            def running(self, watch):
-                assert watch[0] == 'watch', watch
-                return [['bash.exe', 2.0]]
-
-        room = PlantedRoom()
-        child = [sys.executable, '-c', 'print("ok")']
-        load = {}
-        with tempfile.TemporaryDirectory(prefix='run_logged_', ignore_cleanup_errors=True) as tmp, \
-                patch.object(main_check.machine_slots, 'Room', lambda: room), \
-                patch.object(main_check.machine_slots, 'cpu_read', side_effect=AssertionError('cpu_read bypassed the Room')), \
-                patch.object(main_check.machine_slots, 'process_cpu', side_effect=AssertionError('process_cpu bypassed the Room')):
-            code, _ = REAL_RUN_LOGGED(child, cwd=tmp, env=dict(os.environ), log_path=os.path.join(tmp, 'log', 'x.log'),
-                                      echo=main_check.CLOSE_ECHO, cap_seconds=30, load=load)
-        self.assertEqual(code, 0)
-        self.assertEqual((len(room.marks), len(room.watches)), (1, 1), 'one mark and one watch bracket the pass')
-        self.assertEqual(load['machine_busy'], 0.5)
-        self.assertEqual(load['outside_alive'], [['bash.exe', 2.0]])
-
 
 class CloseLanes(unittest.TestCase):
-    def test_a_wide_take_that_yields_sizes_the_pass_to_the_lanes_granted(self):
-        """A take that leaves lanes for one-lane runs waiting behind it grants fewer than it asked for; the pass's
-        pytest workers follow the grant, so the lanes it gave up are not worked beyond."""
+    def test_a_one_worker_pass_takes_no_lane(self):
+        planned = ([sys.executable, '-m', 'pytest', '-q', '-n', '1', '.claude/tests'], 'close_parallel.xml')
+        with patch.object(main_check.machine_slots, 'take', side_effect=AssertionError('one process takes no lane')):
+            with main_check.close_lanes(planned, time.time() + 30) as (loan, command):
+                self.assertEqual((loan, command), ({}, planned[0]))
+
+    def test_a_wide_pass_is_sized_to_the_lanes_granted_and_returns_them(self):
         import machine_slots
-        command = [sys.executable, '-m', 'pytest', '-q', '-n', '5', '.claude/tests']
+        command = [sys.executable, '-m', 'pytest', '-q', '-n', '8', '.claude/tests']
         with tempfile.TemporaryDirectory(prefix='close_lanes_', ignore_cleanup_errors=True) as tmp, \
-                patch.dict(os.environ, {'HARNESS_SLOT_DIR': tmp, 'HARNESS_MACHINE_SLOTS': '6',
-                                        'HARNESS_MACHINE_ROOT': tmp}), \
-                patch.object(machine_slots, 'YIELD_READ_S', 0.0):
+                patch.dict(os.environ, {'HARNESS_SLOT_DIR': tmp, 'HARNESS_MACHINE_SLOTS': '5',
+                                        'HARNESS_MACHINE_ROOT': tmp}):
             os.environ.pop('HARNESS_SLOT_BUDGET', None)
-            held = machine_slots.take(False)
-            queue = Path(tmp) / 'queue'
-            waiter, result = None, {}
-
-            def run():
-                with main_check.close_lanes([(command, 'close_parallel.xml')], time.time() + 30) as (loan, sized):
-                    result.update(loan=loan, sized=sized, busy=machine_slots.busy_lanes(tmp, 6, []))
-
-            worker = threading.Thread(target=run)
-            try:
-                worker.start()
-                until = time.time() + 10
-                while worker.is_alive() and not (queue.is_dir() and machine_slots._queued(str(queue))) \
-                        and time.time() < until:
-                    time.sleep(.01)
-                names = machine_slots._queued(str(queue)) if queue.is_dir() else []
-                if not names:
-                    self.fail('the close never took a queue ticket')
-                our = names[0]
-                key = int(our.split('-')[0]) + 1_000_000
-                waiter = machine_slots._file_lock.acquire(str(queue / ('%020d-999-0-q.lock' % key)), 0,
-                                                          json.dumps({'pid': 999}))
-                machine_slots.release_all(held)
-                held = []
-                worker.join(15)
-                self.assertFalse(worker.is_alive(), 'the close did not finish from its grant')
-            finally:
-                machine_slots.release_all(held)
-                machine_slots.release(waiter)
-            self.assertEqual(machine_slots.pytest_workers(result['sized'][0][0]), 4, result['sized'])
-            self.assertEqual(result['busy'], 4, 'the pass holds exactly the four lanes the take granted')
-            self.assertEqual(machine_slots.busy_lanes(tmp, 6, []), 0, 'the close returns its lanes')
+            with main_check.close_lanes((command, 'close_parallel.xml'), time.time() + 30) as (loan, sized):
+                self.assertEqual(loan['HARNESS_SLOT_BUDGET'], '1')
+                self.assertEqual(machine_slots.pytest_workers(sized), 5, sized)
+            self.assertEqual(machine_slots.busy_lanes(tmp, 5, []), 0, 'the close returns its lanes')
 
 
 def priority_of(proc):
@@ -1739,75 +1567,6 @@ def _suspended(proc, seconds):
         os.kill(proc.pid, signal.SIGCONT)
 
 
-class StarvationProbe(unittest.TestCase):
-    def test_the_summary_counts_each_late_wake_and_an_absent_or_unstarted_probe_is_none(self):
-        with tempfile.TemporaryDirectory(prefix='starve_') as tmp:
-            path = os.path.join(tmp, 'probe.txt')
-            self.assertIsNone(main_check.starvation(path), 'no probe file: the probe never ran')
-            Path(path).write_text('', encoding='utf-8')
-            self.assertIsNone(main_check.starvation(path), 'a probe that never started measured nothing')
-            Path(path).write_text('start 100.0\n100.6 0.00\n101.5 0.90\n103.1 1.50\n110.0 4.00\nend 110.3\nnot a row\n',
-                                  encoding='utf-8')
-            self.assertEqual(main_check.starvation(path), {'stalls': 2, 'seconds': 5.5, 'longest': 4.0},
-                             'a slice held under STALL_S is no stall, and an end close to the last slice opens none')
-            Path(path).write_text('start 100.0\n100.5 0.01\nend 100.9\n', encoding='utf-8')
-            self.assertEqual(main_check.starvation(path), {'stalls': 0, 'seconds': 0.0, 'longest': 0.0})
-            Path(path).write_text('start 100.0\n100.5 0.01\nend 130.5\n', encoding='utf-8')
-            self.assertEqual(main_check.starvation(path), {'stalls': 1, 'seconds': 30.0, 'longest': 30.0},
-                             'a probe held off the CPU until the pass ended still counts that stall')
-            Path(path).write_text('start 100.0\nend 160.0\n', encoding='utf-8')
-            self.assertEqual(main_check.starvation(path), {'stalls': 1, 'seconds': 60.0, 'longest': 60.0},
-                             'a probe that finished no slice was held the whole pass')
-
-    def test_a_live_probe_runs_at_its_callers_priority_and_records_the_time_it_was_held_off_the_cpu(self):
-        seen = []
-        real_popen = subprocess.Popen
-
-        def popen(*args, **kwargs):
-            proc = real_popen(*args, **kwargs)
-            seen.append(proc)
-            return proc
-        with tempfile.TemporaryDirectory(prefix='starve_', ignore_cleanup_errors=True) as tmp:
-            path = os.path.join(tmp, 'probe.txt')
-            with patch.object(main_check.subprocess, 'Popen', popen), main_check.starvation_probe(path, 600):
-                proc, = seen
-                deadline = time.monotonic() + 60
-                while 'start' not in (Path(path).read_text(encoding='utf-8') if os.path.exists(path) else ''):
-                    self.assertLess(time.monotonic(), deadline, 'the probe never started')
-                    time.sleep(0.05)
-                self.assertEqual(priority_of(proc), priority_of(None), 'the probe runs at the priority the pass does')
-                _suspended(proc, 2.5)
-                while not (main_check.starvation(path) or {}).get('stalls'):
-                    self.assertLess(time.monotonic(), deadline, 'the probe recorded no stall')
-                    time.sleep(0.05)
-            self.assertIsNotNone(proc.poll(), 'the probe ends with its block')
-            self.assertTrue(Path(path).read_text(encoding='utf-8').splitlines()[-1].startswith('end '),
-                            'the block records when the probe stopped')
-            summary = main_check.starvation(path)
-        self.assertGreaterEqual(summary['longest'], 2.0, summary)
-
-    def test_a_probe_whose_parent_is_gone_ends_at_the_pass_deadline(self):
-        # The parent's `finally` is what kills a probe on every normal path. Here the block is still open (the parent
-        # has not killed anything), as when main_check.py is killed hard, and the probe must end by itself.
-        seen = []
-        real_popen = subprocess.Popen
-
-        def popen(*args, **kwargs):
-            proc = real_popen(*args, **kwargs)
-            seen.append(proc)
-            return proc
-        with tempfile.TemporaryDirectory(prefix='starve_', ignore_cleanup_errors=True) as tmp:
-            path = os.path.join(tmp, 'probe.txt')
-            with patch.object(main_check.subprocess, 'Popen', popen), main_check.starvation_probe(path, 1.5):
-                proc, = seen
-                try:
-                    proc.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    self.fail('the probe outlived its pass deadline')
-                self.assertEqual(proc.returncode, 0)
-            self.assertIn('start', Path(path).read_text(encoding='utf-8'))
-
-
 class CloseStage(StageCase):
     """The close stage over planted state: the checkout, the submodule update and the child it starts."""
 
@@ -1820,20 +1579,20 @@ class CloseStage(StageCase):
         self.live = ('close',)
         seen = Path(self.aux.name) / 'child_priority.txt'
 
-        def passes(folder, serial, workers, proofs=None):
-            return [([sys.executable, '-c', CHILD_PRIORITY, str(seen)], os.path.join(folder, 'close_probe.xml'))]
+        def planted(folder, workers, proofs=None):
+            return [sys.executable, '-c', CHILD_PRIORITY, str(seen)], os.path.join(folder, 'close_probe.xml')
 
-        with patch.object(main_check, 'pytest_passes', passes):
+        with patch.object(main_check, 'pytest_pass', planted):
             self.mc('close', '--repo', str(self.repo), '--run-id', 'r1', '--cap-minutes', '10')
         self.assertEqual(seen.read_text(), str(priority_of(None)))
 
-    def test_each_pass_holds_its_machine_lanes_and_loans_them_to_its_proofs(self):
+    def test_a_close_holds_its_worker_count_loans_it_to_its_proofs_and_returns_it(self):
         # A consumer's e2e test under an exclusive hold went red beside a 12-worker close that held no lane.
         import machine_slots
-        self.write(ADAPTATION, json.dumps({'proof_serial': {'test_alone.py': 'alone'}}))
-        self.commit_as('serial')
+        self.write(ADAPTATION, json.dumps({}))
+        self.commit_as('seed')
         self.push()
-        self.plan_close({'proofs': ['test_alone.py'], 'red': []})
+        self.plan_close()
         pool = str(Path(self.aux.name) / 'slots')
         seen = []
 
@@ -1843,50 +1602,9 @@ class CloseStage(StageCase):
         with patch.dict(os.environ, {'HARNESS_SLOT_DIR': pool, 'HARNESS_MACHINE_ROOT': pool, 'HARNESS_MACHINE_SLOTS': '6',
                                      'MAIN_CHECK_WORKERS': '4'}), patch.object(main_check, 'run_logged', charged):
             os.environ.pop('HARNESS_SLOT_BUDGET', None)
-            self.stage('close', 'r1')
-        self.assertEqual(seen, [(5, '1'), (5, '1')], 'a close with a serial pass holds all but the reserve for both passes')
+            self.stage('close', 'r1', '--dispatched')
+        self.assertEqual(seen, [(4, '1')])
         self.assertEqual(machine_slots.busy_lanes(pool, 6, []), 0, 'the close returns its lanes')
-
-    def test_the_close_keeps_its_lanes_between_its_passes(self):
-        # Run 49670867691's serial pass waited 165 s: the close freed its lanes after the parallel pass, queued
-        # session proofs took them, and the serial pass waited for those proofs to end.
-        import machine_slots
-        self.write(ADAPTATION, json.dumps({'proof_serial': {'test_alone.py': 'alone'}}))
-        self.commit_as('serial')
-        self.push()
-        self.plan_close({'proofs': ['test_alone.py'], 'red': []})
-        pool = Path(self.aux.name) / 'slots'
-        released = []
-
-        def charged(cmd, *, env, **kwargs):
-            rows = [json.loads(line) for line in (pool / 'leases.jsonl').read_text(encoding='utf-8').splitlines()]
-            released.append(sum(row.get('event') == 'end' for row in rows))
-            return self.run_child(cmd, env=env, **kwargs)
-        with patch.dict(os.environ, {'HARNESS_SLOT_DIR': str(pool), 'HARNESS_MACHINE_ROOT': str(pool),
-                                     'HARNESS_MACHINE_SLOTS': '6', 'MAIN_CHECK_WORKERS': '4'}), \
-                patch.object(main_check, 'run_logged', charged):
-            os.environ.pop('HARNESS_SLOT_BUDGET', None)
-            self.stage('close', 'r1')
-        self.assertEqual(released, [0, 0], 'no lease of the close ends before its serial pass starts')
-        self.assertEqual(machine_slots.busy_lanes(str(pool), 6, []), 0, 'the close returns its lanes')
-
-    def test_a_close_with_no_serial_pass_holds_only_its_worker_count(self):
-        import machine_slots
-        self.write(ADAPTATION, json.dumps({}))
-        self.commit_as('seed')
-        self.push()
-        self.plan_close()
-        pool = str(Path(self.aux.name) / 'slots')
-        seen = []
-
-        def charged(cmd, *, env, **kwargs):
-            seen.append(machine_slots.busy_lanes(pool, 6, []))
-            return self.run_child(cmd, env=env, **kwargs)
-        with patch.dict(os.environ, {'HARNESS_SLOT_DIR': pool, 'HARNESS_MACHINE_ROOT': pool, 'HARNESS_MACHINE_SLOTS': '6',
-                                     'MAIN_CHECK_WORKERS': '4'}), patch.object(main_check, 'run_logged', charged):
-            os.environ.pop('HARNESS_SLOT_BUDGET', None)
-            self.stage('close', 'r1')
-        self.assertEqual(seen, [4])
 
     def test_a_pass_whose_lanes_never_came_does_not_run_and_the_close_has_no_verdict(self):
         self.write(ADAPTATION, json.dumps({}))
@@ -1895,60 +1613,27 @@ class CloseStage(StageCase):
         self.plan_close()
         ran = []
         with patch.object(main_check.machine_slots, 'take', lambda *a, **k: None), \
+                patch.dict(os.environ, {'MAIN_CHECK_WORKERS': '4'}), \
                 patch.object(main_check, 'run_logged', lambda cmd, **kwargs: ran.append(cmd)):
-            self.stage('close', 'r1')
+            self.stage('close', 'r1', '--dispatched')
         doc = self.record('r1', 'close')
         self.assertEqual(ran, [], 'a pass runs only inside its lanes')
         self.assertIsNone(doc['record'])
         self.assertIn('lanes', doc['cause'])
 
-    def test_the_close_record_carries_each_passs_starvation_summary(self):
-        self.write(ADAPTATION, json.dumps({'proof_serial': {'test_alone.py': 'alone'}}))
-        self.commit_as('serial')
-        self.push()
-        self.plan_close({'proofs': ['test_alone.py'], 'red': []})
-        probed = []
-
-        @contextlib.contextmanager
-        def probe(path, cap_seconds):
-            probed.append(os.path.basename(path))
-            Path(path).write_text('start 1.0\n2.0 1.25\n', encoding='utf-8')
-            yield
-        with patch.object(main_check, 'starvation_probe', probe):
-            self.stage('close', 'r1')
-        doc = self.record('r1', 'close')
-        self.assertEqual(probed, ['close_parallel.starvation.txt', 'close_serial.starvation.txt'])
-        self.assertEqual(doc['starved'], {'parallel': {'stalls': 1, 'seconds': 1.25, 'longest': 1.25},
-                                          'serial': {'stalls': 1, 'seconds': 1.25, 'longest': 1.25}})
-
-    def test_the_close_record_and_exit_line_carry_each_passs_load(self):
-        self.write(ADAPTATION, json.dumps({'proof_serial': {'test_alone.py': 'alone'}}))
-        self.commit_as('serial')
-        self.push()
-        self.plan_close({'proofs': ['test_alone.py'], 'red': []})
-        planted = {'cores': 24, 'wall_s': 100.0, 'machine_busy': 0.87, 'pass_cores': 6.8, 'outside_cores': 14.08}
-
-        def loaded(cmd, *, load=None, **kwargs):
-            load.update(planted)
-            return self.run_child(cmd, **kwargs)
-        with patch.object(main_check, 'run_logged', loaded):
-            _, out = self.stage('close', 'r1')
-        doc = self.record('r1', 'close')
-        self.assertEqual(doc['load'], {'parallel': planted, 'serial': planted})
-        self.assertRegex(out, r'pytest parallel pass exit 0: .*; load: machine 87% busy, the pass 6\.8 cores, outside it 14\.1 of 24 cores')
 
     def test_the_close_record_keeps_the_wait_for_its_lanes_and_where_the_wait_went(self):
         # Run 50560406291-1 waited 263 s for lanes before its first case; only the job log said so, and it is not kept.
-        self.write(ADAPTATION, json.dumps({'proof_serial': {'test_alone.py': 'alone'}}))
-        self.commit_as('serial')
+        self.write(ADAPTATION, json.dumps({}))
+        self.commit_as('seed')
         self.push()
-        self.plan_close({'proofs': ['test_alone.py'], 'red': []})
+        self.plan_close()
 
         def taking(*args, split=None, **kwargs):
             (split if split is not None else {}).update(behind=0.0, collect=250.5)
             return []
-        with patch.object(main_check.machine_slots, 'take', taking):
-            self.stage('close', 'r1')
+        with patch.object(main_check.machine_slots, 'take', taking), patch.dict(os.environ, {'MAIN_CHECK_WORKERS': '4'}):
+            self.stage('close', 'r1', '--dispatched')
         waited = self.record('r1', 'close')['laneWait']
         self.assertEqual(waited['split'], {'behind': 0.0, 'collect': 250.5})
         self.assertGreaterEqual(waited['seconds'], 0, 'the seconds are measured around the take, the pass count aside')
@@ -1962,8 +1647,8 @@ class CloseStage(StageCase):
         def taking(*args, split=None, **kwargs):
             (split if split is not None else {}).update(drain=9.0)
             return None
-        with patch.object(main_check.machine_slots, 'take', taking):
-            self.stage('close', 'r1')
+        with patch.object(main_check.machine_slots, 'take', taking), patch.dict(os.environ, {'MAIN_CHECK_WORKERS': '4'}):
+            self.stage('close', 'r1', '--dispatched')
         doc = self.record('r1', 'close')
         self.assertIsNone(doc['record'])
         self.assertEqual(doc['laneWait']['split'], {'drain': 9.0})
@@ -1978,19 +1663,17 @@ class CloseStage(StageCase):
             '.claude__tests__test_broken.py': 'import not_a_real_module_for_this_proof\n',
             '.claude__tests__test_wobbly.py': 'import pytest\n\n\n@pytest.mark.xfail(strict=False, reason="quarantined")\n'
                                               'def test_wobbly():\n    assert False\n'})
-        rc, out = self.stage('close', 'r1')
+        rc, out = self.stage('close', 'r1', '--dispatched')
         self.assertIn('QUARANTINE test_wobbly.py: failed (cause: races its own fixture)', out)
         close = self.record('r1', 'close')['record']
         self.assertEqual([r['proof'] for r in close['red']], ['test_bad.py', 'test_broken.py'], out)
         self.assertIn('test_good.py', close['proofs'])
         self.assertNotIn('test_wobbly.py', [r['proof'] for r in close['red']])
-        self.assertIn('parallel pass exit 1:', out, 'the close prints the pass\'s own verdict line')
+        self.assertIn('pytest pass exit 1:', out, 'the close prints the pass\'s own verdict line')
 
-    def test_each_stage_sees_the_settings_env_a_session_gets_and_the_pass_reads_its_width_serial_proofs_and_cap(self):
+    def test_each_stage_sees_the_settings_env_a_session_gets_and_the_pass_reads_its_width_and_cap(self):
         self.write('.claude/settings.json', json.dumps({'env': {'MC_PROBE': 'project', 'MC_BOTH': 'project',
                                                                 'MAIN_CHECK_WORKERS': '5'}}))
-        self.write(ADAPTATION, json.dumps({'proof_serial': {'test_main_check_planted.py': 'alone',
-                                                            'test_gone.py': 'a file no longer there'}}))
         self.commit_as('settings')
         self.push()
         home = Path(self.aux.name) / 'home'
@@ -2002,20 +1685,20 @@ class CloseStage(StageCase):
                  'open(sys.argv[1], "w"))', str(seen)]
         asked = []
 
-        def passes(folder, serial, workers, proofs=None):
-            asked.append((serial, workers))
-            return [(probe, os.path.join(folder, 'close_probe.xml'))]
+        def planted(folder, workers, proofs=None):
+            asked.append(workers)
+            return probe, os.path.join(folder, 'close_probe.xml')
 
         env = {'USERPROFILE': str(home), 'HOME': str(home)}
         began = time.time()
-        with patch.object(main_check, 'pytest_passes', passes):
+        with patch.object(main_check, 'pytest_pass', planted):
             self.mc('close', '--repo', str(self.repo), '--run-id', 'r1', '--cap-minutes', '10', env=env)
         wall, deadline = time.time() - began, 600 * main_check.DEADLINE_SHARE
         (_, cap, options), = self.caps
         self.assertTrue(deadline - wall - 1 <= cap <= deadline, 'the close hands its child the rest of its deadline: %r' % cap)
-        self.assertEqual(set(options) - {'load'}, set(), 'the close runs its pytest passes at the priority its caller has')
+        self.assertEqual(set(options), set(), 'the close runs its pytest passes at the priority its caller has')
         self.assertEqual(json.loads(seen.read_text()), {'MC_PROBE': 'project', 'MC_BOTH': 'project'})
-        self.assertEqual(asked, [({'test_main_check_planted.py': 'alone', 'test_gone.py': 'a file no longer there'}, '5')])
+        self.assertEqual(asked, ['5'])
 
     def test_the_submodule_moves_to_the_tips_gitlink_and_a_failed_update_is_no_verdict(self):
         sub = Path(self.aux.name) / 'sub'
@@ -2045,8 +1728,7 @@ class CloseStage(StageCase):
 
 
 class StateBranch(MainCheckCase):
-    """The state over a real remote: the fetch (a missing branch), the push and its lease, the commit it makes, and the
-    clone that reads it."""
+    """The state over a real remote: the fetch (a missing branch), the push and its lease, and the commit it makes."""
 
     def test_a_missing_state_branch_is_a_stage_failure_that_writes_nothing(self):
         self.git('push', '-q', 'origin', ':refs/heads/main-check-state')
@@ -2070,7 +1752,7 @@ class StateBranch(MainCheckCase):
         return mark
 
     def test_two_whole_runs_chain_over_a_real_remote_and_the_state_commit_keeps_the_branchs_other_files(self):
-        self.seed_state(self.base, extra={'mechanism_census.json': '{"census": 1}\n'})
+        self.seed_state(self.base, extra={'peer_state.json': '{"peer": 1}\n'})
         old = self.run_dir('ancient')
         old.mkdir(parents=True)
         (old / 'start.json').write_text('{}')
@@ -2097,27 +1779,12 @@ class StateBranch(MainCheckCase):
         self.assertEqual(chain[-1], before, 'the writes chain onto the seeded state: ' + out)
         tree = subprocess.run(remote + ['ls-tree', '--name-only', after], capture_output=True, text=True,
                               check=True).stdout.split()
-        self.assertEqual(sorted(tree), ['main_check.json', 'mechanism_census.json'], out)
+        self.assertEqual(sorted(tree), ['main_check.json', 'peer_state.json'], out)
         refs = self.plumb(['for-each-ref', '--format=%(refname)']).split()
         self.assertEqual([r for r in refs if not r.startswith(('refs/heads/', 'refs/remotes/'))], [], out)
         self.land('second', **{'.claude__notes.md': 'b\n'})
         self.stage('close', 'r2')
         self.assertEqual([self.record(r, 'start')['rangeStart'] for r in ('r1', 'r2')], [self.base, first])
-
-    def test_a_red_pushed_by_finalize_is_read_by_a_second_clone_and_its_rows_command(self):
-        self.land('first', session='sess-1', **{'.claude__notes.md': 'a\n'})
-        self.plant_start('r1')
-        self.plant_close('r1', self.red_record(self.red('test_unit.py')))
-        self.stage('finalize', 'r1')
-        second = Path(self.aux.name) / 'second'
-        subprocess.run(['git', 'clone', '-q', self.remote.as_uri(), str(second)], check=True, capture_output=True)
-        subprocess.run(['git', '-C', str(second), 'fetch', '-q', 'origin', 'main-check-state'], check=True)
-        result = subprocess.run([sys.executable, str(SCRIPT), '--rows', '--repo', str(second)], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('test_unit.py', result.stdout)
-        shown = subprocess.run(['git', '-C', str(second), 'show', 'origin/main-check-state:main_check.json'],
-                               capture_output=True, text=True, check=True).stdout
-        self.assertEqual(json.loads(shown)['rows'], self.remote_state()['rows'])
 
     def test_a_lost_lease_reads_the_remote_state_reapplies_the_result_and_pushes_once_more(self):
         self.land('first', **{'.claude__notes.md': 'a\n'})
@@ -2131,19 +1798,20 @@ class StateBranch(MainCheckCase):
         self.assertEqual(names, ['Peer.Tests.Pending', 'test_unit.py'], out)
         self.assertEqual(state['run']['outcome'], 'red', out)
 
-    def test_a_close_whose_state_moved_after_its_read_writes_its_start_on_the_moved_state(self):
-        # The close writes its start from the state its first fetch read; a peer write after that read costs the lease,
-        # and the reread state carries the start.
-        self.land('first', **{'.claude__notes.md': 'a\n'})
-        self.plan_close('green')
-        mark = self.move_state_after_the_next_fetch()
-        rc, out = self.stage('close', 'r1')
-        self.assertTrue(mark.exists(), out)
-        state = self.remote_state()
-        self.assertEqual([r['name'] for r in state['rows']], ['Peer.Tests.Pending'], out)
-        self.assertEqual((state['run']['id'], state['run']['stage']), ('r1', 'close'), out)
-        self.assertIsNone(state['run']['end'], 'a run whose finalize never ran leaves its end null: ' + out)
-        self.assertEqual(self.record('r1', 'start')['rangeStart'], self.base, out)
+class HeldState(unittest.TestCase):
+    def test_a_write_over_a_held_read_that_lost_its_lease_rereads_and_applies_to_the_moved_state(self):
+        # The close writes its start from the state its first fetch read; a peer write after that read costs the lease.
+        leases = []
+
+        def push(repo, *args):
+            leases.append(args[2].rsplit(':', 1)[1])
+            return GitResult(1 if len(leases) == 1 else 0, b'', b'')
+
+        with patch.object(main_check, 'load_state', lambda repo: ('moved', {'rows': ['peer']}, None)), \
+                patch.object(main_check, 'state_commit', lambda repo, parent, doc: 'commit'), \
+                patch.object(main_check, 'remote_git', push), contextlib.redirect_stdout(io.StringIO()):
+            written = main_check.update_state('repo', lambda doc: dict(doc, run='r1'), held=('read', {'rows': []}))
+        self.assertEqual((leases, written), (['read', 'moved'], {'rows': ['peer'], 'run': 'r1'}))
 
 
 class CliGate(MainCheckCase):
@@ -2165,276 +1833,6 @@ class CliGate(MainCheckCase):
         self.assertEqual(self.remote_state()['checkedTo'], culprit, self.last_out)
 
 
-
-class CloseReuse(StageCase):
-    """The main check's pass reuse over a planted checkout and store, in process (`main-check-reuse.md` D1-D8): a
-    hit is reported with the pass it stands on, and every reason a would-hit proof runs instead."""
-
-    def setUp(self):
-        super().setUp()
-        self.write('.claude/tests/test_reused.py', 'print("planted proof ran")\n')
-        self.commit('plant the reusable proof')
-        self.tip = self.head()
-        self.store = tempfile.TemporaryDirectory(prefix='main_check_store_')
-        self.addCleanup(self.store.cleanup)
-        patch.object(harness_tests, 'PASSES_PATH', os.path.join(self.store.name, 'proof_passes.json')).start()
-        patch.object(proof_attempt, '_profile_program', program_once).start()
-
-    def proof(self):
-        return str(self.repo / '.claude' / 'tests' / 'test_reused.py')
-
-    def profile(self, tip=None):
-        return harness_tests._PassCache(str(self.repo), profile=True, tip=tip or self.tip, lane=True)
-
-    def reset_store(self):
-        """Forget every recorded pass: a planted launch's fake manifest would otherwise be older evidence that still
-        matches once the planted row goes stale."""
-        shutil.rmtree(harness_tests.pass_store_dir(), ignore_errors=True)
-
-    def record(self, cache, reads=(), probes=(), lists=(), tip=None, run='run-1'):
-        """A pass of `proof` as the bridge records one: the proof's own read plus the named inputs."""
-        proof = self.proof()
-        events = [['r', proof]]
-        events += [['r', os.path.join(str(self.repo), rel)] for rel in reads]
-        events += [['p', os.path.join(str(self.repo), rel)] for rel in probes]
-        events += [['l', os.path.join(str(self.repo), rel)] for rel in lists]
-        manifest = cache.manifest(proof, {'events': events, 'temp': self.aux.name})
-        cache.record(proof, key=cache.key(proof), manifest=manifest, observable=True, tip=tip or cache.tip, run=run)
-        return manifest
-
-    def attempt(self, cache, status='pass', verify=False, **kw):
-        """`evidence.attempt` over a planted launch: (`outcome`, how many times the launch ran)."""
-        calls = []
-
-        def launch(recheck, sink):
-            calls.append(1)
-            if sink is not None:
-                events = [['r', self.proof()]]
-                sink.update(events=events, base=events, cases={}, temp=self.aux.name)
-            return proof_attempt.AttemptResult(status, 0.01, '' if status == 'pass' else 'FAIL: planted')
-
-        return evidence.attempt(cache, self.proof(), launch, verify=verify, tip=cache.tip, **kw), calls
-
-    def test_a_hit_is_reported_with_the_tip_and_run_it_stands_on(self):
-        cache = self.profile()
-        self.record(cache, run='run-7')
-        outcome, calls = self.attempt(cache)
-        self.assertEqual(calls, [], 'a reused pass does not run')
-        self.assertEqual(outcome.row.get('tip'), self.tip)
-        self.assertEqual(outcome.row.get('run'), 'run-7')
-        self.assertEqual(outcome.result.status, 'pass')
-        self.assertFalse(outcome.verified)
-
-    def test_a_changed_a_deleted_or_an_unreadable_input_runs(self):
-        data = self.repo / 'data.txt'
-        data.write_text('one\n')
-        self.commit('plant the input')
-        cache = self.profile()
-        for label, change in (('changed', lambda: data.write_text('two\n')),
-                              ('deleted', lambda: data.unlink()),
-                              ('unreadable', lambda: (data.unlink(), data.mkdir()))):
-            self.reset_store()
-            data.write_text('one\n')
-            self.record(cache, reads=['data.txt'])
-            change()
-            outcome, calls = self.attempt(cache)
-            self.assertTrue(calls, 'a %s input runs' % label)
-            self.assertIsNone(outcome.row, label)
-            if data.is_dir():
-                data.rmdir()
-
-    def test_a_probe_that_appears_and_a_listed_directory_that_gains_an_entry_run(self):
-        cache = self.profile()
-        self.record(cache, probes=['later.txt'])
-        (self.repo / 'later.txt').write_text('x\n')
-        outcome, calls = self.attempt(cache)
-        self.assertTrue(calls, 'a probe that appears runs')
-        (self.repo / 'later.txt').unlink()
-        watch = self.repo / 'watch'
-        watch.mkdir()
-        (watch / 'a.txt').write_text('a\n')
-        self.commit('plant the watched folder')
-        self.reset_store()
-        cache = self.profile()
-        self.record(cache, lists=['watch'])
-        (watch / 'b.txt').write_text('b\n')
-        outcome, calls = self.attempt(cache)
-        self.assertTrue(calls, 'a listed directory that gains an entry runs')
-
-    def test_a_launch_profile_change_runs(self):
-        self.record(self.profile())
-        with patch.object(harness_tests._attempt, 'profile_digest', return_value='another launch world'):
-            outcome, calls = self.attempt(self.profile())
-        self.assertTrue(calls, 'a changed launch profile runs')
-        self.assertEqual(outcome.missed, ('profile',), 'the miss names the part that moved')
-
-    def test_a_proof_with_no_row_misses_with_no_part_named(self):
-        self.reset_store()
-        outcome, calls = self.attempt(self.profile())
-        self.assertTrue(calls)
-        self.assertEqual(outcome.missed, (), 'no row judged, so no part moved')
-
-    def test_a_dev_checkouts_row_never_reuses_in_the_profile(self):
-        self.record(harness_tests._PassCache(str(self.repo), tip=self.tip))
-        outcome, calls = self.attempt(self.profile())
-        self.assertTrue(calls, "a dev checkout's pass is no evidence for the close of record")
-
-    def test_a_row_earned_off_the_proved_tips_history_runs(self):
-        self.git('checkout', '-q', '-b', 'side', self.base)
-        (self.repo / 'side.txt').write_text('side\n')
-        side = self.commit('side work')
-        self.git('checkout', '-q', '-')
-        (self.repo / 'side-input.txt').write_text('same\n')
-        self.record(self.profile(tip=side), reads=['side-input.txt'])
-        outcome, calls = self.attempt(self.profile(tip=side))
-        self.assertEqual(calls, [], 'it holds at the tip it was earned at')
-        outcome, calls = self.attempt(self.profile())
-        self.assertTrue(calls, 'a row earned on a tip this history lacks runs')
-
-    def test_the_always_runs_set_is_never_reused(self):
-        self.assertFalse(evidence.eligible('.claude/tests/test_x.sh'))
-        self.assertFalse(evidence.eligible('.claude/tests/test_x.ps1'))
-        self.assertFalse(evidence.eligible('.claude/tests/test_x.py', ('test_x.py',), {}), 'a serial proof measures the machine')
-        self.assertFalse(evidence.eligible('.claude/tests/test_x.py', (), {'test_x.py': 'races'}), 'a quarantined proof keeps observing')
-        self.assertTrue(evidence.eligible('.claude/tests/test_x.py', ('other.py',), {}))
-        native = self.repo / '.claude' / 'tests' / 'test_native.py'
-        native.write_text('def test_one():\n    pass\n')
-        self.assertTrue(proof_attempt.pytest_native(str(native)), 'a native file is collected in process, never as a ProofItem')
-        self.assertFalse(proof_attempt.pytest_native(self.proof()), 'a script proof is a bridged item')
-
-    def test_the_verify_sample_is_deterministic_and_reads_its_modulus(self):
-        tip = 'a' * 40
-        picks = [index for index in range(200) if evidence.sampled(tip, '/x/test_%d.py' % index)]
-        self.assertTrue(20 <= len(picks) <= 60, 'about one in five, got %d' % len(picks))
-        self.assertEqual(picks, [i for i in range(200) if evidence.sampled(tip, '/x/test_%d.py' % i)],
-                         'the same tip and proof ask the same question')
-        with patch.dict(os.environ, {'MAIN_CHECK_REUSE_VERIFY': '2'}):
-            self.assertTrue(70 <= sum(evidence.sampled(tip, '/x/test_%d.py' % i) for i in range(200)) <= 130)
-        with patch.dict(os.environ, {'MAIN_CHECK_REUSE_VERIFY': 'nonsense'}):
-            self.assertEqual(evidence.verify_every(), evidence.DEFAULT_VERIFY_EVERY, 'a typo never turns the sample off')
-
-    def test_a_profile_run_that_records_no_pass_names_why(self):
-        """A profile cache records no row whose reads it did not observe; a close reading only `0 reused` would take
-        that for a quiet run, so the reason travels with the attempt."""
-        cache = self.profile()
-        outcome = evidence.attempt(cache, self.proof(),
-                                   lambda recheck, sink: proof_attempt.AttemptResult('pass', 0.01, ''), tip=cache.tip)
-        self.assertIn('no read sink', outcome.unobserved or '',
-                      'a profile run with no observed reads says why it recorded no pass')
-        self.assertFalse(self.profile().hit(self.proof(), cache.lazy_key(self.proof())), 'nothing was recorded')
-
-    def test_a_lost_eviction_names_itself_and_the_row_never_reuses(self):
-        """D5's loss case: the sampled red's row could not be deleted because its store write lost the lock. The
-        close must name that, and the row must not come back as a reused pass — the tombstone stands in for the
-        delete, and a fresh recorded pass clears it."""
-        cache = self.profile()
-        self.record(cache)
-        real = harness_tests.update_json_locked
-
-        def losing(path, updater, **kw):
-            if str(path).endswith('.tomb'):
-                return real(path, updater, **kw)
-            return False, None
-
-        with patch.object(harness_tests, 'update_json_locked', losing), \
-                patch.dict(os.environ, {'MAIN_CHECK_REUSE_VERIFY': '1'}):
-            outcome, calls = self.attempt(cache, status='fail', verify=True)
-        self.assertTrue(calls, 'the sample runs a would-hit pass')
-        self.assertIn('tombstone', outcome.evict_failed or '', 'the attempt names the eviction it lost')
-        self.assertFalse(self.profile().hit(self.proof(), cache.lazy_key(self.proof())),
-                         'a red whose row could not be deleted never reuses')
-        self.record(self.profile())
-        self.assertTrue(self.profile().hit(self.proof(), cache.lazy_key(self.proof())),
-                        'a fresh recorded pass clears the tombstone')
-
-    def test_a_verified_red_evicts_its_row_and_a_verified_pass_keeps_it(self):
-        cache = self.profile()
-        self.record(cache)
-        with patch.dict(os.environ, {'MAIN_CHECK_REUSE_VERIFY': '1'}):
-            outcome, calls = self.attempt(cache, status='fail', verify=True)
-            self.assertTrue(calls, 'the sample runs a would-hit pass')
-            self.assertTrue(outcome.verified)
-            self.assertEqual(outcome.result.status, 'fail')
-            self.assertFalse(self.profile().hit(self.proof(), cache.lazy_key(self.proof())),
-                             'a sampled red evicts the pass it came from')
-            self.record(cache)
-            outcome, calls = self.attempt(cache, status='pass', verify=True)
-            self.assertTrue(calls)
-            self.assertTrue(outcome.verified)
-            self.assertTrue(self.profile().hit(self.proof(), cache.lazy_key(self.proof())),
-                            'a sampled pass keeps the row it refreshed')
-
-    def test_the_close_record_reports_reuse_and_a_verify_red_is_a_reuse_escape(self):
-        junit = Path(self.aux.name) / 'close_parallel.xml'
-        write_marks(junit, [
-            ('test_a.py', {'reused': 'abc1234:run-7'}, None),
-            ('test_b.py', {'reuse_verify': 'red'}, 'FAIL: planted'),
-            ('test_c.py', {'reuse_verify': 'pass'}, None),
-        ])
-        record = main_check.close_record([str(junit)], 'tip', 'base', {})
-        self.assertEqual(record['reused'], [{'proof': 'test_a.py', 'earnedAt': 'abc1234', 'run': 'run-7'}])
-        self.assertNotIn('test_a.py', record['proofs'], 'a reused proof did not run')
-        self.assertEqual(record['verified'], {'test_b.py': 'red', 'test_c.py': 'pass'})
-        self.assertEqual([row['cause'] for row in record['red']], ['reuse-escape'])
-        doc = main_check.close_doc(0, '', [str(junit)], 'tip', 'base', {}, 0, 1, 'the checkout is dirty')
-        self.assertEqual(doc['reuse'], {'hits': 1, 'verified': {'test_b.py': 'red', 'test_c.py': 'pass'},
-                                        'disabled': 'the checkout is dirty'})
-
-    def test_the_close_record_names_a_proof_that_recorded_no_pass_and_the_reuse_line_says_so(self):
-        junit = Path(self.aux.name) / 'close_unobserved.xml'
-        lost = 'its store write was lost; a tombstone keeps the row from reusing'
-        write_marks(junit, [('test_a.py', {'unobserved': 'no read sink'}, None),
-                            ('test_b.py', {'reuse_evict': lost}, None)])
-        record = main_check.close_record([str(junit)], 'tip', 'base', {})
-        self.assertEqual(record['unobserved'], {'test_a.py': 'no read sink'},
-                         'a profile run that recorded no pass keeps its reason')
-        self.assertEqual(record['un_evicted'], {'test_b.py': lost},
-                         'a sampled red whose row could not be deleted keeps its reason')
-        line = main_check.reuse_line({'hits': 0, 'verified': {}, 'disabled': None}, record, 0.0)
-        self.assertIn('1 unobserved', line, line)
-        self.assertIn('no read sink', line, line)
-        self.assertIn('1 not evicted', line, line)
-        self.assertIn('tombstone', line, line)
-
-    def test_the_close_record_tallies_why_each_proof_missed_and_the_reuse_line_says_so(self):
-        junit = Path(self.aux.name) / 'close_missed.xml'
-        write_marks(junit, [('test_a.py', {'reuse_miss': 'profile'}, None),
-                            ('test_b.py', {'reuse_miss': 'files,profile'}, None),
-                            ('test_c.py', {'reuse_miss': 'no row'}, None),
-                            ('test_d.py', {'reused': 'abc:run-1'}, None)])
-        record = main_check.close_record([str(junit)], 'tip', 'base', {})
-        self.assertEqual(record['missed'], {'test_a.py': 'profile', 'test_b.py': 'files,profile',
-                                            'test_c.py': 'no row'})
-        line = main_check.reuse_line({'hits': 1, 'verified': {}, 'disabled': None}, record, 0.0)
-        self.assertIn('3 missed (profile 2, files 1, no row 1)', line, line)
-
-
-class CheckoutReuse(StageCase):
-    """The dirty-checkout decision: the close turns reuse off, tells the bridge, and records why."""
-
-    def test_a_dirty_checkout_turns_reuse_off_and_the_record_says_why(self):
-        self.assertEqual(main_check.checkout_reuse(str(self.repo)), None, 'a clean checkout reuses')
-        (self.repo / 'README.md').write_text('changed\n')
-        self.assertIn('the checkout holds changes the tip does not', main_check.checkout_reuse(str(self.repo)))
-        (self.repo / 'README.md').write_text('seed\n')
-        seen = {}
-        real = self.run_child
-
-        def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, **options):
-            seen.update(env)
-            return real(cmd, cwd=cwd, env=env, log_path=log_path, echo=echo, cap_seconds=cap_seconds, **options)
-        self.plan_close('green')
-        with patch.dict(os.environ):
-            os.environ.pop('HARNESS_NO_PASS_CACHE', None)
-            with patch.object(main_check, 'checkout_reuse', return_value='planted dirt'), \
-                    patch.object(main_check, 'run_logged', run_logged):
-                rc, out = self.stage('close', 'r1', '--dispatched')  # an empty range runs no pass; dispatched runs the tree
-        self.assertEqual(seen.get('HARNESS_NO_PASS_CACHE'), '1', 'the bridge is told not to reuse')
-        self.assertEqual(seen.get('HARNESS_MAIN_CHECK'), self.head(), 'the bridge is told the tip it proves')
-        self.assertIn('reuse disabled: planted dirt', out)
-        self.assertEqual(self.record('r1', 'close')['reuse']['disabled'], 'planted dirt')
-
-
 REUSE_PROOF = """import os
 from pathlib import Path
 here = Path(__file__).resolve().parent
@@ -2452,122 +1850,6 @@ if os.environ.get("SHARD_RED") == os.environ["HARNESS_PROOF_SHARD"]:
 """
 
 
-def _build_reuse_checkout(folder):
-    """A checkout holding the real bridge (scripts, hooks, tools, this folder's conftest, adaptation.json) and one
-    bridged proof reading data.txt. Built once; each live case copies it."""
-    repo = folder / 'repo'
-    repo.mkdir(parents=True)
-    _git_fixture.init_repo(repo)
-    # The files git lists (tracked, or untracked and not ignored), never a machine-local tree beside them: the folders
-    # can hold a campaign's logs that grow with the machine's use.
-    listed = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
-                             *('.claude/' + sub for sub in ('scripts', 'hooks', 'tools'))],
-                            capture_output=True, check=True).stdout.decode('utf-8').split('\0')
-    for rel in filter(None, listed):
-        if (ROOT / rel).is_file():  # a tracked file a dirty checkout deleted is listed and absent
-            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / rel, repo / rel)
-    (repo / '.claude' / 'tests').mkdir(parents=True)
-    shutil.copyfile(ROOT / '.claude' / 'tests' / 'conftest.py', repo / '.claude' / 'tests' / 'conftest.py')
-    (repo / '.claude' / 'skills' / 'project_subsystems').mkdir(parents=True)
-    adaptation = json.loads((ROOT / ADAPTATION).read_text(encoding='utf-8'))
-    adaptation.setdefault('proof_shards', {})['test_sharded.py'] = 2
-    (repo / ADAPTATION).write_text(json.dumps(adaptation, indent=2) + '\n', encoding='utf-8')
-    (repo / 'data.txt').write_text('one\n')
-    (repo / '.claude' / 'tests' / 'test_reused.py').write_text(REUSE_PROOF)
-    (repo / '.claude' / 'tests' / 'test_sharded.py').write_text(SHARD_PROOF)
-    _git_fixture.commit_all(repo, 'seed')
-
-
-class LiveReuse(unittest.TestCase):
-    """One live case: a real pytest pass over a planted checkout and store through the bridge, which hits its
-    recorded pass and misses it after a one-byte edit."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.template = _git_fixture.built('main_check.reuse_checkout', _build_reuse_checkout) / 'repo'
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='main_check_reuse_')
-        self.addCleanup(self.tmp.cleanup)
-        self.repo = Path(self.tmp.name) / 'repo'
-        copy_repo(self.template, self.repo)
-        self.counter = Path(self.tmp.name) / 'runs.txt'
-        self.tip = subprocess.run(['git', '-C', str(self.repo), 'rev-parse', 'HEAD'], capture_output=True,
-                                  text=True, check=True).stdout.strip()
-
-    def runs(self):
-        return len(self.counter.read_text(encoding='utf-8').splitlines()) if self.counter.exists() else 0
-
-    def shards_run(self):
-        """The shard indexes the sharded proof's children ran, in order; each child appends its own."""
-        counter = getattr(self, 'shard_counter', None)
-        return counter.read_text(encoding='utf-8').split() if counter and counter.exists() else []
-
-    def pytest_once(self, path='.claude/tests/test_reused.py', extra=None):
-        """One real pytest pass over `path` through the bridge: (returncode, [(case name, {property: value})])."""
-        junit = Path(self.tmp.name) / ('junit%d.xml' % len(list(Path(self.tmp.name).glob('junit*.xml'))))
-        env = {key: value for key, value in os.environ.items() if key not in (
-            'HARNESS_PROOF_TIMEOUT_S', 'HARNESS_CASES_REUSED', 'HARNESS_NO_PASS_CACHE', 'HARNESS_DEADLINE',
-            'PYTEST_CURRENT_TEST', 'HARNESS_MAIN_CHECK', 'HARNESS_MAIN_CHECK_RUN', 'MAIN_CHECK_REUSE_VERIFY')}
-        env.update({'HARNESS_MAIN_CHECK': self.tip, 'HARNESS_MAIN_CHECK_RUN': 'live', 'REUSE_COUNTER': str(self.counter),
-                    'SHARD_COUNTER': str(self.shard_counter),
-                    # The sample runs a would-hit proof on purpose (D7); its own cases above decide it, and this case
-                    # decides the hit, so the modulus is pinned above every 64-bit slot.
-                    'MAIN_CHECK_REUSE_VERIFY': str(2 ** 64),
-                    'HARNESS_TEST_STAMP': str(Path(self.tmp.name) / 'stamp.json'),
-                    'HARNESS_SLOT_DIR': str(Path(self.tmp.name) / 'slots'),
-                    'HARNESS_MACHINE_ROOT': str(Path(self.tmp.name) / 'slots'), 'HARNESS_SLOT_BUDGET': ''})
-        env.update(extra or {})
-        done = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '-p', 'no:xdist',
-                               '-o', 'junit_family=xunit1', '--junitxml=' + str(junit), path],
-                              cwd=str(self.repo), env=env, capture_output=True, text=True, timeout=600)
-        self.last = done.stdout + done.stderr
-        cases = []
-        if junit.exists():
-            for case in ElementTree.parse(junit).iter('testcase'):
-                cases.append((case.get('name'), {prop.get('name'): prop.get('value')
-                                                 for prop in case.iter('property')}))
-        return done.returncode, cases
-
-    def test_a_real_pass_is_reused_and_a_one_byte_edit_reruns_it(self):
-        self.shard_counter = Path(self.tmp.name) / 'shards.txt'
-        rc, first = self.pytest_once()
-        self.assertEqual(rc, 0, self.last)
-        self.assertNotIn('reused', first[0][1], 'the first close records a pass')
-        self.assertEqual(first[0][1].get('reuse_miss'), 'no row', 'the first close names why it ran: ' + self.last)
-        self.assertEqual(self.runs(), 1)
-        rc, second = self.pytest_once()
-        self.assertEqual(rc, 0, self.last)
-        self.assertEqual(second[0][1].get('reused'), self.tip + ':live',
-                         'the unchanged checkout reuses its own pass: ' + self.last)
-        self.assertEqual(self.runs(), 1, 'a reused proof does not run')
-        (self.repo / 'data.txt').write_text('two\n')
-        rc, third = self.pytest_once()
-        self.assertEqual(rc, 0, self.last)
-        self.assertNotIn('reused', third[0][1], 'a one-byte edit reruns the proof')
-        self.assertNotIn(third[0][1].get('reuse_miss'), (None, 'no row', 'profile'),
-                         'the edit names a moved input, never the profile: ' + self.last)
-        self.assertEqual(self.runs(), 2)
-
-    def test_a_green_shard_never_covers_a_red_sibling(self):
-        """F1: a pass is evidence for the shard that earned it, so a green sibling never stands in for a red one: the
-        red shard runs and the proof is red."""
-        self.shard_counter = Path(self.tmp.name) / 'shards.txt'
-        rc, _cases = self.pytest_once('.claude/tests/test_sharded.py', {'SHARD_RED': '1'})
-        self.assertNotEqual(rc, 0, 'a red shard is a red proof: ' + self.last)
-        self.assertEqual(self.shards_run(), ['0', '1'], 'both shards run: ' + self.last)
-
-    def test_sharded_proofs_keep_their_reuse_per_shard(self):
-        """F1's other arm: rows stay per shard, so the slow proof keeps its reuse one clean run per shard."""
-        self.shard_counter = Path(self.tmp.name) / 'shards.txt'
-        rc, _cases = self.pytest_once('.claude/tests/test_sharded.py')
-        self.assertEqual(rc, 0, self.last)
-        self.assertEqual(self.shards_run(), ['0', '1'], 'each shard ran once: ' + self.last)
-        rc, _cases = self.pytest_once('.claude/tests/test_sharded.py')
-        self.assertEqual(rc, 0, self.last)
-        self.assertEqual(self.shards_run(), ['0', '1'], 'a second clean run reuses every shard: ' + self.last)
-
 CATALOG = {
     '.claude/tools/alpha.py': 'def a():\n    return 1\n',
     '.claude/tools/beta.py': 'def b():\n    return 2\n',
@@ -2579,19 +1861,11 @@ CATALOG = {
     '.claude/scripts/harness_tests.py': 'import machine_slots as _slot_pool\n',
     '.claude/scripts/machine_slots.py': 'X = 1\n',
 }
-# What each proof's recorded pass read: its own module, and `shared.py` for two of the four (half the battery, a hub).
-CATALOG_READS = {
-    '.claude/tests/test_alpha.py': ['.claude/tests/test_alpha.py', '.claude/tools/alpha.py', '.claude/tools/shared.py'],
-    '.claude/tests/test_beta.py': ['.claude/tests/test_beta.py', '.claude/tools/beta.py', '.claude/tools/shared.py'],
-    '.claude/tests/test_gamma.py': ['.claude/tests/test_gamma.py'],
-    '.claude/tests/test_main_check_planted.py': ['.claude/tests/test_main_check_planted.py'],
-}
 ALPHA_EDIT = {'.claude__tools__alpha.py': 'def a():\n    return 10\n'}
 
 
 class CatalogCase(MainCheckCase):
-    """A battery of four proofs over planted modules (`CATALOG`), and the pass store's observed rows `plant_reads` writes
-    (`CATALOG_READS`, as `evidence.stored_reads` reads them): the facts the land's range selection decides on."""
+    """A battery of four proofs over planted modules (`CATALOG`)."""
 
     def seed_repo(self):
         super().seed_repo()
@@ -2603,13 +1877,6 @@ class CatalogCase(MainCheckCase):
         self.git('update-ref', main_check.ORIGIN_MAIN, self.base)
         MainCheckCase.seed_state(self, self.base)
 
-    def plant_reads(self, reads=None):
-        store = Path(harness_tests.pass_store_dir(str(self.repo)))
-        store.mkdir(parents=True, exist_ok=True)
-        for rel, files in (CATALOG_READS if reads is None else reads).items():
-            row = {'okey': 'k', 'zm': evidence.pack_manifest({'files': list(files)})}
-            (store / (rel.replace('/', '~') + '.json')).write_text(json.dumps({rel: [row]}), encoding='utf-8')
-
     @staticmethod
     def names(paths):
         return sorted(os.path.basename(p) for p in paths)
@@ -2619,70 +1886,39 @@ class CatalogCase(MainCheckCase):
 
 
 class RangeSelection(StageCase, CatalogCase):
-    """The land's selection over its range (`harness_tests.range_selection`): the binding `--proofs-for` uses, widened to
-    the whole battery when a changed path is a hub or a module no proof is known to run."""
+    """The land's selection over its range (`harness_tests.range_selection`): the binding `--proofs-for` uses, and
+    nothing wider."""
 
     def select(self, *also):
         return harness_tests.range_selection(str(self.repo), self.base, self.head(), also=also)
 
     def test_a_range_with_one_changed_module_selects_only_its_bound_proofs(self):
-        self.plant_reads()
         self.land('alpha', **ALPHA_EDIT)
         sel = self.select()
         self.assertEqual((sel['pass'], self.names(sel['proofs'])), ('range', ['test_alpha.py']), sel)
         self.assertEqual(sel['battery'], 4, sel)
 
-    def test_an_unobserved_proof_joins_a_range_that_changes_a_code_module_and_no_other(self):
-        self.plant_reads({rel: reads for rel, reads in CATALOG_READS.items() if 'gamma' not in rel})
-        self.land('data', **{'.claude__data__alpha.json': '{"a": 1}\n'})
-        self.assertEqual(self.names(self.select()['proofs']), ['test_alpha.py'])
-        self.land('alpha', **ALPHA_EDIT)
-        self.assertEqual(self.names(self.select()['proofs']), ['test_alpha.py', 'test_gamma.py'])
-
     def test_a_proof_with_an_open_row_joins_the_range_and_one_the_tip_lacks_does_not(self):
-        self.plant_reads()
         self.land('alpha', **ALPHA_EDIT)
         self.assertEqual(self.names(self.select('test_beta.py', 'test_gone.py')['proofs']), ['test_alpha.py', 'test_beta.py'])
 
-    def test_an_unbound_module_widens_to_full_and_a_record_doc_or_project_path_does_not(self):
-        self.plant_reads()
-        self.land('record, doc and project', **{'.claude__outcomes.jsonl': '{}\n', '.claude__readme.md': 'x\n',
-                                                'Scripts__Game.cs': 'class G {}\n'})
+    def test_a_module_no_proof_binds_and_a_record_doc_or_project_path_select_nothing(self):
+        self.land('record, doc, project and orphan', **{
+            '.claude__outcomes.jsonl': '{}\n', '.claude__readme.md': 'x\n', 'Scripts__Game.cs': 'class G {}\n',
+            '.claude__tools__orphan.py': 'def o():\n    return 0\n'})
         sel = self.select()
         self.assertEqual((sel['pass'], sel['proofs']), ('range', []), sel)
-        self.land('orphan', **{'.claude__tools__orphan.py': 'def o():\n    return 0\n'})
-        sel = self.select()
-        self.assertEqual(sel['pass'], 'full', sel)
-        self.why_names(sel, '.claude/tools/orphan.py')
 
-    def test_a_hub_change_selects_full(self):
-        self.plant_reads()
-        self.land('shared', **{'.claude__tools__shared.py': 'def s():\n    return 30\n'})
+    def test_a_runner_module_selects_the_runners_own_proofs(self):
+        """A module of the runner's packages is the runner's: the proofs named for the runner run, though none
+        names the module itself."""
+        self.write('.claude/tests/test_harness_tests_own.py', 'print("own")\n')
+        self.commit('the runner proof, outside the range')
+        self.base = self.head()
+        self.land('runner', **{'.claude/scripts/_proof_runner/authority.py': 'Y = 1\n'})
         sel = self.select()
-        self.assertEqual(sel['pass'], 'full', sel)
-        self.why_names(sel, '.claude/tools/shared.py')
-
-    def test_a_controller_entry_selects_full_whatever_its_recorded_readers(self):
-        self.plant_reads()
-        self.land('bridge', **{'.claude__tests__conftest.py': 'PLANTED = 1\n'})
-        sel = self.select()
-        self.assertEqual(sel['pass'], 'full', sel)
-        self.why_names(sel, '.claude/tests/conftest.py')
-
-    def test_a_controller_import_is_a_hub_even_when_few_recorded_reads_reach_it(self):
-        """The hub set is the controller's import closure, not a hand list: a module `harness_tests` imports is
-        a hub though only one proof's recorded read names it."""
-        reads = dict(CATALOG_READS)
-        reads['.claude/tests/test_alpha.py'] = reads['.claude/tests/test_alpha.py'] + ['.claude/scripts/machine_slots.py']
-        self.plant_reads(reads)
-        self.land('slots', **{'.claude__scripts__machine_slots.py': 'X = 2\n'})
-        sel = self.select()
-        self.assertEqual(sel['pass'], 'full', sel)
-        self.why_names(sel, '.claude/scripts/machine_slots.py')
-
-    def test_a_pass_store_with_no_recorded_reads_widens_to_full(self):
-        self.land('alpha', **ALPHA_EDIT)
-        self.assertEqual(self.select()['pass'], 'full')
+        self.assertIn('test_harness_tests_own.py', self.names(sel['proofs']), sel)
+        self.assertNotIn('test_beta.py', self.names(sel['proofs']), sel)
 
 
 class RangeClose(StageCase, CatalogCase):
@@ -2694,7 +1930,6 @@ class RangeClose(StageCase, CatalogCase):
         return self.mc('--rows', '--repo', str(self.repo))[1]
 
     def test_a_range_pass_runs_its_selection_and_its_record_row_and_rows_line_say_range(self):
-        self.plant_reads()
         self.land('alpha', **ALPHA_EDIT)
         self.plan_close(self.red_record(self.red('test_alpha.py')))
         rc, out = self.whole_run('r1')
@@ -2705,21 +1940,13 @@ class RangeClose(StageCase, CatalogCase):
         self.assertEqual([(r['name'], r['pass']) for r in self.open_rows()], [('test_alpha.py', 'range')], out)
         self.assertIn('pass=range', self.printed_rows())
 
-    def test_a_hub_change_runs_the_whole_tree_and_records_the_tip_as_fully_proved(self):
-        self.plant_reads()
-        self.land('shared', **{'.claude__tools__shared.py': 'def s():\n    return 30\n'})
-        self.plan_close(self.red_record(self.red('test_beta.py')))
+    def test_a_range_no_proof_binds_runs_no_pytest_and_moves_checkedTo(self):
+        self.land('orphan', **{'.claude__tools__orphan.py': 'def o():\n    return 0\n'})
         rc, out = self.whole_run('r1')
-        self.assertEqual(self.ran(), [main_check.CLOSE_TESTS], out)
-        close = self.record('r1', 'close')
-        self.assertEqual(close['pass'], 'full', out)
-        self.assertTrue(any('.claude/tools/shared.py' in why for why in close['selection']['why']), close['selection'])
-        state = self.remote_state()
-        self.assertEqual((state['checkedTo'], state['full']['checkedTo']), (self.tips[-1], self.tips[-1]), out)
-        self.assertEqual([(r['name'], r['pass']) for r in self.open_rows()], [('test_beta.py', 'full')], out)
+        self.assertEqual((rc, self.__dict__.get('close_cmds', [])), (0, []), out)
+        self.assertEqual(self.remote_state()['checkedTo'], self.tips[-1], out)
 
     def test_a_dispatched_run_proves_the_whole_tree(self):
-        self.plant_reads()
         self.plan_close('green')
         self.whole_run('r1', '--dispatched', stages=('close',))
         self.assertEqual(self.ran(), [main_check.CLOSE_TESTS], self.last_out)
@@ -2727,7 +1954,6 @@ class RangeClose(StageCase, CatalogCase):
     def test_the_nightly_full_pass_proves_the_pending_range_and_moves_checkedTo_when_its_gate_passes(self):
         """A full pass proves every proof a land range would, so with the range's owed gate green the nightly
         advances `checkedTo` too: a land run it replaced from the queue leaves nothing unproved."""
-        self.plant_reads()
         self.land('game', **{'Scripts__Game.cs': 'class G {}\n'})
         self.plan_close(self.red_record(self.red('test_gamma.py')))
         self.plan_gate(self.gate_step('PASS'))
@@ -2741,7 +1967,6 @@ class RangeClose(StageCase, CatalogCase):
         self.assertIn('pass=full', self.printed_rows())
 
     def test_a_nightly_range_that_owes_no_gate_advances_without_a_gate_run(self):
-        self.plant_reads()
         self.land('harness', **{'.claude__data__x.json': '{}\n'})
         self.plan_close('green')
         rc, out = self.whole_run('n1', '--full')
@@ -2749,7 +1974,6 @@ class RangeClose(StageCase, CatalogCase):
         self.assertEqual(self.remote_state()['checkedTo'], self.tips[-1], out)
 
     def test_a_nightly_range_whose_owed_gate_has_no_record_leaves_checkedTo(self):
-        self.plant_reads()
         self.land('game', **{'Scripts__Game.cs': 'class G {}\n'})
         self.plan_close('green')
         rc, out = self.whole_run('n1', '--full', stages=('close', 'finalize'))
@@ -2798,141 +2022,83 @@ class BaseCopyMixin:
 
 
 class BaseCopySelection(BaseCopyMixin, StageCase, CatalogCase):
-    """`harness_tests.range_selection(..., skip_base_copies=True)` and `main_check.land_selection`'s adaptation key:
-    a tracked recordable proof whose recorded reads are present and all resolve at the tip to `tracked` lock rows
-    skips; a non-tracked status, an unlisted path, a deleted path's drop, an unrecorded kind, no recorded reads and an
-    empty store each keep their proof in the pass."""
+    """`harness_tests.range_selection` under the `proof_skip_base_copies` key: a changed path the tip's lock tracks
+    picks only the proofs the project holds itself, and the rest of its proofs are reported skipped; a path with
+    another status or no row picks as usual, and with no lock every path does."""
 
-    def select(self, on=True, *also):
-        return harness_tests.range_selection(str(self.repo), self.base, self.head(), also=also,
-                                             skip_base_copies=on)
+    def select(self, *also):
+        return harness_tests.range_selection(str(self.repo), self.base, self.head(), also=also)
 
-    def test_a_tracked_recordable_proof_whose_reads_are_all_tracked_skips(self):
-        self.plant_reads()
+    def picked(self, sel):
+        return self.names(sel['proofs']), self.names(sel['skipped'])
+
+    def test_a_tracked_changed_path_picks_no_tracked_proof(self):
         self.plant_base()
         self.land('alpha', **ALPHA_EDIT)
-        sel = self.select()
-        self.assertEqual((sel['pass'], sel['proofs'], self.names(sel['skipped'])),
-                         ('range', [], ['test_alpha.py']), sel)
+        self.assertEqual(self.picked(self.select()), ([], ['test_alpha.py']))
 
-    def test_a_read_whose_lock_status_is_not_tracked_keeps_its_proof(self):
-        self.plant_reads()
-        files = dict(self.ALL_TRACKED, **{'.claude/tools/shared.py': 'local'})
+    def test_a_tracked_changed_path_picks_the_projects_own_proof_of_it(self):
+        self.plant_base(dict(self.ALL_TRACKED, **{'.claude/tests/test_alpha.py': 'local'}))
+        self.land('alpha', **ALPHA_EDIT)
+        self.assertEqual(self.picked(self.select()), (['test_alpha.py'], []))
+
+    def asked(self, *argv):
+        """`(exit code, the proofs one `harness_tests.py <argv>` call ran, None when it started no run)`."""
+        with patch.object(harness_tests, '_run_proofs', return_value=0) as run, \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = harness_tests.main(['--repo', str(self.repo), *argv])
+        return code, self.names(run.call_args[0][1]) if run.called else None
+
+    def test_own_for_runs_only_the_projects_own_proofs_and_none_is_green(self):
+        for status, ran in (('local', ['test_alpha.py']), ('tracked', None)):
+            self.plant_base(dict(self.ALL_TRACKED, **{'.claude/tests/test_alpha.py': status}))
+            self.assertEqual(self.asked('--own-for', '.claude/tools/alpha.py'), (0, ran), status)
+
+    def test_for_and_own_for_run_together_in_one_pass(self):
+        self.plant_base()
+        self.assertEqual(self.asked('--for', '.claude/tools/alpha.py', '--own-for', '.claude/tools/beta.py'),
+                         (0, ['test_alpha.py']))
+
+    def test_a_local_changed_path_picks_its_proof(self):
+        self.plant_base(dict(self.ALL_TRACKED, **{'.claude/tools/alpha.py': 'forked'}))
+        self.land('alpha', **ALPHA_EDIT)
+        self.assertEqual(self.picked(self.select()), (['test_alpha.py'], []))
+
+    def test_a_changed_path_with_no_row_picks_its_proof(self):
+        files = dict(self.ALL_TRACKED)
+        del files['.claude/tools/alpha.py']
         self.plant_base(files)
         self.land('alpha', **ALPHA_EDIT)
-        sel = self.select()
-        self.assertEqual((sel['pass'], self.names(sel['proofs']), sel['skipped']),
-                         ('range', ['test_alpha.py'], []), sel)
+        self.assertEqual(self.picked(self.select()), (['test_alpha.py'], []))
 
-    def test_a_case_variant_read_path_resolves_to_its_lock_row(self):
-        reads = dict(CATALOG_READS)
-        reads['.claude/tests/test_alpha.py'] = ['.claude/tests/test_alpha.py', '.claude/tools/alpha.py',
-                                                '.claude/tools/SHARED.py']
-        self.plant_reads(reads)
-        files = dict(self.ALL_TRACKED, **{'.claude/tools/shared.py': 'local'})
-        self.plant_base(files)
+    def test_an_unparseable_lock_skips_nothing(self):
+        self.plant_base()
+        self.write('.claude/baseline.lock.json', '{')
         self.land('alpha', **ALPHA_EDIT)
-        sel = self.select()
-        self.assertEqual(self.names(sel['proofs']), ['test_alpha.py'], sel)
-        self.assertEqual(sel['skipped'], [], sel)
-        files['.claude/tools/shared.py'] = 'tracked'
-        self.plant_base(files)
-        sel = self.select()
-        self.assertEqual((sel['proofs'], self.names(sel['skipped'])), ([], ['test_alpha.py']), sel)
+        self.assertEqual(self.picked(self.select()), (['test_alpha.py'], []))
 
-    def test_a_recorded_read_path_absent_from_the_tip_tree_is_dropped(self):
-        reads = dict(CATALOG_READS)
-        reads['.claude/tests/test_alpha.py'] = CATALOG_READS['.claude/tests/test_alpha.py'] + ['.claude/tools/gone.py']
-        self.plant_reads(reads)
-        files = dict(self.ALL_TRACKED, **{'.claude/tools/gone.py': 'local'})
-        self.plant_base(files)
-        self.land('alpha', **ALPHA_EDIT)
-        sel = self.select()
-        self.assertEqual((sel['proofs'], self.names(sel['skipped'])), ([], ['test_alpha.py']), sel)
-
-    def test_an_unlisted_recorded_read_path_counts_as_not_tracked(self):
-        reads = dict(CATALOG_READS)
-        reads['.claude/tests/test_alpha.py'] = CATALOG_READS['.claude/tests/test_alpha.py'] + ['.claude/data/alpha.json']
-        self.plant_reads(reads)
+    def test_a_proof_with_an_open_row_runs_though_its_change_is_tracked(self):
         self.plant_base()
         self.land('alpha', **ALPHA_EDIT)
-        sel = self.select()
-        self.assertEqual((self.names(sel['proofs']), sel['skipped']), (['test_alpha.py'], []), sel)
-
-    def test_an_unrecorded_kind_runs_even_when_tracked_and_its_reads_are_tracked(self):
-        reads = dict(CATALOG_READS, **{
-            '.claude/tests/test_shell.sh': ['.claude/tests/test_shell.sh'],
-            '.claude/tests/test_shell.ps1': ['.claude/tests/test_shell.ps1']})
-        self.plant_reads(reads)
-        files = dict(self.ALL_TRACKED, **{'.claude/tests/test_shell.sh': 'tracked',
-                                          '.claude/tests/test_shell.ps1': 'tracked'})
-        self.plant_base(files)
-        self.land('shell and alpha', **{'.claude__tests__test_shell.sh': '#!/bin/sh\n',
-                                        '.claude__tests__test_shell.ps1': 'Write-Output "x"\n', **ALPHA_EDIT})
-        sel = self.select()
-        self.assertEqual((self.names(sel['proofs']), self.names(sel['skipped'])),
-                         (['test_shell.ps1', 'test_shell.sh'], ['test_alpha.py']), sel)
-
-    def test_a_proof_with_no_recorded_reads_runs(self):
-        reads = {rel: files for rel, files in CATALOG_READS.items() if rel != '.claude/tests/test_gamma.py'}
-        self.plant_reads(reads)
-        self.plant_base()
-        self.land('gamma', **{'.claude__tests__test_gamma.py': 'print("gamma again")\n'})
-        sel = self.select()
-        self.assertEqual((self.names(sel['proofs']), sel['skipped']), (['test_gamma.py'], []), sel)
-
-    def test_an_empty_pass_store_runs_every_proof(self):
-        self.plant_base()
-        self.land('alpha', **ALPHA_EDIT)
-        sel = self.select()
-        self.assertEqual((sel['pass'], sorted(self.names(sel['proofs'])), sel['skipped']),
-                         ('full', ['test_alpha.py', 'test_beta.py', 'test_gamma.py',
-                                   'test_main_check_planted.py'], []), sel)
-
-    def test_land_selection_passes_the_adaptation_key_to_the_range_selection(self):
-        self.plant_reads()
-        self.plant_base(on=True)
-        self.land('alpha', **ALPHA_EDIT)
-        sel = main_check.land_selection(str(self.repo), self.base, self.head(), [], False)
-        self.assertEqual((sel['proofs'], self.names(sel['skipped'])), ([], ['test_alpha.py']), sel)
+        self.assertEqual(self.picked(self.select('test_alpha.py')), (['test_alpha.py'], []))
 
     def test_with_the_key_off_the_selection_is_unchanged(self):
-        self.plant_reads()
         self.plant_base(on=False)
         self.land('alpha', **ALPHA_EDIT)
         sel = main_check.land_selection(str(self.repo), self.base, self.head(), [], False)
-        self.assertEqual(self.names(sel['proofs']), ['test_alpha.py'], sel)
-        self.assertNotIn('skipped', sel)
-        direct = self.select(False)
-        self.assertEqual(self.names(direct['proofs']), ['test_alpha.py'], direct)
-        self.assertNotIn('skipped', direct)
+        self.assertEqual(self.picked(sel), (['test_alpha.py'], []), sel)
 
 
 class BaseCopyClose(BaseCopyMixin, StageCase, CatalogCase):
     """`run_close` with the skip key at the tip: a dispatched run, a failed selection and the nightly still prove the
-    whole tree; a full land pass the skip narrowed runs its narrowed list labelled `close full, skipped N`; with the
-    key off the pass and its label stay as before."""
+    whole tree."""
 
     def close_stage(self, run_id='r1', *extra):
         code, out = self.stage('close', run_id, *extra)
         self.last_out = out
         return code, out
 
-    def test_a_full_land_pass_the_skip_narrows_runs_its_narrowed_list_labelled_close_full_skipped(self):
-        self.plant_reads()
-        files = dict(self.ALL_TRACKED, **{'.claude/tools/beta.py': 'local'})
-        self.plant_base(files, on=True)
-        self.land('shared', **{'.claude__tools__shared.py': 'def s():\n    return 30\n'})
-        self.plan_close('green')
-        code, out = self.close_stage()
-        self.assertEqual(code, 0, out)
-        self.assertEqual(self.ran(), ['.claude/tests/test_beta.py'], out)
-        self.assertIn('close full, skipped 3', out)
-        close = self.record('r1', 'close')
-        self.assertEqual((close['pass'], close['selection']['proofs']), ('full', 1), close['selection'])
-
     def test_a_dispatched_run_runs_everything_even_with_the_skip_enabled(self):
-        self.plant_reads()
         self.plant_base(on=True)
         self.land('alpha', **ALPHA_EDIT)
         self.plan_close('green')
@@ -2942,7 +2108,6 @@ class BaseCopyClose(BaseCopyMixin, StageCase, CatalogCase):
         self.assertIn('close full', out)
 
     def test_a_failed_selection_runs_everything_even_with_the_skip_enabled(self):
-        self.plant_reads()
         self.plant_base(on=True)
         self.land('alpha', **ALPHA_EDIT)
         self.plan_close('green')
@@ -2955,7 +2120,6 @@ class BaseCopyClose(BaseCopyMixin, StageCase, CatalogCase):
         self.assertTrue(any('the range selection failed' in why for why in close['selection']['why']), out)
 
     def test_the_nightly_runs_everything_even_with_the_skip_enabled(self):
-        self.plant_reads()
         self.plant_base(on=True)
         self.land('alpha', **ALPHA_EDIT)
         self.plan_close('green')
@@ -2963,17 +2127,6 @@ class BaseCopyClose(BaseCopyMixin, StageCase, CatalogCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.ran(), [main_check.CLOSE_TESTS], out)
         self.assertIn('close full', out)
-
-    def test_with_the_key_off_the_full_pass_runs_the_whole_tree_and_keeps_its_label(self):
-        self.plant_reads()
-        self.plant_base(on=False)
-        self.land('shared', **{'.claude__tools__shared.py': 'def s():\n    return 30\n'})
-        self.plan_close('green')
-        code, out = self.close_stage()
-        self.assertEqual(code, 0, out)
-        self.assertEqual(self.ran(), [main_check.CLOSE_TESTS], out)
-        self.assertIn('close full', out)
-        self.assertNotIn('skipped', out)
 
 
 class FullStatus(StageCase):
@@ -3059,16 +2212,12 @@ class FullWorkflowFile(unittest.TestCase):
 
 class SelectedPasses(unittest.TestCase):
     """A range pass's pytest commands: they name the tests folder once and carry the selection in a targets file, so
-    collection does not grow with the selection; serial proofs run alone only when it selected one, and an empty
-    selection runs no pass."""
+    collection does not grow with the selection, and an empty selection runs no pass."""
 
     def test_a_selection_names_the_tests_folder_once_and_carries_its_proofs_in_a_file(self):
-        (command, _), (serial, _) = main_check.pytest_passes(
-            'folder', {'test_b.py': 'alone'}, '3', ['.claude/tests/test_a.py', '.claude/tests/test_b.py'])
-        tail = ['--harness-targets=' + main_check.targets_path('folder'), '.claude/tests']
-        self.assertEqual((command[-2:], serial[-2:]), (tail, tail))
-        self.assertEqual([a for a in command[1:] + serial[1:] if a.startswith('@') or a.endswith('.py')], [])
-        self.assertIn('--harness-serial', serial)
+        command, _ = main_check.pytest_pass('folder', '3', ['.claude/tests/test_a.py', '.claude/tests/test_b.py'])
+        self.assertEqual(command[-2:], ['--harness-targets=' + main_check.targets_path('folder'), '.claude/tests'])
+        self.assertEqual([a for a in command[1:] if a.startswith('@') or a.endswith('.py')], [])
 
     def test_the_built_pass_asks_the_bridge_about_each_selected_proof_once_and_no_other(self):
         """The command as built, over a planted repository holding this conftest: collection work follows the
@@ -3094,20 +2243,19 @@ class SelectedPasses(unittest.TestCase):
                 "        print(os.path.basename(str(path)), file=fh)\n"
                 '    return _real(path)\n'
                 'attempt.pytest_native = _counted\n', encoding='utf-8', newline='\n')
-            path = [os.environ.get('HARNESS_READ_RECORDER'), tmp]
+            path = [tmp]
             path += [str(HERE.parent / part) for part in ('scripts', 'tools', 'hooks')]
             asks = Path(tmp) / 'asks.txt'
             env = {k: v for k, v in os.environ.items() if k not in ('HARNESS_PROOF_TIMEOUT_S', 'PYTEST_ADDOPTS')}
-            env.update(PYTHONPATH=os.pathsep.join(p for p in path if p), PLANT_ASKS=str(asks))
-            (command, _), = main_check.pytest_passes(str(run_folder), {}, '0', proofs)
+            env.update(PYTHONPATH=os.pathsep.join(path), PLANT_ASKS=str(asks))
+            command, _ = main_check.pytest_pass(str(run_folder), '0', proofs)
             done = subprocess.run(command + ['--collect-only', '-p', 'count_asks'], cwd=str(repo), env=env,
-                                  capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=240)
+                                  capture_output=True, text=True, encoding='utf-8', errors='replace')
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertEqual(sorted(asks.read_text(encoding='utf-8').split()), names[:3])
 
-    def test_no_selected_serial_proof_means_no_serial_pass_and_no_selection_means_no_pass(self):
-        self.assertEqual(len(main_check.pytest_passes('folder', {'test_b.py': 'alone'}, '3', ['.claude/tests/test_a.py'])), 1)
-        self.assertEqual(main_check.pytest_passes('folder', {'test_b.py': 'alone'}, '3', []), [])
+    def test_no_selection_means_no_pass(self):
+        self.assertIsNone(main_check.pytest_pass('folder', '3', []))
 
 
 CHILD_IO_PRIORITY = r"""
@@ -3136,7 +2284,7 @@ class IoPriority(StageCase):
     def test_a_check_started_at_low_io_priority_runs_at_normal(self):
         # A Low-I/O writer waits whole timer ticks behind its peers; the runner's tasks start at Low.
         out = subprocess.run([sys.executable, '-c', CHILD_IO_PRIORITY, str(SCRIPT.parent), str(ROOT)],
-                             capture_output=True, text=True, timeout=120)
+                             capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(json.loads(out.stdout.strip().splitlines()[-1]), [1, 2])
 

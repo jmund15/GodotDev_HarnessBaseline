@@ -5,7 +5,9 @@ declares nothing, and a harness file to edit, beside a private hook-state direct
 entry with that environment, in process unless a case asks for a spawn. Not named `test_*.py`: the runner discovers
 proofs by that pattern.
 """
+import importlib.util
 import json
+from pathlib import Path
 import os
 import subprocess
 import sys
@@ -86,7 +88,7 @@ class Plant:
         path = os.path.join(HOOKS, script)
         if spawn:
             done = subprocess.run([sys.executable, path], env=self.env(**env_extra), input=json.dumps(payload),
-                                  capture_output=True, text=True, timeout=60, encoding="utf-8")
+                                  capture_output=True, text=True, encoding="utf-8")
             return done.returncode, done.stdout, done.stderr
         from _hook_call import call
         code, stdout, stderr, _output = call(path, payload, env=self.env(**env_extra))
@@ -106,13 +108,6 @@ class Plant:
 
     def skill_call(self, name, **extra):
         return self.payload("Skill", {"skill": name}, **extra)
-
-    def log_rows(self):
-        path = os.path.join(self.hook_state, "reach_log.jsonl")
-        if not os.path.exists(path):
-            return []
-        with open(path, encoding="utf-8") as fh:
-            return [json.loads(line) for line in fh if line.strip()]
 
     def transcript_after_compaction(self, skills):
         """A transcript the way the client writes it after a compaction: the boundary, summary and request blob rows
@@ -203,7 +198,7 @@ def unit_tokens(text):
 
 def pending_units(plant, agent=""):
     hs, _, _, _ = reach_modules()
-    return [entry["path"].rsplit("/", 1)[-1][:-3] for entry in hs.read_pending(plant.sid, agent)]
+    return [entry["path"].rsplit("/", 1)[-1][:-3] for entry in hs.pending_state(plant.sid, agent)[0]]
 
 
 def added_context(out):
@@ -314,7 +309,7 @@ def marker_files(plant):
 def launch_workflow(plant, args, deny=False, **extra):
     """One Workflow launch through the real dispatcher with the observer as its last member."""
     import pre_workflow_dispatch as pwd
-    import reach_observer
+    import reach_carry
 
     class Deny:
         __name__, __file__ = "deny_stub", "deny_stub.py"
@@ -325,7 +320,7 @@ def launch_workflow(plant, args, deny=False, **extra):
                 "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "no"}}))
             return 0
 
-    members = ((Deny(), ()), (reach_observer, ())) if deny else ((reach_observer, ()),)
+    members = ((Deny(), ()), (reach_carry, ())) if deny else ((reach_carry, ()),)
     return pwd.dispatch(json.dumps(plant.payload("Workflow", {"scriptPath": ".claude/workflows/dispatch.js",
                                                               "args": args}, **extra)), members)
 
@@ -335,3 +330,20 @@ def post_launch_workflow(plant, args, **extra):
     import post_edit_dispatch
     payload = plant.payload("Workflow", {"scriptPath": ".claude/workflows/dispatch.js", "args": args}, **extra)
     return post_edit_dispatch.dispatch(payload, chain=(("task_brief_facts", "emitter"),))
+
+
+def planted_keys(tests_dir):
+    """The `(kind, value)` keys the `test_reach_*.py` modules under `tests_dir` plant, read from each `PLANTED_KEYS`."""
+    planted = set()
+    for path in sorted(Path(tests_dir).glob("test_reach_*.py")):
+        spec = importlib.util.spec_from_file_location("planted_" + path.stem, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        planted.update(tuple(key) for key in getattr(module, "PLANTED_KEYS", ()))
+    return planted
+
+
+def project_paths(project):
+    """Every tracked path of the checkout at `project`."""
+    done = subprocess.run(["git", "-C", str(project), "ls-files", "-z"], capture_output=True, check=True)
+    return [rel for rel in done.stdout.decode("utf-8").split("\0") if rel]

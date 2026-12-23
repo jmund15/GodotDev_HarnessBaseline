@@ -49,7 +49,7 @@ RENDERS = brief("renders.md", "# Judge\n\nBuild with `node design/live/build.mjs
 def plan(label, prompt, kind="judge", **extra):
     job = dict({"label": label, "rows": {"sonnet": "high"}, "kind": kind, "tier": "architect",
                 "promptFile": prompt, "plan": "anthropic"}, **extra)
-    return sf.plan_job(sf.normalize_job(job, DATA), DATA, sf.Path(tempfile.mkdtemp(dir=TMP)), False)[1]
+    return sf.plan_job(sf.normalize_job(job, DATA), DATA, sf.Path(tempfile.mkdtemp(dir=TMP)))[1]
 
 
 def delta(argv):

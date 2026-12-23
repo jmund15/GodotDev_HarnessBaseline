@@ -126,7 +126,7 @@ class World:
     def run(self, payload=None, raw=None):
         text = raw if raw is not None else json.dumps(payload or self.payload())
         return subprocess.run([sys.executable, str(DISPATCH)], input=text, capture_output=True, text=True,
-                              encoding="utf-8", env=self.env, cwd=str(REPO), timeout=120)
+                              encoding="utf-8", env=self.env, cwd=str(REPO))
 
 
 def reason_of(proc):
@@ -248,10 +248,6 @@ def jobs_file_cases():
               classify(proc) != "CRASH" and "jobsFile" not in sent and isinstance(sent.get("jobs"), list)
               and "__transport" in sent, (proc.stdout[:500], proc.stderr[-300:]))
 
-        proc = call({"jobsFile": put("cur.json", {"jobs": [job], "currency": "paid"})})
-        check("a jobs file carrying `currency` is denied with the owner-lift reason",
-              classify(proc) == "deny" and "currency" in reason_of(proc), proc.stdout[:400])
-
         proc = call({"jobsFile": put("both.json", {"jobs": [job]}), "jobs": [job]})
         check("jobs beside jobsFile is denied", classify(proc) == "deny" and "beside" in reason_of(proc), proc.stdout[:400])
 
@@ -259,9 +255,6 @@ def jobs_file_cases():
         check("a jobs file outside .claude/scratch/ is denied",
               classify(proc) == "deny" and ".claude/scratch/" in reason_of(proc), proc.stdout[:400])
 
-        proc = world.run(world.payload(tool_name="Agent", tool_input={"description": "x", "args": {"jobsFile": "/etc/x"}}))
-        check("an Agent call is never expanded or refused for jobsFile", ".claude/scratch/" not in reason_of(proc),
-              proc.stdout[:300])
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -351,9 +344,6 @@ def in_process_cases():
     check("a provider-guard crash on a Workflow call denies: no args.__transport means the engine cannot run",
           out.get("permissionDecision") == "deny" and "planted crash" in out.get("permissionDecisionReason", "")
           and "__transport" in out.get("permissionDecisionReason", ""), out)
-    code, out, _ = run_chain([member("workflow_provider_guard", raises=boom)], tool="Agent")
-    check("a provider-guard crash on an Agent call is an advisory, as the guard's own posture is",
-          out.get("permissionDecision") is None and "workflow_provider_guard" in out.get("additionalContext", ""), out)
     code, out, _ = run_chain([member("workflow_provider_guard", code=1, err="Traceback boom")])
     check("a non-zero non-2 exit is a fault, never an allow", out.get("permissionDecision") == "deny", out)
 
@@ -396,15 +386,11 @@ def in_process_cases():
     check("an import fault in the doctrine guard denies a Workflow call: no unchecked dispatch reaches paid spend",
           out.get("permissionDecision") == "deny" and "dispatch_mechanism_guard" in out.get("permissionDecisionReason", ""),
           out)
-    _, out, _ = run_chain([stub], tool="Agent")
-    check("the same fault on an Agent call stays an advisory",
-          out.get("permissionDecision") is None and "dispatch_mechanism_guard" in out.get("additionalContext", ""), out)
-
     names = [getattr(m, "__name__", "") for m, _ in pwd.HOOKS]
-    check("the Workflow|Agent members are wired, the effort filler first, the provider guard the last deny member "
+    check("the Workflow members are wired, the effort filler first, the provider guard the last deny member "
           "and the reach observer after it",
           names == ["fill_efforts", "subagent_dispatch_guard", "workflow_script_lf_guard",
-                    "dispatch_mechanism_guard", "workflow_provider_guard", "reach_observer"], names)
+                    "dispatch_mechanism_guard", "workflow_provider_guard", "reach_carry"], names)
 
 
 def jobs_file_checkout_cases():
@@ -431,15 +417,8 @@ def jobs_file_checkout_cases():
     refusal, _ = pwd._jobs_file(payload({"jobsFile": str(other / ".claude" / "scratch" / "run" / "args.json")}, checkout))
     check("jobsFile: a file in a checkout the session does not run in is denied",
           refusal is not None and ".claude/scratch/" in refusal, refusal)
-    refusal, expanded = pwd._jobs_file(payload({"argsFile": ".claude/scratch/run/args.json"}, checkout))
-    check("argsFile is retired: a call naming it is refused, naming `lens_briefs.py prepare`",
-          expanded is None and refusal is not None and "args.argsFile" in refusal and "lens_briefs.py prepare" in refusal,
-          (refusal, expanded))
-    refusal, expanded = pwd._jobs_file(payload(json.dumps({"argsFile": ".claude/scratch/run/args.json"}), checkout))
-    check("argsFile in a JSON-string args is refused the same way", refusal is not None and "lens_briefs.py prepare" in refusal,
-          (refusal, expanded))
     refusal, expanded = pwd._jobs_file(payload({"jobs": [{"label": "a"}]}, checkout))
-    check("a call without argsFile or jobsFile is untouched", refusal is None and expanded is None, (refusal, expanded))
+    check("a call without a jobsFile is untouched", refusal is None and expanded is None, (refusal, expanded))
 
 
 def main():

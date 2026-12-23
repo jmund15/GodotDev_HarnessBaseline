@@ -47,7 +47,7 @@ Every drive runs these stages in order. Each hands over what its **Complete when
 
 **Check.** Read the design or plan as someone who did not write it: its frame, whole, against the owner's words, over everything it touches (`/plan_check`; the design challenge at size parts).
 - Delivers: findings with evidence, each saying whether the subject's inputs held what it turns on.
-- Complete when: `/plan_check` Phase 3's stop holds, and each finding judged the subject against the task record's requirements and exclusions, never against its author's summary of them.
+- Complete when: `/plan_check` Phase 3's stop holds, and each finding judged the subject against the owner's words the task record holds or names, never against an agent's wording of them.
 - Depth: the Plan check row (`execution_depth.md` §What each element weighs). A plan it admits gets `/plan_check` with its holistic seat, because an author cannot see the frame it wrote in. A check after a checked design reads only what the plan adds (`/plan_check` Phase 2). Seats and their pins are chosen per job, never copied from an earlier run.
 
 **Revise.** Answer each finding at the stage that owns it (`orchestrator_action_protocol.md` Step 4).

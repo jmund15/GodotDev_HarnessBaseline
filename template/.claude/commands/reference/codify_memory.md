@@ -12,7 +12,7 @@ Read at `/codify` §Step 6 when §Step 4 routes an item to auto-memory (`.claude
 
 **Default to extending. Search before you create.** Semantic-search the store for the concern, and read the `MEMORY.md` line your pointer would join. A new file is correct only when no existing topic file owns this concern.
 
-**The index line is the tell.** Append your rule as a numbered entry in the topic file that [Brevity budget](#brevity-budget) selects. Retroactive cleanup: `/memory_audit` lens 5.
+**The index line is the tell.** Append your rule as a numbered entry in the topic file that [Brevity budget](#brevity-budget) selects.
 
 - Extends an existing topic file → append to its body; **no new `MEMORY.md` link**.
 - Genuinely new concept → create `<slug>.md` (frontmatter: `name`, `description`, `metadata.type` of user|feedback|project|reference), and cross-link related topic files with `[[other-file-slug]]` wikilinks in the body.

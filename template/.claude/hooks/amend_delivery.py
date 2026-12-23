@@ -1,4 +1,5 @@
-"""PreToolUse, Stop and SubagentStop: deliver a parent's amendment to the running job it amends.
+"""PostToolUse (through the two dispatchers), Stop and SubagentStop: deliver a parent's amendment to the running
+job it amends.
 
 A parent corrects a running job by writing `<brief>.amend.md` (`orchestration` reference `integration.md`).
 Each engine ends every job's prompt with the line `amend_path_in` parses, naming that file; the line is the
@@ -7,22 +8,23 @@ job's key wherever a Claude transcript holds the prompt. A sidecar child is a `c
 is keyed by the brief its launcher exports as CLAUDE_CODE_SIDECAR_PROMPT_FILE, the same `<brief>.amend.md` the line
 names. A Workflow or Agent-tool child (payload `agent_id`) shares its parent's session and transcript path; its
 own transcript is `<session>/subagents/**/agent-<agent_id>.jsonl`. The key is read from the job's first prompt
-record, last match, so a brief quoting another job's line keeps its own. A Workflow agent's transcript may open with
-a relay of the session's user request (`RELAY_HEAD`); that record is skipped and the computed task after it is the
-prompt record.
+(`_job_prompt.first_prompt`), last match, so a brief quoting another job's line keeps its own.
 
-PreToolUse (every tool): when the amendment file holds text and this job has no receipt for that text's sha, the
+After a call (`offer`, called by `_hook_parts.job_messages` from `post_edit_dispatch.py` and
+`post_read_dispatch.py`; a tool neither matches delivers at the job's next call that one does, or at its stop): when the amendment file holds text and this job has no receipt for that text's sha, the
 full text arrives as `additionalContext` and the receipt records the offer under a file lock, so parallel calls
 deliver once. A changed file is a new revision and arrives again. An amendment past the client's hook-text cap
 (`HOOK_TEXT_CAP`) arrives in whole lines up to the cap, ending with the line to Read on from: the client would
 otherwise show only a 2,000-character preview. Stop (sidecar child) and SubagentStop (Workflow or Agent-tool
 child): an undelivered revision blocks the stop with the full text as its reason, so a job never ends with an
-amendment it was never given.
+amendment it was never given. `main` also answers PreToolUse, which only a launcher registers, for a child whose
+checkout does not deliver by itself (`scripts/lib/launch_settings.py`).
 
 An offer is not a delivery: the client cancels a hook past its registered timeout and drops its output, and the
 hook cannot see that happen. A revision is delivered only when the job's transcript holds the client's own record of
-its text (`settle`). An offer whose call has its result logged without that record was lost, and the next call or
-stop delivers it again. A stop is blocked at most `STOP_OFFERS` times for one revision; past that the job ends and
+its text (`settle`). The client may log that record after the call's result, but before the job's next turn, so an
+offer is lost once a later assistant turn follows the result with no record; the next call or stop delivers it
+again. A stop is blocked at most `STOP_OFFERS` times for one revision; past that the job ends and
 the revision reads undelivered. A seat with no Claude transcript has no such record, so its offer counts.
 
 Receipts: `<state dir>/amend_receipts/<sha of the amendment path>.json`, `{"amend": path, "jobs": {job: {"sha",
@@ -30,7 +32,7 @@ Receipts: `<state dir>/amend_receipts/<sha of the amendment path>.json`, `{"amen
 per amended brief: amendments are parent-paced, so the store grows with them. `tools/dispatch_result.py` reads
 `delivered_shas` for its `AMEND UNREAD` check.
 
-Fail posture: process class, never a floor. A failure delivers nothing and blocks nothing (exit 0); on PreToolUse
+Fail posture: process class, never a floor. A failure delivers nothing and blocks nothing (exit 0); at a tool call
 it reports the lost delivery once per session through `additionalContext`.
 """
 import datetime
@@ -42,16 +44,11 @@ import sys
 from pathlib import Path
 
 LINE_RE = re.compile(r"Amendments: the harness delivers (.+?\.amend\.md) to you when your parent writes or changes it")
-HEAD_LINES = 50
-# Opens the record a Workflow harness puts before the computed task when the session's user request triggered the run:
-# the session's own words, never the job's brief, so it is not the job's prompt record.
-RELAY_HEAD = "[Workflow harness — user request]"
 # The client's cap on one hook command's text, in characters of the decoded context (additionalContext, or bare
 # SessionStart stdout); past it the client shows a 2,000-character preview and a saved-file path instead. Measured
 # at PreToolUse, PostToolUse and SessionStart: 10,000 characters arrive whole and 10,001 do not, and the cap counts
-# neither UTF-8 bytes nor the stdout document (`tools/hook_cap_probe.py`
-# reruns it). Each registered command meets the cap on its own. The number is this constant's alone: every other
-# file names `HOOK_TEXT_CAP`.
+# neither UTF-8 bytes nor the stdout document. Each registered command meets the cap on its own. The number is this
+# constant's alone: every other file names `HOOK_TEXT_CAP`.
 HOOK_TEXT_CAP = 10_000
 # Opens a blocked stop's reason. `tools/dispatch_result.py` `answered_after_report` reads it: the reply after it is the
 # job's full report, re-issued as the reason asks, not a trailing answer.
@@ -63,7 +60,7 @@ TAKEN = ("hook_additional_context", "hook_blocking_error")
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _job_prompt import job_transcript  # noqa: E402
+from _job_prompt import first_prompt, job_transcript  # noqa: E402
 from _win_path import native_path  # noqa: E402
 
 
@@ -100,13 +97,13 @@ def _mark(sha):
 
 def settle(transcript, sha, via):
     """What became of an offer of revision `sha`, read from the job's transcript: "took" when the client logged its
-    text; else "lost" when it was made at a stop or the result of its call `via` is logged (the client logs hook
-    context before the result); else "open", the call still running."""
-    mark, answered = _mark(sha), False
+    text; else "lost" when it was made at a stop, or when an assistant turn other than the one that made call `via`
+    follows that call's result (the client logs hook context before the job's next turn); else "open"."""
+    mark, turn, answered, later = _mark(sha), None, False, False
     try:
         with open(transcript, encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                if mark not in line and not (via and via in line):
+                if mark not in line and not (via and via in line) and not (answered and '"assistant"' in line):
                     continue
                 try:
                     record = json.loads(line)
@@ -117,13 +114,18 @@ def settle(transcript, sha, via):
                     if attached.get("type") in TAKEN and mark in json.dumps(attached):
                         return "took"
                     continue
-                content = (record.get("message") or {}).get("content")
-                if isinstance(content, list):
-                    answered = answered or any(isinstance(b, dict) and b.get("type") == "tool_result"
-                                               and b.get("tool_use_id") == via for b in content)
+                said = record.get("message") or {}
+                content = said.get("content")
+                blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+                if any(b.get("type") == "tool_use" and b.get("id") == via for b in blocks):
+                    turn = said.get("id")
+                if answered and record.get("type") == "assistant":
+                    later = later or turn is None or said.get("id") != turn
+                answered = answered or any(b.get("type") == "tool_result" and b.get("tool_use_id") == via
+                                           for b in blocks)
     except OSError:
         pass
-    return "lost" if via == "stop" or answered else "open"
+    return "lost" if via == "stop" or later else "open"
 
 
 def delivered_shas(amend):
@@ -132,15 +134,6 @@ def delivered_shas(amend):
     return {row.get("sha") for row in (state.get("jobs") or {}).values()
             if isinstance(row, dict) and (row.get("seen") or (
                 row.get("tx") and settle(row["tx"], str(row.get("sha")), row.get("via")) == "took"))}
-
-
-def _prompt_text(record):
-    content = (record.get("message") or {}).get("content")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
-    return ""
 
 
 def job_amend_path(payload):
@@ -152,29 +145,10 @@ def job_amend_path(payload):
     transcript = job_transcript(payload)
     if not transcript or not os.path.isfile(transcript):
         return None
-    with open(transcript, encoding="utf-8", errors="replace") as fh:
-        for _ in range(HEAD_LINES):
-            line = fh.readline()
-            if not line:
-                return None
-            if '"type":"user"' not in line.replace(" ", ""):
-                continue
-            try:
-                record = json.loads(line)
-            except ValueError:
-                continue
-            if record.get("type") != "user" or record.get("isMeta"):
-                continue
-            text = _prompt_text(record)
-            if text.startswith(RELAY_HEAD):
-                continue
-            path = amend_path_in(text)
-            if not path:
-                return None
-            if not os.path.isabs(path.replace("\\", "/")) and not re.match(r"^[a-zA-Z]:", path):
-                path = os.path.join(payload.get("cwd") or os.getcwd(), path)
-            return path
-    return None
+    path = amend_path_in(first_prompt(payload))
+    if path and not os.path.isabs(path.replace("\\", "/")) and not re.match(r"^[a-zA-Z]:", path):
+        path = os.path.join(payload.get("cwd") or os.getcwd(), path)
+    return path or None
 
 
 def claim(payload, amend):
@@ -250,6 +224,24 @@ def message(amend, text, revised, sha, at_stop, lost=False):
             + tail % (kept, len(lines), HOOK_TEXT_CAP, amend, kept + 1))
 
 
+def offer(payload):
+    """The text this event owes the job, its offer recorded, or "": the amendment, or at a tool call, once per
+    session, the line saying the delivery check failed."""
+    at_stop = payload.get("hook_event_name") in ("Stop", "SubagentStop")
+    try:
+        amend = job_amend_path(payload)
+        got = claim(payload, amend) if amend else None
+    except Exception as exc:  # noqa: BLE001
+        if not at_stop and _state().fire_once(payload.get("session_id"), "amend_delivery_failed"):
+            return ("[amendment] The amendment delivery check failed (%s: %s): an amendment your parent writes may "
+                    "not reach you; repair .claude/hooks/amend_delivery.py." % (type(exc).__name__, exc))
+        return ""
+    if not got:
+        return ""
+    text, revised, sha, lost = got
+    return message(amend, text, revised, sha, at_stop, lost)
+
+
 def main():
     raw = sys.stdin.read()
     try:
@@ -259,28 +251,17 @@ def main():
     if not isinstance(payload, dict):
         return 0
     event = payload.get("hook_event_name")
-    try:
-        amend = job_amend_path(payload)
-        got = claim(payload, amend) if amend else None
-    except Exception as exc:  # noqa: BLE001
-        if event == "PreToolUse" and _state().fire_once(payload.get("session_id"), "amend_delivery_failed"):
-            emit_pre("[amendment] The amendment delivery check failed (%s: %s): an amendment your parent writes may "
-                     "not reach you; repair .claude/hooks/amend_delivery.py." % (type(exc).__name__, exc))
+    if event not in ("Stop", "SubagentStop", "PreToolUse"):
         return 0
-    if not got:
+    text = offer(payload)
+    if not text:
         return 0
-    text, revised, sha, lost = got
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    if event in ("Stop", "SubagentStop"):
-        print(json.dumps({"decision": "block", "reason": message(amend, text, revised, sha, True, lost)}))
-    elif event == "PreToolUse":
-        emit_pre(message(amend, text, revised, sha, False, lost))
+    if event == "PreToolUse":
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
+    else:
+        print(json.dumps({"decision": "block", "reason": text}))
     return 0
-
-
-def emit_pre(text):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text}}))
 
 
 if __name__ == "__main__":

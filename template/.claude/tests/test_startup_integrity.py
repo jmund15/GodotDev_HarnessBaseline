@@ -2,6 +2,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -30,7 +31,12 @@ class StartupIntegrityTests(unittest.TestCase):
             imported.mkdir(parents=True)
             (imported / 'one-resource').write_text('partial')
             return SimpleNamespace(returncode=1, stdout='', stderr='fixture failure')
+        (self.root / 'project.godot').touch()
+        sys.path.insert(0, str(ROOT / '.claude/scripts'))
         with mock.patch.object(godot, 'get_godot_bin', return_value='mock-engine'), \
+             mock.patch('engine_import.import_key', return_value='key'), \
+             mock.patch('engine_userdata.require_project_engine'), \
+             mock.patch('engine_userdata.isolation', return_value={'USERDIR': 'x'}), \
              mock.patch.object(godot.subprocess, 'run', side_effect=partial):
             self.assertTrue(godot.setup_import_cache(self.root).startswith('FAILED'))
 
@@ -47,27 +53,6 @@ class StartupIntegrityTests(unittest.TestCase):
         with mock.patch.object(Path, 'exists', side_effect=OSError('fixture unreadable')):
             result = godot.setup_import_cache(self.root)
         self.assertTrue(result.startswith(('UNKNOWN', 'FAILED')))
-
-    def test_registry_failure_never_selects_legacy_fallback_launchers(self):
-        registry = SimpleNamespace(available_models=mock.Mock(side_effect=ValueError('fixture registry')))
-        transport = SimpleNamespace(resolve=lambda: ('codex', 'fixture'))
-        with mock.patch.dict(loader.sys.modules, {'model_registry': registry, '_session_transport': transport}), \
-             mock.patch.object(loader, 'verify_sidecar') as verify:
-            result = loader.sidecar_health(self.root)
-        verify.assert_not_called()
-        self.assertIn('UNKNOWN', result['sidecar_registry'])
-
-    def test_live_registry_probes_only_available_off_seat_routes(self):
-        registry = SimpleNamespace(available_models=lambda: [{'transport': 'codex', 'alias': 'codex-row'},
-                                                             {'transport': 'other', 'alias': 'other-row'}],
-            transports=lambda: ['codex', 'other', 'retired'],
-            transport_meta=lambda name: {'launcher': name + '.sh'})
-        transport = SimpleNamespace(resolve=lambda: ('codex', 'fixture'), session_plan=lambda: 'codex')
-        with mock.patch.dict(loader.sys.modules, {'model_registry': registry, '_session_transport': transport}), \
-             mock.patch.object(loader, 'verify_sidecar', return_value='OK') as verify:
-            result = loader.sidecar_health(self.root)
-        verify.assert_called_once_with(self.root, 'other.sh', 'other-row')
-        self.assertEqual({'sidecar-other': 'OK'}, result)
 
 
 if __name__ == '__main__':

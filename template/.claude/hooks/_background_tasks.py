@@ -1,5 +1,5 @@
 """How the hooks read a session's background tasks from a transcript: one definition for kill_guard (which reads
-every transcript of the session's lineage, `_session_lineage`, with these shapes), foreground_wait_guard,
+every transcript of the session's lineage, `_session_lineage`, with these shapes),
 compact_directive_ledger, sidecar_watch_rearm and session_digest.
 
 A launch is a tool_result row whose `toolUseResult` carries `backgroundTaskId` (Bash, PowerShell), `taskId`

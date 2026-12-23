@@ -65,13 +65,6 @@ class WorkflowEffortFill(unittest.TestCase):
         self.assertEqual((job or {}).get("effort", "xhigh"), "xhigh")
         self.assertNotIn("capped", (result or {}).get("additionalContext", ""))
 
-    def test_every_chain_job_gets_its_effort_too(self):
-        result = pre_workflow_dispatch.fill_efforts(self.payload(
-            {"chains": [{"name": "c", "jobs": [{"label": "b", "model": "haiku", "kind": "scout", "spec": "tight"}]}]}))
-        self.assertEqual(result["updatedInput"]["args"]["chains"][0]["jobs"][0]["effort"], "low")
-        self.assertEqual(result["updatedInput"]["args"]["chains"][0]["jobs"][0]["effortCases"]["haiku"],
-                         {"requestedEffort": None, "effortCase": "computed"})
-
     def test_an_args_string_comes_back_as_a_string(self):
         args = json.dumps({"jobs": [{"label": "a", "model": "sonnet", "kind": "author", "spec": "tight"}]})
         result = pre_workflow_dispatch.fill_efforts(self.payload(args))

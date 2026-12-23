@@ -4,9 +4,7 @@ its fan-out children DETACHED (`-X`), so killing the fan-out's own process stops
 relaunched job never collides with a prior attempt's files.
 
 Every fixture here is a FAKE launcher (a small bash script this file writes into its own temp
-dir) -- never `.claude/scripts/lib/sidecar_common.sh` -- so this proof does not depend on lane
-E-A's concurrent edits to that shared lib, per this lane's brief. The fake mimics only the two
-shapes `run_jobs` must tell apart: `-X` present hands off in milliseconds and finishes the job in
+dir). The fake mimics only the two shapes `run_jobs` must tell apart: `-X` present hands off in milliseconds and finishes the job in
 a disowned background subshell; `-X` absent runs the job in the foreground for its whole duration,
 which is exactly HEAD's behavior today (HEAD's `plan_job` never emits `-X` at all). A `-wait <file>`
 job writes its end only once the proof releases it, so the kill cases decide survival, never pace.
@@ -39,6 +37,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 import _capacity_fixtures  # noqa: E402
 import model_registry  # noqa: E402
+import sidecar_launch  # noqa: E402
 
 # Admission reads each plan's room from the capacity cache before a live probe. A standing proof must not
 # depend on this machine's login or quota, so plant a fresh `available` reading for every probed transport.
@@ -49,7 +48,7 @@ TMP = tempfile.mkdtemp(prefix="sfanout_detach_")
 PROMPT = os.path.join(TMP, "p.md")
 open(PROMPT, "w", encoding="utf-8").write("lens body\n")
 
-# ---- a fake bash launcher, NOT sidecar_common.sh -----------------------------------------------
+# ---- a fake launcher ------------------------------------------------------------------------
 FAKE_LAUNCHER = os.path.join(TMP, "fake_x_launcher.sh")
 with open(FAKE_LAUNCHER, "w", encoding="utf-8", newline="\n") as _fh:
     _fh.write(
@@ -72,12 +71,14 @@ with open(FAKE_LAUNCHER, "w", encoding="utf-8", newline="\n") as _fh:
         "outf=\"${record}.out\"\n"
         "exitf=\"${record}.exit\"\n"
         "printf '%s %s\\n' \"$$\" \"$(cat /proc/$$/winpid 2>/dev/null)\" > \"${record}.launcher\"\n"
+        "started() {  # the runner's `started` row, then its `.pid` line\n"
+        "  printf '{\"event\": \"started\", \"ts\": \"%s\", \"pid\": %s, \"winpid\": %s}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" \\\n"
+        "    \"$1\" \"$(cat /proc/$1/winpid 2>/dev/null || echo 0)\" >> \"${record}.journal.jsonl\"\n"
+        "  echo \"pid=$1\" > \"$pidf\"\n"
+        "}\n"
         "if [ \"$crash\" = 1 ]; then\n"
-        "  ( sleep 0.05 ) </dev/null >/dev/null 2>&1 &\n"
-        "  disown\n"
-        "  cpid=$!\n"
-        "  echo \"pid=$cpid\" > \"$pidf\"\n"
-        "  echo \"DETACHED pid=$cpid\"\n"
+        "  started $$  # this process: it is gone as soon as the call returns\n"
+        "  echo \"DETACHED pid=$$\"\n"
         "  exit 0\n"
         "fi\n"
         "run_job() {\n"
@@ -88,25 +89,27 @@ with open(FAKE_LAUNCHER, "w", encoding="utf-8", newline="\n") as _fh:
         "  fi\n"
         "  cat \"$body\" > \"$outf\"\n"
         "  printf '%s' \"$rc\" > \"$exitf\"\n"
+        "  printf '{\"event\": \"ended\", \"code\": %s}\\n' \"$rc\" >> \"${record}.journal.jsonl\"\n"
         "}\n"
         "if [ \"$detach\" = 1 ]; then\n"
         "  ( trap '' HUP\n"
+        "    until [ -s \"$pidf\" ]; do sleep 0.05; done\n"
         "    run_job\n"
         "  ) </dev/null >/dev/null 2>&1 &\n"
         "  disown\n"
         "  child=$!\n"
-        "  echo \"pid=$child\" > \"$pidf\"\n"
+        "  started $child\n"
         "  echo \"DETACHED pid=$child\"\n"
         "  exit 0\n"
         "else\n"
-        "  echo \"pid=$$\" > \"$pidf\"\n"
+        "  started $$\n"
         "  run_job\n"
         "  exit \"$rc\"\n"
         "fi\n"
     )
 
 DATA = {
-    "transports": {"faketx": {"costModel": "plan-quota", "launcher": sf._posix(FAKE_LAUNCHER)}},
+    "transports": {"faketx": {"costModel": "plan-quota"}},
     "models": [{"transport": "faketx", "id": "fake-1", "alias": "faker", "roles": ["sonnet"]}],
 }
 
@@ -115,7 +118,9 @@ def plan(label, extra_args=None, out_dir=TMP):
     job = {"label": label, "alias": "faker", "promptFile": PROMPT, "kind": "scout"}
     if extra_args:
         job["extraArgs"] = extra_args
-    return sf.plan_job(job, DATA, out_dir, False)
+    label, argv, out = sf.plan_job(job, DATA, out_dir)
+    # The fake stands in for the runner: the same plan and flags, run by bash.
+    return label, [sidecar_launch.git_bash(), sf._posix(FAKE_LAUNCHER), *argv[2:]], out
 
 
 def rval(argv, flag_name):
@@ -134,7 +139,7 @@ def _pid_live(pid, winpid=None):
     if platform.system() == "Windows" and winpid:
         try:
             listing = subprocess.run(["tasklist", "/FI", "PID eq %d" % winpid, "/NH"],
-                                     capture_output=True, text=True, timeout=60).stdout
+                                     capture_output=True, text=True).stdout
         except (OSError, subprocess.SubprocessError):
             return True
         return str(winpid) in listing
@@ -210,7 +215,7 @@ case("...and a THIRD relaunch steps to attempt 3, never re-using attempt 2 until
 
 # ---- a child whose detached pid dies without an exit file is reported as died --------------------
 _die_record = sf._posix(os.path.join(TMP, "diejob.record.json"))
-_argv_die = [sf.sidecar_launch.git_bash(), sf._posix(FAKE_LAUNCHER), "-X", "-crash",
+_argv_die = [sidecar_launch.git_bash(), sf._posix(FAKE_LAUNCHER), "faketx", "-X", "-crash",
              "-R", _die_record]
 _res_die = sf.run_jobs([("diejob", _argv_die, os.path.join(TMP, "diejob.out.json"))], 1, TMP)["diejob"]
 
@@ -220,31 +225,14 @@ case("...and it names the record path that never got its .exit file",
      lambda: _die_record in (_res_die.get("error") or ""))
 
 
-# ---- a live Git Bash (MSYS) pid reads as alive ----------------------------------------------------
-# Launchers write `$BASHPID`/`$!`, which on Git Bash are MSYS pids, not Windows pids. OpenProcess on
-# one found nothing, so every detached job read as dead after one grace poll (16/25 fake runs
-# reported "died" on 2026-09-23).
-if platform.system() == "Windows":
-    _sleeper = subprocess.run([sf.sidecar_launch.git_bash(), "-c", "(sleep 4) </dev/null >/dev/null 2>&1 & disown; echo $!"],
-                              capture_output=True, text=True, timeout=30)
-    _msys_pid = int(_sleeper.stdout.strip())
-    _msys_alive = sf._pid_alive(_msys_pid)  # read now: cases run at the end, after the sleep ends
-    case("a live MSYS pid from a Git Bash launcher reads as alive",
-         lambda: _msys_alive is True)
-    case("...and a pid no process holds reads as dead",
-         lambda: sf._pid_alive(987654321) is False)
-
-
-# ---- an .exit caught mid-write (empty) is not yet written ---------------------------------------
-# A writer that opens then writes (the fake launcher's `printf > exitf`) exposes an empty file for a
-# moment; reading it as "no exit code" reported a real run as exit None (flaky under a loaded battery).
+# ---- a journal row caught mid-write is not yet an end --------------------------------------------
 import threading  # noqa: E402
-_EMPTY_REC = sf._posix(os.path.join(TMP, "emptyexit.record.json"))
-open(_EMPTY_REC + ".exit", "w", encoding="utf-8").close()
-threading.Timer(0.3, lambda: open(_EMPTY_REC + ".exit", "w", encoding="utf-8").write("4")).start()
-_empty_res = sf._wait_detached(_EMPTY_REC, poll_interval=0.05)
-case("an empty .exit is polled again until its code lands",
-     lambda: _empty_res == (4, False))
+_CUT_REC = sf._posix(os.path.join(TMP, "cutrow.record.json"))
+open(_CUT_REC + ".journal.jsonl", "w", encoding="utf-8").write('{"event": "ended", "co')
+threading.Timer(0.3, lambda: open(_CUT_REC + ".journal.jsonl", "a", encoding="utf-8").write('de": 4}\n')).start()
+_cut_res = sf._wait_detached(_CUT_REC, poll_interval=0.05)
+case("a half-written ended row is polled again until its code lands",
+     lambda: _cut_res == (4, False))
 
 
 # ---- --status shows the LATEST attempt, not the first -----------------------------------------
@@ -282,7 +270,7 @@ def _status_lines(result):
 
 
 _r_status = subprocess.run([sys.executable, MOD, "--status", STATUS_DIR],
-                           capture_output=True, text=True, timeout=30, encoding="utf-8")
+                           capture_output=True, text=True, encoding="utf-8")
 _st = _status_lines(_r_status)
 case("the CLI --status flag reports the LATEST attempt's exit code and dispatches nothing",
      lambda: _r_status.returncode == 0 and "statusjob" in _st and "exit=6" in _st["statusjob"][1]
@@ -290,93 +278,51 @@ case("the CLI --status flag reports the LATEST attempt's exit code and dispatche
 
 open(os.path.join(STATUS_DIR, "neverran.stream"), "w", encoding="utf-8").write("")
 _r_status_none = subprocess.run([sys.executable, MOD, "--status", STATUS_DIR],
-                                capture_output=True, text=True, timeout=30, encoding="utf-8")
+                                capture_output=True, text=True, encoding="utf-8")
 _st_none = _status_lines(_r_status_none)
 case("--status lists a job with a stream but no attempt, without an exit code",
      lambda: _r_status_none.returncode == 0 and "neverran" in _st_none
              and "exit=" not in _st_none["neverran"][1] and "exit=6" in _st_none["statusjob"][1])
 
-# A live launcher whose stream ended on a result long ago: --status and the session watcher read it the same.
-_LINGER_DIR = tempfile.mkdtemp(prefix="sfanout_status_linger_")
-_LINGER_RELEASE = os.path.join(_LINGER_DIR, "live.release")
-_linger_rec = os.path.join(_LINGER_DIR, "linger.record.json")
-_linger_stream = os.path.join(_LINGER_DIR, "linger.stream")
-_live_pid = _live_winpid = os.getpid()
-if platform.system() == "Windows":  # a launcher's .pid holds an MSYS pid; watch_records reads its winpid
-    # The launcher lives until THIS proof releases it, so a loaded battery cannot let it exit between its
-    # spawn and the --status read (a fixed `sleep 30` did, and the case went red with the code right).
-    # 900 s only keeps a killed proof from leaving it behind; the release is written after the reading.
-    _live = subprocess.run(
-        [sf.sidecar_launch.git_bash(), "-c",
-         "(i=0; while [ ! -e %s ] && [ $i -lt 900 ]; do sleep 1; i=$((i+1)); done) </dev/null >/dev/null 2>&1 & "
-         "disown; echo $! $(cat /proc/$!/winpid)" % sf._posix(_LINGER_RELEASE)],
-        capture_output=True, text=True, timeout=60).stdout.split()
-    _live_pid, _live_winpid = int(_live[0]), int(_live[1])
-_stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-open(_linger_rec + ".pid", "w", encoding="utf-8").write(
-    "%s launch=proof winpid=%d pid=%d\n" % (_stamp, _live_winpid, _live_pid))
-open(_linger_stream, "w", encoding="utf-8").write(
-    json.dumps({"type": "assistant", "session_id": "s1"}) + "\n"
-    + json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": "s1"}) + "\n")
-_then = time.time()
-os.utime(_linger_rec + ".pid", (_then - 900, _then - 900))
-os.utime(_linger_stream, (_then - 600, _then - 600))
-_r_linger = subprocess.run([sys.executable, MOD, "--status", _LINGER_DIR],
-                           capture_output=True, text=True, timeout=120, encoding="utf-8")
-if platform.system() == "Windows":
-    open(_LINGER_RELEASE, "w", encoding="utf-8").write("go")  # the reading above is taken; end the launcher
-    _wait_until(lambda: not _pid_live(_live_pid, _live_winpid), 30)
-sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
-import watch_records
-case("--status reads a live launcher past its stream's result as lingering, as the session watcher does",
-     lambda: _status_lines(_r_linger).get("linger", ("", ""))[0] == "lingering"
-             and watch_records.result_lingering(_linger_rec) is not None)
-
 _EMPTY_DIR = tempfile.mkdtemp(prefix="sfanout_status_empty_")
 _r_status_empty = subprocess.run([sys.executable, MOD, "--status", _EMPTY_DIR],
-                                 capture_output=True, text=True, timeout=30, encoding="utf-8")
+                                 capture_output=True, text=True, encoding="utf-8")
 case("--status on a directory with no job exits 2 and names it",
      lambda: _r_status_empty.returncode == 2 and "no job records or streams" in _r_status_empty.stderr)
 
 
 # ---- a memory wait stays visible ahead of a stale stream -------------------------------------
 import launch_memory
+import job_state
 wait_lines = []
 launch_memory.wait_for_headroom(iter([(1, 2), (20, 10)]).__next__, lambda _: None,
                                wait_lines.append, launch_memory.Floors(12, 8, 1), 'waiting',
                                read_holders=lambda: '')
 _wait_record = os.path.join(STATUS_DIR, 'waiting.record.json')
-open(_wait_record + '.journal.jsonl', 'w', encoding='utf-8').write(
-    json.dumps({"event": "waiting-memory", "message": wait_lines[0]}) + '\n')
+def _waits(record, event, message):
+    """The journal of a live launch that waits: this process stands for its launcher."""
+    with open(record + '.journal.jsonl', 'w', encoding='utf-8') as fh:
+        for row in ({"event": "started", "pid": os.getpid(), "winpid": os.getpid()}, {"event": event, "message": message}):
+            fh.write(json.dumps(dict(row, ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))) + '\n')
+
+
+_waits(_wait_record, "waiting-memory", wait_lines[0])
 open(os.path.join(STATUS_DIR, 'waiting.stream'), 'w', encoding='utf-8').write('')
 _wait_status = subprocess.run([sys.executable, MOD, '--status', STATUS_DIR],
-                              capture_output=True, text=True, timeout=30, encoding='utf-8')
+                              capture_output=True, text=True, encoding='utf-8')
 _wait_by = _status_lines(_wait_status)
 case('--status shows waiting-memory and readings before stale progress',
      lambda: _wait_by.get('waiting', ('', ''))[0] == 'waiting-memory'
              and 'physical 2.00 GiB' in _wait_by['waiting'][1])
-open(_wait_record + '.exit', 'w', encoding='utf-8').write('12')
+open(_wait_record + '.journal.jsonl', 'a', encoding='utf-8').write('{"event": "ended", "code": 12}\n')
 _wait_done = subprocess.run([sys.executable, MOD, '--status', STATUS_DIR],
-                            capture_output=True, text=True, timeout=30, encoding='utf-8')
-_quota_record = os.path.join(STATUS_DIR, 'quotawait.record.json')
-open(_quota_record + '.journal.jsonl', 'w', encoding='utf-8').write('')
+                            capture_output=True, text=True, encoding='utf-8')
+_waits(os.path.join(STATUS_DIR, 'quotawait.record.json'), "waiting-quota", "window full")
 open(os.path.join(STATUS_DIR, 'quotawait.stream'), 'w', encoding='utf-8').write('')
-sys.path.insert(0, os.path.join(HERE, "..", "tools"))
-import io
-from contextlib import redirect_stdout
-_sf_spec = importlib.util.spec_from_file_location("sf_status_quota", MOD)
-_sf_mod = importlib.util.module_from_spec(_sf_spec)
-_sf_spec.loader.exec_module(_sf_mod)
-_real_memory_wait = watch_records.memory_wait
-watch_records.memory_wait = lambda record: "waiting-quota: window full" if record and "quotawait" in str(record) else None
-_quota_out = io.StringIO()
-try:
-    with redirect_stdout(_quota_out):
-        _sf_mod.print_status(STATUS_DIR)
-finally:
-    watch_records.memory_wait = _real_memory_wait
-case('--status labels a wait whose text starts waiting-quota: as waiting-quota',
-     lambda: any(line.split()[:2] == ['quotawait', 'waiting-quota'] for line in _quota_out.getvalue().splitlines()))
+_quota_status = subprocess.run([sys.executable, MOD, '--status', STATUS_DIR],
+                               capture_output=True, text=True, encoding='utf-8')
+case('--status labels a wait for a plan window as waiting-quota',
+     lambda: _status_lines(_quota_status).get('quotawait', ('', ''))[0] == 'waiting-quota')
 case('terminal exit 12 wins over a leftover memory marker',
      lambda: _status_lines(_wait_done).get('waiting', ('', ''))[0] == 'finished'
              and 'exit=12' in _wait_done.stdout)
@@ -414,8 +360,7 @@ def _posix_tree(pid):
     if platform.system() == "Windows":
         return [pid]
     try:
-        table = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True,
-                               timeout=30).stdout
+        table = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout
     except (OSError, subprocess.SubprocessError):
         table = ""
     children = {}
@@ -473,13 +418,9 @@ open(KILL_BODY, "w", encoding="utf-8").write("REAL DETACHED OUTPUT\n")
 
 
 def _reap_driver(driver):
-    """The driver's exit, or None when it outlives the hang bound. Only called after the release: the driver
-    waits for its job's end, so before that a live driver is the expected state, not a hang."""
-    try:
-        return driver.wait(timeout=_KILL_HANG_SEC)
-    except subprocess.TimeoutExpired:
-        driver.kill()
-        return None
+    """The driver's exit. Only called after the release: the driver waits for its job's end, so before that a live
+    driver is the expected state."""
+    return driver.wait()
 
 
 def _kill_plan(label, release):
@@ -542,7 +483,7 @@ class _Launched(Exception):
 
 def _fanout_main(session, extra=("--detach",), mark=False, env=None, check=None):
     """(exit code or "launched", stdout, detach_driver calls) of an in-process call under a fresh hook state.
-    `run_jobs` and `detach_driver` are stubbed, so nothing spends; `check` replaces the hook-side doctrine check."""
+    `run_jobs` and `detach_driver` are stubbed, so nothing spends; `check` replaces the doctrine check."""
     state = tempfile.mkdtemp(prefix="sfanout_doctrine_state_")
     saved = {k: os.environ.get(k) for k in ("HARNESS_HOOK_STATE_DIR", "CLAUDE_CODE_SESSION_ID",
                                             "SIDECAR_DISPATCH_OWNER")}
@@ -550,7 +491,7 @@ def _fanout_main(session, extra=("--detach",), mark=False, env=None, check=None)
     os.environ.pop("SIDECAR_DISPATCH_OWNER", None)
     os.environ.update(env or {})
     import _hook_state
-    import sidecar_dispatch_context as context
+    import launch_checks as context
     calls, real = [], (sf.detach_driver, sf.run_jobs, sf.split_enabled, context.fanout_doctrine_refusal)
 
     def launch(*_a, **_k):

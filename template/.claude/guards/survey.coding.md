@@ -4,8 +4,8 @@
 
 ## detailed
 
-- A code identifier: anchor its declaration with a Grep on the declaration, then Read from the anchor; never a bare Grep of the name alone. [CLAUDE.coding.md §Semantic Search MCP]
+- A code identifier: Grep its declaration, then Grep the name and Read each hit. You have no language server, so say what a name search cannot see (overrides, reflection, serialized references). [CLAUDE.coding.md §Semantic Search MCP]
 
 ## condensed
 
-- Anchor a code identifier's declaration before navigating; under a concurrent dispatch use Grep and Read, never the language server.
+- A code identifier: Grep its declaration, then its name, and Read each hit. You have no language server, so say what a name search cannot see.

@@ -18,7 +18,7 @@ FAILURES = []
 def run(mode, payload, state_dir):
     env = dict(os.environ, HARNESS_HOOK_STATE_DIR=state_dir)
     r = subprocess.run([sys.executable, HOOK, mode], input=json.dumps(payload), capture_output=True,
-                       text=True, encoding="utf-8", timeout=30, env=env)
+                       text=True, encoding="utf-8", env=env)
     return r.returncode, r.stdout, r.stderr
 
 

@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -19,7 +18,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
 import session_context_loader as scl
 import session_context_loader_godot as scg
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _plugin_plant import accessed, plant, plant_absent, plant_unreadable, within_row  # noqa: E402
 import _git_run  # noqa: E402
 
 
@@ -40,29 +38,6 @@ class HealthTests(unittest.TestCase):
         os.environ.pop("CLAUDE_CODE_SIDECAR", None)
         os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
 
-    def test_roster_and_ladder_banners_render_a_ready_plugin_through_the_entry_row(self):
-        claude = plant(self.root, {"roster_summary": "SENTINEL-ROSTER", "ladder_banner": "SENTINEL-LADDER"})
-        self.assertEqual("SENTINEL-ROSTER", scl.roster_health(self.root))
-        self.assertEqual("SENTINEL-LADDER", scl.ladder_banner(self.root))
-        self.assertEqual({"roster_summary", "ladder_banner"}, accessed(claude))
-        self.assertTrue(within_row(claude))
-
-    def test_roster_and_ladder_banners_are_empty_without_the_plugin(self):
-        plant_absent(self.root)
-        self.assertEqual("", scl.roster_health(self.root))
-        self.assertEqual("", scl.ladder_banner(self.root))
-
-    def test_an_unreadable_plugin_reads_unknown_never_empty_or_ok(self):
-        plant_unreadable(self.root)
-        for banner in (scl.roster_health(self.root), scl.ladder_banner(self.root)):
-            self.assertIn("UNKNOWN (plugin bench unreadable", banner)
-
-    def test_roster_health_reads_the_live_tree(self):
-        # UNKNOWN covers every discovery failure roster_health's `except Exception` catches, not
-        # only a missing logs dir -- e.g. a bench plugin whose entry fails to import.
-        result = scl.roster_health(Path(__file__).resolve().parents[2])
-        self.assertTrue(result == "" or result.startswith(("OK (", "DEAD ", "UNVERIFIED ", "UNKNOWN (")), result)
-
     def test_failed_submodule_probe_is_unknown(self):
         for result in (SimpleNamespace(returncode=1, stdout=""), OSError("unavailable")):
             with self.subTest(result=result):
@@ -77,124 +52,6 @@ class HealthTests(unittest.TestCase):
     def test_empty_successful_probe_means_no_submodules(self):
         with patch.object(scl, "run_bounded", return_value=SimpleNamespace(returncode=0, stdout="")):
             self.assertEqual([], scl.submodule_status(self.root))
-
-    def test_sidecar_refusal_keeps_its_reason(self):
-        # Live defect 2026-09-14: the banner read "sidecar-codex: Override: re-run with -A." with no reason.
-        script = self.root / ".claude" / "scripts" / "codex_proxy_sidecar.sh"
-        script.parent.mkdir(parents=True)
-        script.write_text("", encoding="utf-8")
-        refusal = ("[sidecar] codex quota probe note\n"
-                   "[sidecar] REFUSING luna-max (gpt-x): codex's OWN quota band is Hot, above the Ahead ceiling.\n"
-                   "  This is the PROVIDER's allowance, not this session's.\n"
-                   "  Override: re-run with -A.\n")
-        with patch.object(scl._msys, "bash", return_value="bash"), \
-                patch.object(scl, "run_bounded", return_value=SimpleNamespace(returncode=8, stdout="", stderr=refusal)):
-            result = scl.verify_sidecar(self.root, "codex_proxy_sidecar.sh")
-        self.assertIn("OWN quota band is Hot", result)
-        self.assertIn("re-run with -A", result)
-        with patch.object(scl._msys, "bash", return_value="bash"), \
-                patch.object(scl, "run_bounded", return_value=SimpleNamespace(returncode=0, stdout="preflight\nOK\n", stderr="")):
-            self.assertEqual("OK", scl.verify_sidecar(self.root, "codex_proxy_sidecar.sh"))
-
-    def test_shared_launcher_probes_a_model_per_transport(self):
-        models = [
-            {"transport": "opencode", "id": "oc-model", "alias": "oc", "roles": ["fanout"], "lifecycle": "current"},
-            {"transport": "go", "id": "go-model", "alias": "go", "roles": ["fanout"], "lifecycle": "current"},
-        ]
-        registry = SimpleNamespace(
-            available_models=lambda: models,
-            transports=lambda: ["opencode", "go"],
-            transport_meta=lambda _name: {"launcher": ".claude/scripts/shared_sidecar.sh"},
-        )
-        launchers = scl.sidecar_launchers(registry, "codex")
-        self.assertEqual([("opencode", "shared_sidecar.sh", "oc"),
-                          ("go", "shared_sidecar.sh", "go")], launchers)
-        script = self.root / ".claude" / "scripts" / "shared_sidecar.sh"
-        script.parent.mkdir(parents=True)
-        script.write_text("", encoding="utf-8")
-        with patch.object(scl._msys, "bash", return_value="bash"), patch.object(
-            scl, "run_bounded", return_value=SimpleNamespace(returncode=0, stdout="OK", stderr="")
-        ) as check:
-            messages = [scl.verify_sidecar(self.root, name, alias) for _transport, name, alias in launchers]
-        self.assertEqual(["oc: OK", "go: OK"], messages)
-        self.assertEqual(["oc", "go"], [call.args[0][-1] for call in check.call_args_list])
-        self.assertTrue(all(call.args[0][-3] == "--check" and call.args[0][-2] == "-m"
-                            for call in check.call_args_list))
-
-    def test_a_plan_launcher_is_listed_only_while_available(self):
-        def registry(state):
-            meta = {
-                "anthropic": {"launcher": ".claude/scripts/anthropic_sidecar.sh"},
-                "anthropic-secondary": {"launcher": ".claude/scripts/anthropic_secondary_sidecar.sh",
-                                        "planOf": "anthropic", "status": {"state": state}},
-                "codex": {"launcher": ".claude/scripts/codex_proxy_sidecar.sh"},
-            }
-            return SimpleNamespace(
-                available_models=lambda: [
-                    {"transport": "anthropic", "id": "host-1", "alias": "host", "roles": ["executor"]},
-                    {"transport": "codex", "id": "cx-1", "alias": "cx", "roles": ["fanout"]}],
-                transports=lambda: sorted(meta),
-                transport_meta=lambda name: meta.get(name),
-                route_of=lambda name: (meta.get(name) or {}).get("planOf") or name,
-            )
-        on = scl.sidecar_launchers(registry("available"), "anthropic")
-        self.assertIn(("anthropic-secondary", "anthropic_secondary_sidecar.sh", "host"), on)
-        self.assertNotIn("anthropic", [t for t, _l, _a in on])
-        off = scl.sidecar_launchers(registry("unavailable"), "anthropic")
-        self.assertNotIn("anthropic-secondary", [t for t, _l, _a in off])
-        back = scl.sidecar_launchers(registry("available"), "anthropic-secondary")
-        self.assertIn(("anthropic", "anthropic_sidecar.sh", "host"), back)
-        self.assertNotIn("anthropic-secondary", [t for t, _l, _a in back])
-
-    def test_the_refresh_sentinel_does_not_skip_sidecar_health(self):
-        # The probe's refresh child runs in its login dir, outside the repo, so this project hook
-        # never loads there; the probe's own sentinel stops recursion.
-        with patch.dict(scl.os.environ, {"HARNESS_PLAN_REFRESH": "1"}), \
-                patch.object(scl, "sidecar_launchers", return_value=[("t", "t_sidecar.sh", "a")]), \
-                patch.object(scl, "verify_sidecar", return_value="OK") as verify:
-            self.assertEqual({"sidecar-t": "OK"}, scl.sidecar_health(Path(__file__).resolve().parents[2]))
-            verify.assert_called_once()
-
-    def test_a_hung_launcher_check_ends_at_its_deadline(self):
-        # A launcher whose probe starts a program that keeps the output open: subprocess.run's timeout
-        # waited for that program, 97 s per launcher against 45 s at a real SessionStart.
-        script = self.root / ".claude" / "scripts" / "hung_sidecar.sh"
-        script.parent.mkdir(parents=True)
-        holder = self.root / "holder.py"
-        ended = self.root / "grandchild.ended"
-        grand = "import time; time.sleep(60); open(%r, 'w').close()" % ended.as_posix()
-        holder.write_text("import subprocess, sys, time\n"
-                          "subprocess.Popen([sys.executable, '-c', %r])\n"
-                          "print('probing', flush=True)\ntime.sleep(60)\n" % grand, encoding="utf-8")
-        script.write_text('"%s" "%s"\n' % (Path(sys.executable).as_posix(), holder.as_posix()), encoding="utf-8")
-        with patch.object(scl, "CHECK_SECONDS", 1):
-            result = scl.verify_sidecar(self.root, "hung_sidecar.sh")
-        self.assertEqual("UNKNOWN (--check timed out)", result)
-        self.assertFalse(ended.exists(), "the check waited for its grandchild to end on its own")
-
-    def test_sidecar_health_checks_every_launcher_at_once(self):
-        # Every check waits at a barrier that opens only when all four are in flight, so a serial
-        # loop breaks the barrier instead of racing a clock.
-        gate = threading.Barrier(4, timeout=10)
-        lock = threading.Lock()
-        live = {"now": 0, "peak": 0}
-
-        def check(_root, _name, alias):
-            with lock:
-                live["now"] += 1
-                live["peak"] = max(live["peak"], live["now"])
-            try:
-                gate.wait()
-            finally:
-                with lock:
-                    live["now"] -= 1
-            return "%s: OK" % alias
-        launchers = [("t%d" % i, "t_sidecar.sh", "a%d" % i) for i in range(4)]
-        with patch.object(scl, "sidecar_launchers", return_value=launchers), \
-                patch.object(scl, "verify_sidecar", side_effect=check):
-            health = scl.sidecar_health(Path(__file__).resolve().parents[2])
-        self.assertEqual({"sidecar-t%d" % i: "a%d: OK" % i for i in range(4)}, health)
-        self.assertEqual(4, live["peak"])
 
     def test_unknown_status_never_reports_ok_or_updates(self):
         with patch.object(scl, "submodule_status", return_value=None), patch.object(scl._git_run, "run") as run:
@@ -240,38 +97,17 @@ class HealthTests(unittest.TestCase):
                     patch.object(scl._git_run, "run", return_value=_git_result()):
                 self.assertFalse(scl.setup_submodule(self.root).startswith("FIXED"))
 
-    def test_dirty_tree_bypasses_same_head_cache(self):
-        with patch.object(scg, "_git_head", return_value="abc"), \
-                patch.object(scg, "git_run", return_value=_git_result()):
-            scg.store_build_result(self.root, "OK")
-            for dirty in (" M file.cs", "?? untracked.cs"):
-                with self.subTest(dirty=dirty), patch.object(scg, "git_run", return_value=_git_result(out=dirty)):
-                    self.assertIsNone(scg.cached_build_result(self.root))
-
-    def test_failed_worktree_probe_bypasses_cache(self):
-        with patch.object(scg, "_git_head", return_value="abc"), \
-                patch.object(scg, "git_run", return_value=_git_result()):
-            scg.store_build_result(self.root, "OK")
-            with patch.object(scg, "git_run", side_effect=OSError("unavailable")):
-                self.assertIsNone(scg.cached_build_result(self.root))
-
-    def test_stored_success_is_visibly_previous_not_current_health(self):
-        with patch.object(scg, "_git_head", return_value="abc"), \
-                patch.object(scg, "git_run", return_value=_git_result()):
-            scg.store_build_result(self.root, "OK")
-            for source in ("startup", "resume", "compact"):
-                with self.subTest(source=source):
-                    self.assertTrue(scg.build_status(self.root, source, True).startswith("PREVIOUS: OK"))
-
     def test_git_probe_failure_does_not_report_clean(self):
-        with patch.object(scl._git_run, "run", return_value=_git_result(1)), \
-                patch.object(scg, "git_run", return_value=_git_result(1)):
+        with patch.object(scl._git_run, "run", return_value=_git_result(1)):
             self.assertIsNone(scl.get_uncommitted_count())
-            self.assertEqual("", scg._git_head(self.root))
 
     def test_empty_import_output_is_not_success(self):
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True, stdin=subprocess.DEVNULL)
+        (self.root / "project.godot").touch()
+        real = subprocess.run
         with patch.object(scg, "get_godot_bin", return_value="fake-godot"), \
-                patch.object(scl.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")):
+                patch.object(subprocess, "run", side_effect=lambda argv, **kwargs: real(argv, **kwargs) if argv[0] == "git"
+                             else SimpleNamespace(returncode=0, stdout=b"", stderr=b"")):
             self.assertTrue(scg.setup_import_cache(self.root).startswith("FAILED"))
 
     def test_clean_initialization_is_verified(self):
@@ -282,47 +118,28 @@ class HealthTests(unittest.TestCase):
             self.assertEqual("FIXED (initialized Jmodot)", scl.setup_submodule(self.root))
             self.assertEqual(["submodule", "update", "--init", "--recursive", "--", "Jmodot"], run.call_args.args[0])
 
-    def test_invalid_cache_time_is_not_fresh(self):
-        with patch.object(scg, "_git_head", return_value="abc"), \
-                patch.object(scg, "git_run", return_value=_git_result()):
-            scg.store_build_result(self.root, "OK")
-            cache_path = scg._build_cache_path(self.root)
-            cache = json.loads(cache_path.read_text(encoding="utf-8"))
-            for stamp in (float("nan"), float("inf"), 99999999999):
-                with self.subTest(stamp=stamp):
-                    cache["ts"] = stamp
-                    cache_path.write_text(json.dumps(cache), encoding="utf-8")
-                    self.assertIsNone(scg.cached_build_result(self.root))
-
-    def test_main_does_not_build_or_import_when_submodule_is_not_ready(self):
+    def test_main_does_not_import_when_submodule_is_not_ready(self):
         (self.root / "project.godot").write_text("; planted\n", encoding="utf-8")
         with contextlib.ExitStack() as stack:
             values = {"get_project_root": self.root, "is_worktree": False, "is_cloud": False,
                       "setup_submodule": "BROKEN (not auto-fixed)",
-                      "sidecar_launchers": [], "get_git_branch": "main", "get_uncommitted_count": None,
+                      "get_git_branch": "main", "get_uncommitted_count": None,
                       "get_recent_commits": []}
             for name, value in values.items():
                 stack.enter_context(patch.object(scl, name, return_value=value))
             for name, value in {"get_jmodot_commits": [], "get_godot_bin": "", "godot_docs_cache_issue": None}.items():
                 stack.enter_context(patch.object(scg, name, return_value=value))
             stack.enter_context(patch.object(scl, "_STEP_MODULES", (scg,)))
-            build = stack.enter_context(patch.object(scg, "verify_build"))
             imports = stack.enter_context(patch.object(scg, "setup_import_cache", return_value="FIXED"))
             stack.enter_context(patch.object(sys, "stdin", io.StringIO(json.dumps({"source": "compact"}))))
             out = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             with self.assertRaises(SystemExit) as exited:
                 scl.main()
             self.assertEqual(0, exited.exception.code)
-            build.assert_not_called()
             imports.assert_not_called()
             self.assertIn("working tree UNKNOWN", out.getvalue())
             self.assertNotIn("Ready to develop", out.getvalue())
 
-
-    def test_ladder_banner_is_silent_in_a_project_without_the_battery(self):
-        # The loader is shared doctrine; a consuming project has no benchmark board to lag behind.
-        with tempfile.TemporaryDirectory() as td:
-            self.assertEqual("", scl.ladder_banner(Path(td)))
 
     def test_skill_listing_banner_reads_the_transcript_folder_the_payload_names(self):
         with tempfile.TemporaryDirectory() as td:
@@ -462,6 +279,6 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from _case_pool import run_cases, unittest_cases
     slow = [case for case in unittest_cases(HealthTests, RealSubmoduleTests)
-            if "RealSubmoduleTests" in case.__name__ or "hung_launcher" in case.__name__]
+            if "RealSubmoduleTests" in case.__name__]
     cheap = [case for case in unittest_cases(HealthTests) if case not in slow]
     sys.exit(run_cases([_Group("HealthTests.cheap", cheap)] + slow))

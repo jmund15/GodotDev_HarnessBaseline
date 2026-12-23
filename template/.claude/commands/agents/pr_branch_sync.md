@@ -39,7 +39,7 @@ The conflict resolution rules apply equally to both strategies.
 
 ## 2. Publish a rebase by grafting its tree
 
-`hooks/dangerous_shell_guard.py` rejects `push --force`/`--force-with-lease` and `reset --hard` on every path. Run the graft instead of requesting an override:
+A force push needs the owner's approval (`CLAUDE.core.md` §Shell Discipline). Run the graft instead of requesting one:
 
 ```bash
 T=$(git -C <wt> rev-parse HEAD^{tree})
@@ -105,10 +105,10 @@ A same-value disagreement, Dictionary edit, scene-node addition, or UID conflict
 
 | File | Resolution |
 |------|-----------|
-| `.csproj` | Union all `<PackageReference>` and `<Compile>` entries. Remove duplicates. |
+| `.csproj` | Merge both sides' `<PackageReference>` and `<Compile>` additions and remove duplicates. An entry the merge base had (`git show :1:<path>`) and one side dropped stays removed. |
 | `.import` | Remove the conflicted generated file; the regression gate's post-suite import regenerates it. |
 | `.uid` / `uid_cache.bin` | Do not hand-edit; classify gate-owned regeneration after the gate import. |
-| `.runsettings` | Take newer version (functional config, not accumulated data) |
+| `.runsettings` | Merge by intent (`merge_conflicts` step 1) |
 
 ### Submodule pointers
 
@@ -127,21 +127,12 @@ Pick the commit that satisfies every dependency the branch has, never the tip by
 
 These files are written by multiple worktree sessions and frequently conflict.
 
-**Accumulative data files** — content from ALL branches must be preserved:
+**Functional files** — never take a side by age: the newer side can lack the other's fix.
 
-| File | Resolution | Rationale |
-|------|-----------|-----------|
-| `escape_log.jsonl` | Preserve every valid row. Deduplicate exact rows. | One row per escaped defect, and the tool never rotates the file: a dropped row erases a defect the log was written to keep. |
-
-**Functional files** — take the NEWER (more recently edited) version:
-
-| File | Resolution | Rationale |
-|------|-----------|-----------|
-| `commands/*.md` | Take the version with more recent edits. If both branches edited the same command, **stop and ask**. | Commands are iterated individually — the latest version reflects most recent improvements |
-| `skills/*/SKILL.md` | Take newer version. If both edited same skill, **stop and ask**. | Same as commands |
-| `hooks/*.py` | Take newer version. If both edited same hook, check `git log --oneline --format="%h %ai %s" <branch> -- <file>` on both sides to identify which has the authoritative overhaul, then **stop and ask** to confirm. | Behavioral code — can't safely merge without understanding intent |
-| `settings.json` | Union all permission entries additively. Never remove permissions. | Permissions accumulate across sessions |
-| `scripts/*.sh` | Take newer version | Utility scripts, latest version is authoritative |
+| File | Resolution |
+|------|-----------|
+| `commands/*.md`, `skills/*/SKILL.md`, `hooks/*.py`, `scripts/*.sh` | Merge by intent (`merge_conflicts` step 1) |
+| `settings.json` | Merge both sides' additions. An entry the merge base had (`git show :1:<path>`) and one side dropped was removed, so it stays removed; an entry the base lacked is an addition. |
 
 **Session artifacts** — safe to discard the branch version:
 
@@ -160,7 +151,7 @@ These conflicts **halt the sync**. They are not resolution puzzles — the two s
 3. **An assertion whose expected value reflects design intent** — both sides changed the expected value of one test.
 
 On a stop:
-- **Leave the merge or rebase in place.** Do not `git merge --abort` — it discards the resolutions already built (`merge_conflicts` §3).
+- **Leave the merge or rebase in place.** Do not `git merge --abort` — it discards the resolutions already built (`merge_conflicts` step 2).
 - **Publish nothing.** No push, no graft, no gate run.
 - **Report**, for each halted conflict: the file, each side's intent in one line, why the choice is not derivable, and your recommended side. A sync whose resolutions are unreported is indistinguishable from one that guessed.
 

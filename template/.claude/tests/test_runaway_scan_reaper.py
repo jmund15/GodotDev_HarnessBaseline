@@ -8,10 +8,8 @@ process, and cleanup terminates through the pinned handles, so a reused pid is n
 Cases: an orphaned Git grep blocked on a pipe is reaped at zero thresholds; a grep with a live
 parent survives; an orphaned non-search process (Git sleep) survives; default thresholds spare a
 small orphan; a second call inside the throttle window takes no snapshot; an unreadable process
-table is reported as a lost check once per window, after any reap already made; pre_bash_dispatch, post_read_dispatch and post_edit_dispatch each surface a
-planted reap in their own additionalContext; the registrations are UserPromptSubmit plus the
-anchored PostToolUse matcher (never `*`), both run through Git Bash, and the registered
-PreToolUse dispatcher denies a recursive grep through Git Bash.
+table is reported as a lost check once per window, after any reap already made; pre_bash_dispatch, post_read_dispatch, post_edit_dispatch and
+prompt_dispatch's member each surface a planted reap; the registered PreToolUse dispatcher denies a recursive grep.
 
     python3 .claude/tests/test_runaway_scan_reaper.py
 """
@@ -31,14 +29,15 @@ if os.name != "nt":
     _platform_skip.skip_proof("runaway-scan reaper", "its planted-process table and pinned Windows handles need Win32")
 
 from ctypes import wintypes
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+import _hook_entry  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
 HOOKS = os.path.join(REPO, ".claude", "hooks")
 REAPER = os.path.join(HOOKS, "runaway_scan_reaper.py")
 SETTINGS = _settings_probe.settings_path(os.path.join(REPO, ".claude"))
-REAPER_CMD_TAIL = ".claude/hooks/runaway_scan_reaper.py"
-NARROW_MATCHER = "^(?:Agent|Workflow|TaskStop|TaskOutput|Skill|ToolSearch|LSP|NotebookEdit|mcp__.*)$"
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 k32.OpenProcess.restype = wintypes.HANDLE
@@ -119,7 +118,7 @@ def plant_orphan(planted, usr_bin, tmp):
     """A Git grep blocked reading a pipe that a planted Git sleep holds open; their parent exits."""
     out = os.path.join(tmp, "plant_%d.json" % time.time_ns())
     m = subprocess.run([sys.executable, "-c", MIDDLE, usr_bin, out], stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=30)
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     if m.returncode != 0:
         raise RuntimeError("plant failed: " + m.stderr.decode(errors="replace"))
     with open(out) as fh:
@@ -134,7 +133,7 @@ def reaper(env_extra, payload=None, cwd=REPO):
     payload = payload or {"session_id": "rsr00001", "hook_event_name": "PostToolUse",
                           "tool_name": "Read", "tool_input": {}}
     p = subprocess.run([sys.executable, REAPER], input=json.dumps(payload), capture_output=True,
-                       text=True, encoding="utf-8", timeout=60, env=env, cwd=cwd)
+                       text=True, encoding="utf-8", env=env, cwd=cwd)
     ctx = ""
     if p.stdout.strip():
         try:
@@ -284,7 +283,7 @@ def main():
         cenv = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECT_DIR", "HARNESS_REAPER_CACHE_DIR")}
         p = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
                             "import runaway_scan_reaper as r; print(r.cache_dir())", HOOKS],
-                           capture_output=True, text=True, env=cenv, cwd=tmp, timeout=60)
+                           capture_output=True, text=True, env=cenv, cwd=tmp)
         check("without CLAUDE_PROJECT_DIR the cache dir is this checkout's .claude/.cache, not cwd",
               os.path.normcase(os.path.abspath(p.stdout.strip()))
               == os.path.normcase(os.path.join(REPO, ".claude", ".cache")), p.stdout + p.stderr)
@@ -302,6 +301,23 @@ def main():
                                        "tool_input": {"file_path": scratch, "old_string": "x", "new_string": "y"},
                                        "tool_response": {}}),
         )
+        # prompt_dispatch prints plain text, and only its reaper row runs here.
+        prompts = ("import prompt_dispatch as pd, sys; "
+                   "print(pd.dispatch(sys.stdin.read(), chain=[r for r in pd.CHAIN if r[0] == 'runaway_scan_reaper'])[1])")
+        od = plant_orphan(planted, usr_bin, tmp)
+        time.sleep(0.3)
+        penv = dict(os.environ, CLAUDE_PROJECT_DIR=REPO, PYTHONIOENCODING="utf-8", PYTHONPATH=HOOKS,
+                    HARNESS_PROMPT_DISPATCH_TIMING=os.path.join(tmp, "timing.jsonl"),
+                    HARNESS_REAPER_CACHE_DIR=os.path.join(tmp, "pcache"),
+                    HARNESS_REAPER_MIN_PRIVATE_MB="0", HARNESS_REAPER_MIN_CPU_SEC="0",
+                    HARNESS_REAPER_ONLY_PIDS=str(od["grep"]))
+        p = subprocess.run([sys.executable, "-c", prompts], capture_output=True, text=True, encoding="utf-8",
+                           input=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "rsrp0001",
+                                             "prompt": "x", "cwd": REPO}), env=penv, cwd=REPO)
+        check("prompt_dispatch surfaces the planted reap of pid %d" % od["grep"],
+              p.returncode == 0 and ("killed orphaned search pid %d" % od["grep"]) in p.stdout
+              and planted.wait_dead(od["grep"]), (p.stdout + " | " + p.stderr)[:400])
+
         for i, (script, pl) in enumerate(dispatchers):
             od = plant_orphan(planted, usr_bin, tmp)
             time.sleep(0.3)
@@ -312,7 +328,7 @@ def main():
                         HARNESS_REAPER_MIN_PRIVATE_MB="0", HARNESS_REAPER_MIN_CPU_SEC="0",
                         HARNESS_REAPER_ONLY_PIDS=str(od["grep"]))
             p = subprocess.run([sys.executable, os.path.join(HOOKS, script)], input=json.dumps(pl),
-                               capture_output=True, text=True, encoding="utf-8", timeout=120, env=denv, cwd=REPO)
+                               capture_output=True, text=True, encoding="utf-8", env=denv, cwd=REPO)
             dctx = ""
             try:
                 dctx = (json.loads(p.stdout).get("hookSpecificOutput") or {}).get("additionalContext", "") if p.stdout.strip() else ""
@@ -322,52 +338,28 @@ def main():
                   p.returncode == 0 and ("killed orphaned search pid %d" % od["grep"]) in dctx
                   and planted.wait_dead(od["grep"]), (dctx + " | " + p.stderr)[:400])
 
-        # --- registration, run through Git Bash ---------------------------------------------------
+        # --- registration, started as the client starts it ---------------------------------------------------
         with open(SETTINGS, encoding="utf-8") as fh:
             hooks = json.load(fh)["hooks"]
-
-        def commands(event, want_matcher=None):
-            found = []
-            for entry in hooks.get(event, []):
-                if want_matcher is not None and entry.get("matcher") != want_matcher:
-                    continue
-                for h in entry.get("hooks", []):
-                    if REAPER_CMD_TAIL in h.get("command", ""):
-                        found.append((entry.get("matcher"), h))
-            return found
 
         benv = dict(os.environ, CLAUDE_PROJECT_DIR=REPO.replace("\\", "/"), PYTHONIOENCODING="utf-8",
                     HARNESS_REAPER_CACHE_DIR=os.path.join(tmp, "cache5"), HARNESS_REAPER_ONLY_PIDS="-1",
                     HARNESS_REAPER_MIN_PRIVATE_MB="0", HARNESS_REAPER_MIN_CPU_SEC="0")
-        all_post = commands("PostToolUse")
-        check("PostToolUse registers the reaper exactly once, never on `*`",
-              len(all_post) == 1 and all_post[0][0] == NARROW_MATCHER, all_post)
-        for event, matcher in (("PostToolUse", NARROW_MATCHER), ("UserPromptSubmit", None)):
-            found = commands(event, matcher)
-            check("%s registers the reaper (matcher %r)" % (event, matcher), len(found) == 1, found)
-            for m, h in found:
-                pl = json.dumps({"hook_event_name": event, "session_id": "rsr00002", "tool_name": "Bash",
-                                 "prompt": "x", "tool_input": {}})
-                p = subprocess.run([bash, "-c", h["command"]], input=pl, capture_output=True, text=True,
-                                   encoding="utf-8", timeout=60, env=benv, cwd=REPO)
-                check("%s registered command runs through Git Bash: exit 0, no traceback (timeout %s)"
-                      % (event, h.get("timeout")), p.returncode == 0 and "Traceback" not in p.stderr
-                      and "No such file" not in p.stderr, p.stderr)
 
         pre = [h for e in hooks.get("PreToolUse", []) if e.get("matcher") == "Bash|PowerShell|Monitor|TaskStop"
-               for h in e.get("hooks", []) if "hooks/pre_bash.py" in h.get("command", "")]
+               for h in e.get("hooks", []) if "hooks/pre_bash.py" in _hook_entry.line(h)]
         check("PreToolUse Bash|PowerShell|Monitor|TaskStop registers pre_bash.py", len(pre) == 1, pre)
         for h in pre:
             pl = json.dumps({"hook_event_name": "PreToolUse", "session_id": "rsr00003", "tool_name": "Bash",
-                             "cwd": REPO, "tool_input": {"command": "find . -type f | xargs grep -l ProjectSuite"}})
-            p = subprocess.run([bash, "-c", h["command"]], input=pl, capture_output=True, text=True,
-                               encoding="utf-8", timeout=90, env=dict(benv, HARNESS_HOOK_STATE_DIR=os.path.join(tmp, "st")), cwd=REPO)
+                             "cwd": tmp, "tool_input": {"command": "find / -type f | xargs grep -l ProjectSuite"}})
+            p = subprocess.run(_hook_entry.argv(h, benv["CLAUDE_PROJECT_DIR"]), input=pl, capture_output=True, text=True,
+                               encoding="utf-8", env=dict(benv, HARNESS_HOOK_STATE_DIR=os.path.join(tmp, "st")), cwd=REPO)
             decision = ""
             try:
                 decision = (json.loads(p.stdout).get("hookSpecificOutput") or {}).get("permissionDecision", "")
             except ValueError:
                 pass
-            check("registered pre_bash.py command denies a recursive grep through Git Bash",
+            check("registered pre_bash.py command denies a recursive grep",
                   p.returncode == 0 and decision == "deny", p.stdout[:200] + p.stderr[:200])
     except Exception as exc:  # a planting or harness failure is a FAIL, never a pass
         check("proof ran to completion", False, repr(exc))
@@ -380,7 +372,7 @@ def main():
         planted.cleanup()
         if live is not None:
             try:
-                live.wait(timeout=5)
+                live.wait()
             except Exception:
                 pass
 

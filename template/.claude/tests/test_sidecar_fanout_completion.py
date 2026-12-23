@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import review_panel
 import sidecar_fanout as sf
 import verify_claims
 
@@ -49,20 +50,18 @@ class FanoutCompletion(unittest.TestCase):
                         (sf, 'plan_job', ('seat', ['unused'], str(out / 'seat.out.json'))),
                         (sf, 'add_concurrency_guard', [('seat', ['unused'], str(out / 'seat.out.json'))]),
                         (sf.review_result, 'validate_review_jobs', None),
-                        (sf.fold_check, 'parse_subject_spec', subject),
-                        (sf, 'fold_probe', {}),
+                        (review_panel.fold_check, 'parse_subject_spec', subject),
+                        (review_panel, 'fold_probe', {}),
                         (sf, 'doctrine_refusal', None),
                     ]:
                         stack.enter_context(patch.object(owner, name, return_value=value))
                     stack.enter_context(patch.object(sf, 'run_jobs', side_effect=launch))
                     args = [str(jobs), '--out-dir', str(out)]
-                    if mode != 'author':
-                        args += ['--review']
                     if mode == 'fold':
                         args += ['--fold', str(template), '--fold-alias', 'any',
                                  '--fold-effort', 'medium', '--fold-subject', 'unused']
                     with self.assertRaises(InventoryWritten):
-                        sf.main(args)
+                        (sf if mode == 'author' else review_panel).main(args)
                 self.assertEqual(len(observed), 1)
                 self.assertIs(observed[0].get('afterSeats'), mode != 'author', observed)
 
@@ -78,7 +77,7 @@ class FanoutCompletion(unittest.TestCase):
                 self.assertEqual(len(paths), 1)
                 data = json.loads(paths[0].read_text())
                 self.assertIs(data['afterSeats'], folds)
-                self.assertEqual([job['label'] for job in data['jobs']], ['first'])
+                self.assertEqual([bool(job.get('refused')) for job in data['jobs']], [False, True])
 
     def test_inventory_creation_stamp_survives_a_rewrite(self):
         """`run_jobs` stamps `writtenAt` on the inventory it creates, and a later `save_inventory` (here the
@@ -100,7 +99,7 @@ class FanoutCompletion(unittest.TestCase):
             path = next(root.glob('fanout-*.inventory.json'))
             created = json.loads(seen.read_text(encoding='utf-8'))
             saved = json.loads(path.read_text(encoding='utf-8'))
-            self.assertEqual([job['label'] for job in saved['jobs']], ['first'], 'the lane did not rewrite')
+            self.assertTrue(saved['jobs'][1].get('refused'), 'the lane did not rewrite')
             self.assertIn('writtenAt', created)
             created_at = datetime.fromisoformat(created['writtenAt'].replace('Z', '+00:00')).timestamp()
             self.assertGreaterEqual(os.path.getmtime(path) - created_at, 1,
@@ -211,9 +210,7 @@ class FanoutCompletion(unittest.TestCase):
     def test_children_are_host_check_exempt(self):
         source = Path(sf.__file__).read_text()
         self.assertIn('SIDECAR_FANOUT_ID=fanout_id', source)
-        common = Path(sf.__file__).parents[1] / 'scripts/lib/sidecar_common.sh'
         self.assertIn('SIDECAR_CHECK_OWNER=launch_id', source)
-        self.assertIn('[ "$SIDECAR_CHECK_OWNER" = "${SC_LAUNCH_ID:-}" ]', common.read_text())
 
 
 if __name__ == '__main__':

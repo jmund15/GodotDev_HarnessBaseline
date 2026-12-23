@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Re-runnable proof for hooks/session_context_loader_godot.py, the godot step module the loader
-loads through `_optional_hooks`: the build verdict and its cache, the cloud toolchain install, the
+loads through `_optional_hooks`: the import step, the cloud toolchain install, the
 `.runsettings` generator, the cloud contract and the lines each hook adds to the loader's output.
 Pure in-process, no git, dotnet or engine.
 
@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "hooks")))
+sys.path[:0] = [os.path.normpath(os.path.join(HERE, "..", folder)) for folder in ("hooks", "scripts")]
 import session_context_loader as scl  # noqa: E402
 import session_context_loader_godot as scg  # noqa: E402
 
@@ -32,144 +32,46 @@ def main():
             failures.append(label + (": " + detail[:200] if detail else ""))
 
     root = Path(tempfile.mkdtemp(prefix="scg_"))
-    scg._git_head = lambda _root: "abc123"
-    scg._tree_dirty = lambda _root: False
-    calls = []
-
-    def fake_verify(_root):
-        calls.append(1)
-        return "OK (0 warnings)"
-
-    # Stored FAILED verify, 3h old, HEAD moved: resume reports it, tagged, without building.
-    scg.store_build_result(root, "FAILED (6 errors, 0 warnings)")
-    cache_path = scg._build_cache_path(root)
-    data = json.loads(cache_path.read_text(encoding="utf-8"))
-    data["ts"] = time.time() - 3 * 3600
-    data["head"] = "old"
-    cache_path.write_text(json.dumps(data), encoding="utf-8")
-    for source in scg.NO_BUILD_SOURCES:
-        out = scg.build_status(root, source, True, verify=fake_verify)
-        check("%s: no dotnet spawn" % source, not calls)
-        check("%s: reports the stored FAILED verify" % source, out.startswith("PREVIOUS: FAILED (6 errors"), out)
-        check("%s: tag names age, HEAD move and the skip" % source,
-              "180m ago" in out and "HEAD moved" in out and "%s skips the build" % source in out, out)
-
-    # Startup with that stale/failed cache builds and stores the fresh result.
-    out = scg.build_status(root, "startup", True, verify=fake_verify)
-    check("startup: builds when cache is stale", len(calls) == 1 and out == "OK (0 warnings)", out)
-    check("startup: stores the fresh verify",
-          json.loads(cache_path.read_text(encoding="utf-8"))["result"] == "OK (0 warnings)")
-
-    # Startup again inside the TTL, same HEAD: served from cache, no second build.
-    out = scg.build_status(root, "startup", True, verify=fake_verify)
-    check("startup: fresh same-HEAD OK is served from cache", len(calls) == 1 and "[cached" in out, out)
-
-    # Submodule not ready wins over everything; resume with no cache says so.
-    check("submodule not ready skips", scg.build_status(root, "startup", False, verify=fake_verify)
-          .startswith("SKIPPED (submodule"))
-    cache_path.unlink()
-    out = scg.build_status(root, "compact", True, verify=fake_verify)
-    check("compact with no stored verify: SKIPPED, still no build",
-          out == "SKIPPED (compact: no stored verify)" and len(calls) == 1, out)
-
-    # A step that outruns its timeout is UNKNOWN, never FAILED: a cold cloud build or import is slow, not broken.
+    # A step that outruns its timeout is UNKNOWN, never FAILED: a cold cloud import is slow, not broken.
     def hung(*_args, **_kwargs):
         raise subprocess.TimeoutExpired("step", scg.STEP_TIMEOUT_S)
 
-    pool_dir = tempfile.mkdtemp(prefix="scg_pool_")
-    pool_env = {"HARNESS_SLOT_DIR": pool_dir, "HARNESS_MACHINE_SLOTS": "2"}
+    # The import itself is `scripts/engine_import.py`'s, whose own proof covers its lock and its stamp.
+    def project():
+        made = Path(tempfile.mkdtemp(prefix="scg_import_"))
+        (made / "project.godot").write_text("", encoding="utf-8")
+        return made
 
-    def planted_pool():
-        """A two-lane pool under the case's own temp root, with no inherited lane."""
-        env = patch.dict(os.environ, pool_env)
-        env.start()
-        os.environ.pop("HARNESS_SLOT_BUDGET", None)
-        return env
+    def import_with(import_root, run):
+        with patch.object(scg, "get_godot_bin", lambda: "godot"), patch.object(scg.subprocess, "run", run), \
+                patch("engine_import.import_key", lambda _repo: "key"), \
+                patch("engine_userdata.require_project_engine", lambda *_a: None), \
+                patch("engine_userdata.isolation", lambda _r: {"USERDIR": "x"}):
+            return scg.setup_import_cache(import_root)
 
-    pool = planted_pool()
-    with patch.object(scg.subprocess, "run", hung):
-        out = scg.verify_build(root)
-    pool.stop()
-    check("build timeout reads UNKNOWN and names the next step",
-          out.startswith("UNKNOWN: build did not finish in %d s" % scg.STEP_TIMEOUT_S) and "background" in out, out)
-    # The build holds one machine lane while dotnet runs and frees it after; a pool held whole by another run
-    # (every lane, the reserve included) is not waited for: the build is skipped, says why, and is not stored.
-    seen = []
+    def planted_import(argv, **_kwargs):
+        ran.append(argv)
+        dest = Path(argv[argv.index("--path") + 1]) / ".godot" / "imported"
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "planted.ctex").write_text("x", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0)
 
-    def lanes_while_building(*_args, **_kwargs):
-        seen.append(len(scg.machine_slots.lane_holders()))
-
-        class Built:
-            returncode, stdout, stderr = 0, "0 Warning(s)\n0 Error(s)\n", ""
-        return Built()
-
-    pool = planted_pool()
-    with patch.object(scg.subprocess, "run", lanes_while_building):
-        out = scg.verify_build(root)
-    after = len(scg.machine_slots.lane_holders())
-    check("build takes one machine lane while dotnet runs and frees it", seen == [1] and after == 0 and out == "OK",
-          "%s %s %s" % (seen, after, out))
-    whole = scg.machine_slots.take(count=scg.machine_slots.EVERY, deadline=time.time() + 5)
-    spawned = []
-    try:
-        with patch.object(scg.subprocess, "run", lambda *a, **k: spawned.append(1)):
-            out = scg.verify_build(root)
-            cache_path.unlink(missing_ok=True)
-            status = scg.build_status(root, "startup", True)
-    finally:
-        scg.machine_slots.release_all(whole)
-    check("pool held whole: no dotnet spawn, SKIPPED names the slots", not spawned
-          and out.startswith("SKIPPED") and "machine slot" in out, "%s %s" % (spawned, out))
-    check("a skipped build is not stored as the last verify", status.startswith("SKIPPED")
-          and not cache_path.exists(), status)
-    pool.stop()
-    empty_root = Path(tempfile.mkdtemp(prefix="scg_import_"))
-    with patch.object(scg.subprocess, "run", hung), patch.object(scg, "get_godot_bin", lambda: "godot"), \
-            patch("runpy.run_path", lambda *_a, **_k: {"isolation": lambda _r: {"USERDIR": "x"}}):
-        out = scg.setup_import_cache(empty_root)
+    out = import_with(project(), hung)
     check("import timeout reads UNKNOWN and names the next step",
           out.startswith("UNKNOWN: import did not finish in %d s" % scg.STEP_TIMEOUT_S) and "background" in out, out)
+    ran, fresh = [], project()
+    first, second = import_with(fresh, planted_import), import_with(fresh, planted_import)
+    check("a checkout with no cache is imported once", first.startswith("FIXED") and second.startswith("PRESENT") and len(ran) == 1,
+          (first, second, ran))
 
-    # One import per checkout: a held lock makes a second session start report the running import, not start a
-    # second engine over the same `.import` files; an abandoned lock (its holder exited) blocks nothing.
-    def planted_import(import_root, record):
-        def fake_run(_argv, **_kwargs):
-            record.append(1)
-            dest = Path(import_root) / ".godot" / "imported"
-            dest.mkdir(parents=True, exist_ok=True)
-            (dest / "planted.ctex").write_text("x", encoding="utf-8")
-
-            class Done:
-                returncode = 0
-            return Done()
-        return fake_run
-
-    def import_env(import_root):
-        return (patch.object(scg, "get_godot_bin", lambda: "godot"),
-                patch.object(scg.subprocess, "run", planted_import(import_root, ran)),
-                patch("runpy.run_path", lambda *_a, **_k: {"isolation": lambda _r: {"USERDIR": "x"}}))
-
-    held_root = Path(tempfile.mkdtemp(prefix="scg_lockheld_"))
-    holder = scg._file_lock.acquire(str(scg._import_lock_path(held_root)), 0.2)
+    pinned_root = project()
+    (pinned_root / "Game.csproj").write_text('<Project Sdk="Godot.NET.Sdk/4.8.0">', encoding="utf-8")
     ran = []
-    godot, runner, userdata = import_env(held_root)
-    # The outcome is deterministic (the holder has the lock), so the case waits the short bounded time a
-    # held lock needs, not the 5 s a real import gets.
-    with godot, runner, userdata, patch.object(scg, "IMPORT_LOCK_WAIT_S", 0.2):
-        out = scg.setup_import_cache(held_root)
-    check("a held import lock reports the running import and starts no engine",
-          out.startswith("IN PROGRESS") and not ran, out)
-    scg._file_lock.release(holder)
-
-    crashed_root = Path(tempfile.mkdtemp(prefix="scg_lockcrashed_"))
-    scg._import_lock_path(crashed_root).parent.mkdir(parents=True, exist_ok=True)
-    scg._import_lock_path(crashed_root).write_text("stale", encoding="utf-8")
-    ran = []
-    godot, runner, userdata = import_env(crashed_root)
-    with godot, runner, userdata:
-        out = scg.setup_import_cache(crashed_root)
-    check("an abandoned import lock is reclaimed and the import runs", out.startswith("FIXED") and len(ran) == 1, out)
-    check("the import lock is free again after the run", not scg._import_lock_path(crashed_root).exists())
+    with patch.object(scg, "get_godot_bin", lambda: str(pinned_root / "no_such_engine")), \
+            patch.object(scg.subprocess, "run", lambda argv, **_k: ran.append(argv) or (_ for _ in ()).throw(OSError())):
+        out = scg.setup_import_cache(pinned_root)
+    check("an engine that is not the pinned one never imports the project",
+          out.startswith("SKIPPED") and "4.8.0" in out and not [a for a in ran if "--import" in a], (out, ran))
 
     # The hooks reach the loader's output through main(). Every expensive branch is planted.
     def must_not_run(*_args, **_kwargs):
@@ -180,10 +82,7 @@ def main():
             "get_project_root": lambda: main_root,
             "is_worktree": lambda: False,
             "is_cloud": lambda: cloud,
-            "sweep_stray_search_indexes": lambda _root: None,
             "setup_submodule": lambda _root: "OK",
-            "sidecar_health": lambda _root: {},
-            "roster_health": lambda _root: "",
             "workstation_status": lambda _root: None,
             "get_git_branch": lambda: "main",
             "get_uncommitted_count": lambda: 0,
@@ -193,7 +92,6 @@ def main():
         }
         godot = {
             "setup_import_cache": lambda _root: "OK",
-            "build_status": lambda _root, _source, _ready: "OK",
             "get_jmodot_commits": lambda _root, _recent, count=3: [],
             "get_godot_bin": lambda: "",
             "godot_docs_cache_issue": lambda _root: None,
@@ -230,7 +128,7 @@ def main():
         out = run_main(main_root, False, "startup", scg_patches={"get_jmodot_commits": lambda *_a, **_k: ["abc jm"]})
         check("a Godot project without a binary says so", "GODOT_BIN: NOT FOUND" in out, out[-600:])
         check("a Godot project lists the Jmodot commits", "Recent Jmodot commits:\n  abc jm" in out, out[-600:])
-        check("healthy setup statuses stay out of the Env: line", "import_cache" not in out and "build" not in out, out)
+        check("healthy setup statuses stay out of the Env: line", "import_cache" not in out, out)
         out = run_main(main_root, False, "startup", scg_patches={"setup_import_cache": lambda _r: "STALE (x)"})
         check("a failing setup status reaches the Env: line", "import_cache: STALE (x)" in out, out)
         out = run_main(main_root, False, "startup", scg_patches={"get_godot_bin": lambda: "/opt/godot/g"})
@@ -281,7 +179,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="scg_plain_") as plain_dir:
         plain_root = Path(plain_dir)
         planted = {name: must_not_run for name in (
-            "get_godot_bin", "get_jmodot_commits", "setup_import_cache", "build_status",
+            "get_godot_bin", "get_jmodot_commits", "setup_import_cache",
             "godot_docs_cache_issue", "setup_runsettings", "run_cloud_setup", "persist_cloud_env")}
         for is_cloud_session in (False, True):
             plain_out = run_main(plain_root, is_cloud_session, "compact",

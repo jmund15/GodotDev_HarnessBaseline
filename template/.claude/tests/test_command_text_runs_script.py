@@ -6,7 +6,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "hooks"))
 
-from _command_text import runs_script  # noqa: E402
+from _shell_lex import runs_script  # noqa: E402
 
 W = "watch_records.py"
 CASES = [

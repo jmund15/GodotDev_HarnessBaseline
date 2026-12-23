@@ -18,7 +18,6 @@ paths:
 **Existing parity pairs** (non-exhaustive — mirror this list when adding):
 - `HitboxComponent3D` / `HitboxComponent2D`
 - `HurtboxComponent3D` / `HurtboxComponent2D`
-- `HitContext3D` / `HitContext2D`
 - `IVelocityProvider3D` / `IVelocityProvider2D`
 - `KnockbackComponent3D` / `KnockbackComponent2D`
 - `IPayloadInterceptor3D` / `IPayloadInterceptor2D`

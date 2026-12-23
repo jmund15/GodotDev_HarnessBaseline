@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Hook: PreToolUse dispatcher for the Workflow|Agent tool family. Class: process guard (each member keeps its own).
+Hook: PreToolUse dispatcher for the Workflow tool. Class: process guard (each member keeps its own).
 
 One settings entry replacing five. The client shows one deny reason per tool call, so five hooks that
 each denied for their own precondition showed the first and left the rest for the retry
@@ -10,7 +10,7 @@ This module runs the members in-process, like `pre_bash_dispatch.py` and `pre_re
 collects every deny instead of stopping at the first.
 
 Members, in order (each keeps its own `main()` and CLI contract, so its own proof stays standalone):
-  0. fill_efforts              fills each job's effort in `args.jobs` and every `args.chains[].jobs` from its reading and
+  0. fill_efforts              fills each job's effort in `args.jobs` from its reading and
                                the ladder cell, the same fill the fan-out runs; its lines return as additionalContext.
   1. subagent_dispatch_guard   a delegate or sidecar child may not dispatch. A deny here ends the chain: the
                                orchestrator's preconditions below are not the delegate's to meet.
@@ -20,7 +20,8 @@ Members, in order (each keeps its own `main()` and CLI contract, so its own proo
                                its routes (D27: the owner approved both halves).
   4. workflow_provider_guard   tool profile, vocabulary, provider capacity, tier, five-hour width; its
                                `updatedInput` injects `args.__transport` and the rails.
-  5. reach_observer            logs a Workflow launch the members above admitted (silent; skipped once any denied).
+  5. reach_carry            delivers pending reference units to a launch the members above admitted (skipped once
+                               any denied).
 
 Merge:
   deny            every member's reason, each once, in member order. One reason is emitted verbatim; several
@@ -33,14 +34,14 @@ Merge:
                   `tool_input` keys. A denied call carries none.
 
 Fail posture: a member exception, import fault or exit outside {0, 2} is reported on stderr and in
-`additionalContext`, naming the lost check and repair; the next member runs. The exceptions, on a Workflow
-call, are `_FAIL_CLOSED_ON_WORKFLOW`: `dispatch_mechanism_guard`, whose doctrine check stands in front of paid
+`additionalContext`, naming the lost check and repair; the next member runs. The exceptions are
+`_FAIL_CLOSED_ON_WORKFLOW`: `dispatch_mechanism_guard`, whose doctrine check stands in front of paid
 spend, and `workflow_provider_guard`, without whose `args.__transport` every engine refuses to run. Their fault
-denies with the error. An Agent call keeps the advisory. A fault reaches the model as the traceback's exception line
+denies with the error. A fault reaches the model as the traceback's exception line
 and innermost frame (`_fault`); the whole traceback goes to stderr. A member's exit 2 joins the deny with its stderr as
 the reason.
 
-Wired in: settings.json hooks.PreToolUse, matcher "Workflow|Agent"; timeout covers the members run in
+Wired in: settings.json hooks.PreToolUse, matcher "Workflow"; timeout covers the members run in
 sequence (the provider guard bounds its own work at DEADLINE_SECONDS).
 """
 
@@ -79,7 +80,7 @@ def _session_root(payload):
 
 
 def fill_efforts(payload):
-    """Fill each job's effort in `args.jobs` and every `args.chains[].jobs` from its reading and the ladder cell
+    """Fill each job's effort in `args.jobs` from its reading and the ladder cell
     (`model_registry.fill_job_efforts`, the same fill the fan-out runs), or None when nothing changes.
 
     The changed `args` returns through `updatedInput`; each line naming a computed or capped effort returns as
@@ -95,8 +96,8 @@ def fill_efforts(payload):
             return None
     if not isinstance(args, dict):
         return None
-    groups = [args.get("jobs") or []] + [c.get("jobs") or [] for c in (args.get("chains") or []) if isinstance(c, dict)]
-    if not any(groups):
+    jobs = args.get("jobs") or []
+    if not jobs:
         return None
     tools = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
     if tools not in sys.path:
@@ -105,11 +106,10 @@ def fill_efforts(payload):
     data = model_registry.load()
     measured = bool(args.get("measurement"))
     justification = args.get("justification")
-    for jobs in groups:
-        for job in jobs:
-            if isinstance(job, dict) and isinstance(justification, str) and justification and not job.get("justification"):
-                job["justification"] = justification
-    lines = [line for jobs in groups for line in model_registry.fill_job_efforts(jobs, data, measured)]
+    for job in jobs:
+        if isinstance(job, dict) and isinstance(justification, str) and justification and not job.get("justification"):
+            job["justification"] = justification
+    lines = model_registry.fill_job_efforts(jobs, data, measured)
     if not lines:
         return None
     return {"updatedInput": {"args": json.dumps(args) if as_text else args},
@@ -168,7 +168,7 @@ subagent_dispatch_guard = _load("subagent_dispatch_guard")
 workflow_script_lf_guard = _load("workflow_script_lf_guard")
 dispatch_mechanism_guard = _load("dispatch_mechanism_guard")
 workflow_provider_guard = _load("workflow_provider_guard")
-reach_observer = _load("reach_observer")
+reach_carry = _load("reach_carry")
 
 HOOKS = (
     (FILL_EFFORTS_MEMBER, ()),
@@ -176,11 +176,11 @@ HOOKS = (
     (workflow_script_lf_guard, ()),
     (dispatch_mechanism_guard, ()),
     (workflow_provider_guard, ()),
-    (reach_observer, ()),
+    (reach_carry, ()),
 )
-# The observer logs a launch the chain admitted. This dispatcher collects every deny before it decides, so the member
+# The carry delivers to a launch the chain admitted. This dispatcher collects every deny before it decides, so the member
 # is skipped once any member denied: a denied call never committed.
-_OBSERVER = "reach_observer"
+_CARRY = "reach_carry"
 
 
 def _once(items):
@@ -225,10 +225,6 @@ def _jobs_file(payload):
     tool_input = payload.get("tool_input") or {}
     try:
         import _dispatch_pins
-        if "argsFile" in _dispatch_pins._call_args(tool_input):
-            return ("args.argsFile is retired: no engine reads it. Write a spec and run `python3 .claude/tools/"
-                    "lens_briefs.py prepare --spec <spec> --out <dir>`, then issue the Workflow calls it prints; a "
-                    "dispatch.js call carries its jobs inline or in `args.jobsFile`."), None
         root = str(_session_root(payload))
         reason = _dispatch_pins.jobs_file_refusal(tool_input, root)
         expanded = None if reason else _dispatch_pins.expanded_args(tool_input, root)
@@ -244,22 +240,21 @@ def dispatch(raw_payload, hooks=HOOKS):
     payload = json.loads(raw_payload)
     reasons, contexts, user_stderr, lost = [], [], [], []
     decision, rewritten = None, None
-    if payload.get("tool_name") == "Workflow":
-        refusal, expanded = _jobs_file(payload)
-        if refusal:
-            return 0, json.dumps({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse", "permissionDecision": "deny",
-                "permissionDecisionReason": refusal + " Correct that and re-issue the call."}}), ""
-        if expanded is not None:
-            rewritten = dict(payload["tool_input"], args=expanded)
-            payload["tool_input"] = rewritten
-            raw_payload = json.dumps(payload)
+    refusal, expanded = _jobs_file(payload)
+    if refusal:
+        return 0, json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": refusal + " Correct that and re-issue the call."}}), ""
+    if expanded is not None:
+        rewritten = dict(payload["tool_input"], args=expanded)
+        payload["tool_input"] = rewritten
+        raw_payload = json.dumps(payload)
     for module, argv_tail in hooks:
         name = module.__name__
-        if name == _OBSERVER and reasons:
+        if name == _CARRY and reasons:
             continue
         member_payload = raw_payload
-        if name == _OBSERVER:  # it delivers reference units behind the notes held so far
+        if name == _CARRY:  # it delivers reference units behind the notes held so far
             from _hook_parts import with_held
             member_payload = json.dumps(with_held(payload, [text for _, text in contexts]))
         code, out, err = run_hook(module, argv_tail, member_payload)
@@ -268,7 +263,7 @@ def dispatch(raw_payload, hooks=HOOKS):
             reasons.append(err.strip() or "%s blocked the call." % name)
         elif code != 0:
             user_stderr.append("[pre_workflow_dispatch] %s exited %s: %s" % (name, code, err.strip()[-1500:]))
-            if name in _FAIL_CLOSED_ON_WORKFLOW and payload.get("tool_name") == "Workflow":
+            if name in _FAIL_CLOSED_ON_WORKFLOW:
                 reasons.append(_fail_closed_reason(name, code, err))
             else:
                 contexts.append((name, "[pre_workflow_dispatch] %s exited %s: %s; its checks did not run. "
@@ -319,7 +314,7 @@ def main():
         payload = json.loads(raw)
     except (json.JSONDecodeError, ValueError):
         sys.exit(0)
-    if not isinstance(payload, dict) or payload.get("tool_name") not in ("Workflow", "Agent"):
+    if not isinstance(payload, dict) or payload.get("tool_name") != "Workflow":
         sys.exit(0)
     code, out, err = dispatch(raw)
     if out:

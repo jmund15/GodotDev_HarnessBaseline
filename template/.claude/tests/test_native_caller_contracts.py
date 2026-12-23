@@ -33,7 +33,7 @@ LEDGER_GRANTED = ('commands/session_audit.md', 'commands/pr_ready.md',
                   'commands/pr_pipeline.md', 'commands/plan_check.md',
                   'commands/architecture_brainstorm_redteam.md')
 SNAPSHOT_COMMANDS = ('architecture_brainstorm_redteam', 'plan_check', 'pr_pipeline',
-                     'session_audit', 'structure_audit', 'rule_consistency')
+                     'session_audit', 'structure_audit')
 ROUND_STOP_OWNER = 'later_rounds.md'
 ROUND_LOOP_COMMANDS = ('commands/pr_pipeline.md',)
 

@@ -10,8 +10,11 @@ test_metrics_report_candidates.py; this file proves the consumers read the share
 Run: python3 .claude/tests/test_effort_status_one_constant.py
 """
 import importlib.util
+import json
 import os
 import sys
+import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,6 +23,7 @@ for path in (os.path.join(CLAUDE, "tools"), os.path.join(CLAUDE, "hooks")):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+import job_state  # noqa: E402
 import model_registry  # noqa: E402
 
 
@@ -52,27 +56,18 @@ class OneLadderTests(unittest.TestCase):
 
 
 class OneTerminalStatusTuple(unittest.TestCase):
-    def test_dispatch_table_reads_the_registry_terminal_status_tuple(self):
-        dt = load("dispatch_table_one_status", os.path.join("hooks", "dispatch_table.py"))
+    def test_every_reader_ends_a_run_on_the_registry_terminal_status_tuple(self):
         import dispatch_result
         registry = model_registry.WORKFLOW_TERMINAL_STATES
         self.assertEqual(set(registry), set(dispatch_result.WORKFLOW_TERMINAL_STATES))
         for status in registry:
-            self.assertTrue(dt.workflow_finished(status), status)
-        self.assertEqual(set(dt.DONE_STATES), set(registry))
-        self.assertTrue(set(dt.STOPPED_STATES) <= set(registry))
-
-
-class SafeEffortsIsANamedSubset(unittest.TestCase):
-    """SAFE_EFFORTS gates auto-approval of a fan-out job: ultra is outside it on purpose (it is the
-    costliest rung, and a job outside the set falls through to owner approval)."""
-
-    def test_safe_efforts_is_every_registry_rung_but_ultra(self):
-        sidecar = load("sidecar_dispatch_context_one_ladder",
-                       os.path.join("hooks", "sidecar_dispatch_context.py"))
-        registry = tuple(model_registry.EFFORT_ORDER)
-        self.assertIn("ultra", registry)
-        self.assertEqual(sidecar.SAFE_EFFORTS, frozenset(registry) - {"ultra"})
+            with tempfile.TemporaryDirectory() as folder:
+                run = os.path.join(folder, "subagents", "workflows", "wf_1")
+                os.makedirs(run)
+                os.makedirs(os.path.join(folder, "workflows"))
+                with open(os.path.join(folder, "workflows", "wf_1.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"status": status}, fh)
+                self.assertFalse(job_state.Workflow({"id": "wf_1", "dir": run, "at": time.time()}).live, status)
 
 
 if __name__ == "__main__":

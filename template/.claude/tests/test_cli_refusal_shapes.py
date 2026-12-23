@@ -147,7 +147,7 @@ def main():
                   names_shape, repr(refusal)))
     # The root parser serves every mode, so a usage error outside --rate states the mode list, never
     # --rate's own flags. Each of the two tools lists its own modes.
-    for tool, bad, mode in (("orchestration_metrics", ("--bogus",), "--pending"),
+    for tool, bad, mode in (("orchestration_metrics", ("--bogus",), "--archive"),
                             ("metrics_report", ("--pricier-pins", "not-a-number"), "--rollup")):
         modes = call(tool + ".py", *bad)
         modes_accepts, modes_example = shape_of(modes.stderr)

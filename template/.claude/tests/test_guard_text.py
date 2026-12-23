@@ -10,7 +10,6 @@ A live case runs the real tool on the real guard files for every shape and tier.
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -75,42 +74,13 @@ def run(tool, *args, env=None, spawned=False):
     if not spawned:
         code, out, err, _ = _hook_call.call(tool, "", env=env, argv=args, script=True)
         return code, out, err
-    r = subprocess.run([sys.executable, tool, *args], capture_output=True, timeout=30, env=env)
+    r = subprocess.run([sys.executable, tool, *args], capture_output=True, env=env)
     # Text-mode stdout on Windows writes CRLF; the delivered rails are compared as text.
     return (r.returncode, r.stdout.decode("utf-8").replace("\r\n", "\n"),
             r.stderr.decode("utf-8").replace("\r\n", "\n"))
 
 
 _ARG_VAR = re.compile(r"^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::?-([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))$")
-
-
-def launcher_arg(token, variables):
-    """One shell word of the launcher's guard_text.py call as the launcher passes it: a `$name`, `${name}` or
-    `${name:-default}` spelling resolves from `variables` by the variable's name; any other word is its text."""
-    match = _ARG_VAR.match(token)
-    if not match:
-        return token
-    braced, default, bare = match.groups()
-    name = braced or bare
-    if name in variables:
-        return variables[name]
-    return default if default is not None else token
-
-
-def profile_env(tier, ai_worker):
-    """An environment where this machine's tier and ai-worker registration read as planted."""
-    root = tempfile.mkdtemp(prefix="guard_text_profile_")
-    cfg = os.path.join(root, "cfg")
-    os.makedirs(os.path.join(cfg, "plugins"))
-    servers = {"ai-worker": {"command": "python"}} if ai_worker == "present" else {}
-    with open(os.path.join(cfg, ".claude.json"), "w", encoding="utf-8") as fh:
-        json.dump({"mcpServers": servers}, fh)
-    env = dict(os.environ, CLAUDE_CONFIG_DIR=cfg, SC_WORKDIR=os.path.join(root, "nowhere"),
-               WORKSTATION_PROFILE_PATH=os.path.join(root, "workstation_profile.json"))
-    if tier is not None:
-        with open(env["WORKSTATION_PROFILE_PATH"], "w", encoding="utf-8") as fh:
-            json.dump({"schema": 1, "local_tier": tier}, fh)
-    return env
 
 
 def main():
@@ -150,7 +120,7 @@ def main():
                           rc == 0 and out.startswith("[delegate rails — shape '%s', detailed tier" % guard)))
         rc, _, err = run(tool, "review", "loud")
         cases.append(("an unknown tier exits 2 with the legal set",
-                      rc == 2 and all(t in err for t in ("detailed", "condensed", "minimal", "none"))))
+                      rc == 2 and all(t in err for t in ("detailed", "condensed", "none"))))
         rc, _, err = run(tool, "review", "strict")
         cases.append(("a retired tier name exits 2", rc == 2))
         rc, _, err = run(tool, "review")
@@ -174,7 +144,7 @@ def main():
 
     # The `Your checks` line: the rails' one statement of the checks a job runs (harness plan S2, R16).
     cadence = {"slice": ["SLICE-ONE edited unit's proof", "SLICE-TWO"], "merge": ["MERGE-ONE"],
-               "close": ["CLOSE-ONE"], "wide": []}
+               "close": ["CLOSE-ONE"]}
     with tempfile.TemporaryDirectory(prefix="guard_text_cadence_") as tmp:
         tool = planted_cadence_tool(tmp, cadence)
         rc, out, _ = run(tool, "author", "detailed")
@@ -197,28 +167,12 @@ def main():
 
     live = []
     for shape in ("common", "survey", "review", "author"):
-        for tier in ("detailed", "condensed", "minimal"):
+        for tier in ("detailed", "condensed"):
             rc, out, err = run(TOOL, shape, tier)
             if rc != 0 or not out.startswith("[delegate rails — shape '%s', %s tier;" % (shape, tier)):
                 live.append("%s/%s rc=%d %s" % (shape, tier, rc, err.strip()[:80]))
     cases.append(("the real guards deliver every shape at every tier" + ("" if not live else ": " + "; ".join(live)),
                   not live))
-
-    # C7: the rails name a tool that a machine without ai-worker does not have, so the clause is
-    # rendered as the route that machine does have. Unknown (no profile, unreadable walk) keeps it.
-    for tier, ai_worker, label, ok in (
-        ("full", "absent", "an absent ai-worker renders the ai-worker clause as the local route",
-         lambda out: "mcp__ai-worker__" not in out and "bounded Read or a subagent" in out),
-        ("full", "present", "a present ai-worker keeps the clause's tool name",
-         lambda out: "mcp__ai-worker__read_files" in out and "bounded Read or a subagent" not in out),
-        (None, "present", "no profile keeps the clause's tool name",
-         lambda out: "mcp__ai-worker__read_files" in out),
-    ):
-        rc, out, _ = run(TOOL, "common", "detailed", env=profile_env(tier, ai_worker))
-        cases.append((label, rc == 0 and ok(out)))
-    rc, out, _ = run(TOOL, "common", "condensed", env=profile_env("full", "absent"))
-    cases.append(("the condensed tier's ai-worker clause is rendered the same way",
-                  rc == 0 and "mcp__ai-worker__" not in out and "bounded Read or a subagent" in out))
 
     sys.path.insert(0, os.path.dirname(TOOL))
     import adaptation
@@ -234,24 +188,14 @@ def main():
                   rc == 0 and all(form in gate_out for key in ("merge", "close")
                                   for form in live_cadence.get(key, []))))
 
-    import guard_text
-    redirected = []
-    guards = os.path.join(os.path.dirname(os.path.dirname(TOOL)), "guards")
-    for name in sorted(os.listdir(guards)):
-        if not name.endswith(".md"):
-            continue
-        path = os.path.join(guards, name)
-        with open(path, encoding="utf-8") as fh:
-            if "Read this file's `## condensed` section." not in fh.read():
-                continue
-        shape = name.split(".")[0]
-        rc, out, _ = run(TOOL, shape, "minimal")
-        if "Read this file" in out or guard_text._section(path, "condensed") not in out:
-            redirected.append(name)
-    cases.append(("a minimal section that points at another section delivers that section's text"
-                  + ("" if not redirected else ": " + ", ".join(redirected)), not redirected))
+    rc_old, old_out, _ = run(TOOL, "author", "minimal")
+    rc_new, new_out, _ = run(TOOL, "author", "condensed")
+    cases.append(("the retired `minimal` tier delivers the condensed rails",
+                  rc_old == 0 and rc_new == 0 and old_out == new_out))
+    rc_sec, sec_out, _ = run(TOOL, "--section", "author", "minimal")
+    cases.append(("--section maps the retired tier too", rc_sec == 0 and bool(sec_out.strip())))
 
-    # The launcher's call shape: lib/sidecar_common.sh passes the child's model as a third argument
+    # The command line's shape: the child's model is a third argument
     # so the isolated tiers get that model's registry driver notes after the rails. A planted
     # registry keeps the proof off the live roster.
     reg_dir = tempfile.mkdtemp()
@@ -293,7 +237,7 @@ def main():
 
     # Tier `auto` is the launcher's: the registry row's `railTier` for the model, the tier the native Workflow
     # route gives the same model (`workflow_provider_guard._rails_map`). The launcher names no tier of its own.
-    for model, want in (("claude-opus-5-5", "condensed"), ("claude-fable-5-2", "minimal"),
+    for model, want in (("claude-opus-5-5", "condensed"), ("claude-fable-5-2", "condensed"),
                         ("claude-sonnet-5-5", "detailed"), ("no-such-model-9", "detailed")):
         rc_a, auto_out, _ = run(TOOL, "review", "auto", model)
         rc_e, explicit, _ = run(TOOL, "review", want, model)
@@ -301,18 +245,6 @@ def main():
                       rc_a == 0 and ("%s tier; home:" % want) in auto_out and auto_out == explicit))
     rc_n, _, err_n = run(TOOL, "review", "auto")
     cases.append(("tier auto without a model exits 2 naming the missing model", rc_n == 2 and "model" in err_n))
-
-    # Caller contract: run the invocation lib/sidecar_common.sh actually writes, so an argument
-    # added on either side of the shell/Python boundary fails here instead of at dispatch.
-    common = os.path.join(os.path.dirname(os.path.dirname(TOOL)), "scripts", "lib", "sidecar_common.sh")
-    with open(common, encoding="utf-8") as fh:
-        calls = [shlex.split(line.split('tools/guard_text.py"', 1)[1].split(">", 1)[0])
-                 for line in fh if 'tools/guard_text.py"' in line]
-    variables = {"shape": "review", "SC_SHAPE": "review", "SC_MODEL": "vendor-noted-1"}
-    argv = [[launcher_arg(token, variables) for token in call] for call in calls]
-    results = [run(TOOL, *args, env=env) for args in argv]
-    cases.append(("every guard_text.py call in sidecar_common.sh runs clean (%d found)" % len(argv),
-                  bool(argv) and all(rc == 0 and "PLANTED-NOTE" in out for rc, out, _ in results)))
 
     rc_nq, out_nq, _ = run(TOOL, "survey", "detailed", "vendor-plain-1", env=env)
     cases.append(("survey detailed output contains the no-questions line",

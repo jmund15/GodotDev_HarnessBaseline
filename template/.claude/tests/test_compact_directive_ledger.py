@@ -25,7 +25,6 @@ import _hook_call
 import _settings_probe
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
-from sidecar_launch import git_bash  # noqa: E402
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -33,6 +32,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK = os.path.join(HERE, "..", "hooks", "compact_directive_ledger.py")
 sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
 import compact_directive_ledger as ledger_hook  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+import _hook_entry  # noqa: E402
 SID = "beef5678-0000-4000-8000-ledgerproof"
 DIRECTIVE = "Drive the harness optimization directive to completion; session end only when nothing is left."
 LONG = "Long owner message. " + "detail " * 400 + "TAIL-MARKER"
@@ -232,7 +233,10 @@ def compact_bloat_cases():
                   "unchanged" in instructions and "recovery command" in instructions
                   and "new or changed" in instructions))
     with tempfile.TemporaryDirectory() as tmp:
-        transcript = write_transcript(tmp, captured, "captured")
+        # The recorded summary names its stored section as an older ask did; renamed to the one the ask carries now.
+        stored = json.loads(json.dumps(captured).replace("**Pending ratings**", "**Pending Tasks**"))
+        summaries = [row["message"]["content"] for row in stored if row.get("isCompactSummary")]
+        transcript = write_transcript(tmp, stored, "captured")
         payload = {"hook_event_name": "PreCompact", "session_id": "captured",
                    "transcript_path": str(transcript)}
         out, crashed = run_hook(tmp, payload)
@@ -240,16 +244,16 @@ def compact_bloat_cases():
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         cases.append(("the real-format run provides a section-scoped recovery command",
                       not crashed and "--show-summary" in out and digest in out
-                      and "'Pending ratings'" in out))
+                      and "'Pending Tasks'" in out))
         env = dict(os.environ, PYTHONIOENCODING="utf-8")
         env.pop("CLAUDE_CODE_SIDECAR_PROMPT_FILE", None)
-        command = [sys.executable, HOOK, "--show-summary", str(transcript), digest, "Pending ratings"]
+        command = [sys.executable, HOOK, "--show-summary", str(transcript), digest, "Pending Tasks"]
         result = subprocess.run(command, input="{}", capture_output=True, text=True, encoding="utf-8", env=env)
-        expected = text[text.index("**Pending ratings**"):].rstrip()
-        cases.append(("the recovery command returns the captured outcomes and reasons verbatim, not other sections",
+        expected = text[text.index("**Pending Tasks**"):].rstrip()
+        cases.append(("the recovery command returns the captured section verbatim, not other sections",
                       result.returncode == 0 and "Traceback" not in result.stderr
                       and result.stdout.rstrip() == expected and "**Owner directives**" not in result.stdout))
-        for args in (("0" * 64, "Pending ratings"), (digest, "Missing section"), ("not-a-hash", "Pending ratings")):
+        for args in (("0" * 64, "Pending Tasks"), (digest, "Missing section"), ("not-a-hash", "Pending Tasks")):
             result = subprocess.run([sys.executable, HOOK, "--show-summary", str(transcript), *args],
                                     input="{}", capture_output=True, text=True, encoding="utf-8", env=env)
             cases.append((f"summary recovery rejects an unknown selector or section: {args[0][:8]} {args[1]}",
@@ -276,7 +280,7 @@ def whole_in_anchor(tmp, transcript, session):
     out, ok = "", True
     for args in (["--opening"], []):
         r = subprocess.run([sys.executable, ANCHOR_HOOK, *args], input=json.dumps(payload).encode("utf-8"),
-                           capture_output=True, env=env, timeout=120)
+                           capture_output=True, env=env)
         out += (r.stdout or b"").decode("utf-8", errors="replace")
         ok = ok and r.returncode == 0
     digest = ledger_hook.anchor._digest()
@@ -383,8 +387,6 @@ def main():
         cases.append(("exact syntax a denial or a usage print taught is kept in full",
                       "a denial or a usage print" in out))
         cases.append(("a hook-gated read is never carried as done", "compaction resets" in out))
-        cases.append(("only consumed and unrated dispatches are listed, with their outcome",
-                      "Pending ratings" in out and "not yet rated" in out))
 
         # Facts the summarizer misstated in 5 of 30 compactions ("reply not yet sent" after it was sent),
         # read from the transcript instead: the last messages the owner saw and the jobs still running.
@@ -544,19 +546,17 @@ def main():
 
         project = Path(HERE).parents[1]
         settings = _settings_probe.settings(project / ".claude")
-        registered = [hook.get("command") for group in settings.get("hooks", {}).get("PreCompact", [])
+        registered = [_hook_entry.line(hook) for group in settings.get("hooks", {}).get("PreCompact", [])
                       for hook in group.get("hooks", [])]
         cases.append(("settings registers the ledger in PreCompact", COMMAND in registered))
         rc, reg_out, reg_err = 1, "", "not registered"
         if COMMAND in registered:
-            # Git Bash, as Claude Code runs hooks; a bare "bash" from Windows Python can resolve to WSL.
-            bash = os.environ.get("CLAUDE_CODE_GIT_BASH_PATH") or git_bash()
             env = dict(os.environ, CLAUDE_PROJECT_DIR=project.as_posix(), PYTHONIOENCODING="utf-8")
             env.pop("CLAUDE_CODE_SIDECAR_PROMPT_FILE", None)
-            result = subprocess.run([bash, "-lc", COMMAND], input=json.dumps(payload), capture_output=True,
-                                    text=True, encoding="utf-8", errors="replace", env=env, timeout=120)
+            result = subprocess.run(_hook_entry.argv({"command": COMMAND}, project), input=json.dumps(payload), capture_output=True,
+                                    text=True, encoding="utf-8", errors="replace", env=env)
             rc, reg_out, reg_err = result.returncode, result.stdout or "", result.stderr or ""
-        cases.append(("the exact registered command runs through bash",
+        cases.append(("the exact registered command runs",
                       rc == 0 and "Traceback" not in reg_err and "U1 ·" in reg_out))
 
     with tempfile.TemporaryDirectory() as tmp2:

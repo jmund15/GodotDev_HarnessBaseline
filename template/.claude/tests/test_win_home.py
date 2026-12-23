@@ -44,7 +44,7 @@ def ps_start(script, env, cwd):
 
 def ps_folder(env, cwd):
     p = ps_start(FOLDER, env, cwd)
-    return p.communicate(timeout=60)[0].strip()
+    return p.communicate()[0].strip()
 
 
 def cache_files(work):
@@ -108,7 +108,7 @@ def live_leak_case(tmp):
         os.makedirs(work)
         runs[label] = (ps_start(LEAK, make(home), work), work)
     for p, _ in runs.values():
-        p.communicate(timeout=120)
+        p.communicate()
     bare, fixed = cache_files(runs["bare"][1]), cache_files(runs["fixed"][1])
     check("control: a bare planted USERPROFILE writes the module cache into the spawn's cwd",
           any(f.endswith("ModuleAnalysisCache") for f in bare), bare)

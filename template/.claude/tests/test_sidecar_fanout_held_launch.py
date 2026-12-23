@@ -19,6 +19,7 @@ Run: python3 .claude/tests/test_sidecar_fanout_held_launch.py
 """
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -29,6 +30,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import review_panel
 import sidecar_fanout as sf
 
 TMP = Path(tempfile.mkdtemp(prefix='sf_held_'))
@@ -81,21 +83,21 @@ def job(**extra):
                  'promptFile': str(PROMPT)}, **extra)
 
 
+def fanout_into(out, ident, labels):
+    """The inventory another fan-out writes into `out` when it starts `labels`: all a held one has to read."""
+    (Path(out) / ('fanout-%s.inventory.json' % ident)).write_text(json.dumps(
+        {'schemaVersion': 1, 'fanoutId': ident, 'fanoutProcess': '2026-12-22T00:00:00Z pid=1',
+         'jobs': [{'label': label, 'recordPath': str(Path(out) / (label + '.record.json'))} for label in labels]}),
+        encoding='utf-8')
+
+
 class LaunchCancelled(unittest.TestCase):
     """A held wave's pending launch dies with the launch it belongs to."""
 
-    def setUp(self):
-        sf._LAUNCH.update(jobs=None, call=None, claimed_at=None)
-
-    def tearDown(self):
-        sf._LAUNCH.update(jobs=None, call=None, claimed_at=None)
-
-    def run_job(self, inject=None, argv_extra=('-X',)):
+    def run_job(self, inject=None, argv_extra=('-X',), before=None):
         out = Path(tempfile.mkdtemp(prefix='held_', dir=TMP))
-        jobs = out / 'jobs.json'
-        jobs.write_text('{}', encoding='utf-8')
-        sf.write_launch_intent(out, 'toolu-old', 'sess', ['fb'], jobs)
-        time.sleep(0.02)  # a later intent must carry a later `at`
+        if before is not None:
+            before(out)
         marker = out / 'launched'
         argv = [sys.executable, 'launcher.sh', '-l', 'fb', '-R', str(out / 'fb.record.json'),
                 '-P', str(out / 'fb.stream'), *argv_extra]
@@ -106,43 +108,34 @@ class LaunchCancelled(unittest.TestCase):
             marker.write_text('x', encoding='utf-8')
             return 0
 
-        def supervised(label, child, env=None, argv=None):
+        def held(*_args):  # the fingerprint taken before the launch: the last point a newer call can land before it
             if inject is not None:
-                inject(out, jobs)
-            return child()
+                inject(out)
 
-        def admitted(label, child, env=None, argv=None):  # run_jobs calls supervised_launch with keywords
-            return supervised(label, child, env, argv)
-
-        sf._LAUNCH.update(jobs=str(jobs), call=None, claimed_at=None)
         with patch.object(sf.subprocess, 'call', side_effect=call), \
-                patch.object(sf, 'supervised_launch', admitted), \
                 patch.object(sf, '_wait_detached', return_value=(0, False)), \
-                patch.object(sf, 'freeze_fingerprint', return_value=None), \
+                patch.object(sf, 'freeze_fingerprint', side_effect=held), \
                 contextlib.redirect_stderr(io.StringIO()):
             result = sf.run_jobs([('fb', argv, str(out / 'fb.out.json'))], 1, out)
+        own = [p for p in out.glob('fanout-*.inventory.json') if p.name != 'fanout-newer.inventory.json'
+               and p.name != 'fanout-older.inventory.json']
+        self.row = json.loads(own[0].read_text(encoding='utf-8'))['jobs'][0]
         return result['fb'], marker.exists(), seen
 
-    def test_a_newer_launch_of_the_same_jobs_file_cancels_the_held_launch(self):
-        def newer(out, jobs):
-            sf.write_launch_intent(out, 'toolu-new', 'sess', ['fb'], jobs)
-        result, launched, seen = self.run_job(inject=newer)
-        self.assertFalse(launched, "a newer launch intent must cancel the held job's launch")
+    def test_a_newer_fan_out_naming_the_job_cancels_the_held_launch(self):
+        result, launched, _seen = self.run_job(inject=lambda out: fanout_into(out, 'newer', ['fb']))
+        self.assertFalse(launched, "a newer fan-out of this job must cancel the held launch")
         self.assertEqual(result.get('exit'), None)
-        self.assertIn('superseded', str(result.get('error') or ''))
-        self.assertIn('toolu-new', str(result.get('error') or ''))
+        self.assertEqual(result.get('supersededBy'), 'newer')
+        self.assertIn('newer', str(result.get('error') or ''))
+        self.assertIn('newer', self.row.get('refused', ''), "the caller that waits for admission reads why from the row")
 
-    def test_an_intent_for_another_jobs_file_or_label_cancels_nothing(self):
-        def other_jobs(out, jobs):
-            sf.write_launch_intent(out, 'toolu-new', 'sess', ['fb'], out / 'other-jobs.json')
-        result, launched, _seen = self.run_job(inject=other_jobs)
-        self.assertTrue(launched, "another jobs file's intent names no launch of this one")
+    def test_an_older_fan_out_or_another_label_cancels_nothing(self):
+        result, launched, _seen = self.run_job(before=lambda out: fanout_into(out, 'older', ['fb']))
+        self.assertTrue(launched, "a fan-out that was here first is the one this launch replaces")
         self.assertEqual(result.get('exit'), 0)
-
-        def other_label(out, jobs):
-            sf.write_launch_intent(out, 'toolu-new', 'sess', ['other'], jobs)
-        _result, launched, _seen = self.run_job(inject=other_label)
-        self.assertTrue(launched, "an intent for a disjoint label cancels nothing")
+        _result, launched, _seen = self.run_job(inject=lambda out: fanout_into(out, 'newer', ['other']))
+        self.assertTrue(launched, "a newer fan-out of other labels cancels nothing")
 
     def test_an_interrupted_driver_abandons_a_job_it_is_still_holding(self):
         """A stop reaches the driver as an interrupt; the held worker must not wake at the reset and launch."""
@@ -192,7 +185,6 @@ class LaunchCancelled(unittest.TestCase):
             return real_join(thread, timeout)
 
         with patch.object(sf.subprocess, 'call', side_effect=call), \
-                patch.object(sf, 'supervised_launch', lambda l, child, e=None, a=None: child()), \
                 patch.object(sf, '_wait_detached', return_value=(0, False)), \
                 patch.object(sf, 'freeze_fingerprint', return_value=None), \
                 patch.object(threading.Thread, 'join', join), \
@@ -319,6 +311,17 @@ class ClosedWindowAdmission(unittest.TestCase):
         self.assertEqual(verdict.kind, "launch", said)
         self.assertEqual(waves.plan_of("j0"), FIT)
 
+    def test_a_job_moved_off_a_refusing_plan_is_charged_to_its_new_one(self):
+        """No job of the fan-out was placed on the new plan, so nothing had read it before the move."""
+        waves, said = self.waves({"j0": sf.Slot(FLOOR, self.SIG, (FIT, FLOOR))},
+                                 {FIT: reading(FIT, 20, long_used=0), FLOOR: reading(FLOOR, 20, long_used=0)})
+        waves.pace()
+        self.assertEqual((waves.decide("j0").kind, waves.plan_of("j0")), ("launch", FLOOR), said)
+        waves.moved("j0", FIT)
+        self.assertEqual(waves.states[FLOOR].flying, {})
+        reserve = waves.states[FIT].reserve()
+        self.assertTrue(reserve and all(points > 0 for points in reserve.values()), reserve)
+
     def test_a_closed_plan_with_no_future_reset_still_stops_a_named_job(self):
         waves, said = self.waves({"j0": sf.Slot(FLOOR, self.SIG, ())},
                                  {FLOOR: self.closed(FLOOR, resets_in=-60)})
@@ -365,20 +368,16 @@ class FoldPlaced(unittest.TestCase):
 
     def fold_args(self, **extra):
         import types
-        args = types.SimpleNamespace(fold_alias='h-exec', fold_effort='high', fold_plan=None,
+        args = types.SimpleNamespace(fold_alias='h-exec', fold_effort='high',
                                      fold='.claude/commands/agents/review_fold.md')
         for key, value in extra.items():
             setattr(args, key, value)
         return args
 
     def test_a_fold_is_not_named_onto_the_plan_its_seats_paid(self):
-        spec = sf.fold_probe(self.fold_args(), [{'plan': FIT}, {'plan': FIT}], DATA)
+        spec = review_panel.fold_probe(self.fold_args(), [{'plan': FIT}, {'plan': FIT}], DATA)
         self.assertNotIn('plan', spec, "the fold's payer is a preference the capacity check must place")
-        self.assertEqual(sf.fold_payer(self.fold_args(), [{'plan': FIT}, {'plan': FIT}], DATA), FIT)
-
-    def test_an_owner_named_fold_plan_stays_named(self):
-        spec = sf.fold_probe(self.fold_args(fold_plan=FLOOR), [{'plan': FIT}], DATA)
-        self.assertEqual(spec.get('plan'), FLOOR)
+        self.assertEqual(review_panel.fold_payer(self.fold_args(), [{'plan': FIT}, {'plan': FIT}], DATA), FIT)
 
     def test_a_preferred_plan_that_fits_is_picked_and_the_others_remain_spares(self):
         readings = {FIT: reading(FIT, 20), FLOOR: reading(FLOOR, 40)}
@@ -407,7 +406,7 @@ class FoldPlaced(unittest.TestCase):
         sf.PLACED.clear()
         with patch.object(sf.provider_bands, 'read_capacity', reader(readings)):
             sf.plan_job(dict(job(), label='review-fold-0', alias='h-exec'),
-                        DATA, TMP, False, prefer=FLOOR)
+                        DATA, TMP, prefer=FLOOR)
         self.assertTrue(sf.FALLBACKS.get('review-fold-0'), "a capacity-refused fold launch needs a spare")
 
 

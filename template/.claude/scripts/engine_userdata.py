@@ -1,13 +1,45 @@
-"""Resolve agent-owned engine data; shared by shell, PowerShell and MCP launchers."""
+"""Resolve agent-owned engine data; shared by shell, PowerShell and MCP launchers.
+
+With --engine it first refuses an engine whose version is not the one the project's csproj pins, because a Godot of
+another version rewrites the project's files when it opens it."""
 import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shlex
+import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from cli_usage import usage
+
+
+SDK_PIN = re.compile(r'Godot\.NET\.Sdk/(\d+)\.(\d+)(?:\.(\d+))?')
+
+
+def _reported_version(engine):
+    try:
+        done = subprocess.run([str(engine), '--version'], capture_output=True, text=True, encoding='utf-8',
+                              errors='replace', timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    return done.stdout
+
+
+def require_project_engine(project, engine, ask=_reported_version):
+    """Raise ValueError unless `engine` is the version a csproj in `project` pins. A folder that pins none takes any."""
+    pins = [m for path in sorted(Path(project).glob('*.csproj'))
+            if (m := SDK_PIN.search(path.read_text(encoding='utf-8', errors='replace')))]
+    if not pins:
+        return
+    want = '.'.join(part or '0' for part in pins[0].groups())
+    found = re.search(r'^(\d+)\.(\d+)(?:\.(\d+))?\.', ask(engine), re.M)
+    have = '.'.join(part or '0' for part in found.groups()) if found else ''
+    if have != want:
+        raise ValueError(f'this project pins Godot {want}, and this machine\'s engine is {have or "unreadable"} ({engine}). '
+                         f'Opening the project would rewrite its files. Install Godot {want} and point GODOT_BIN at it '
+                         '(/workstation_setup, toolchain step T2).')
 
 
 def isolation(repo, env=None, platform=None):
@@ -37,8 +69,12 @@ def main():
     parser = argparse.ArgumentParser(description=usage(__doc__), formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--repo', required=True)
     parser.add_argument('--shell', action='store_true')
+    parser.add_argument('--engine', help='refuse this engine unless the project pins its version')
+    parser.add_argument('--project', help='the project the engine opens (default: --repo)')
     args = parser.parse_args()
     try:
+        if args.engine:
+            require_project_engine(args.project or args.repo, args.engine)
         values = isolation(args.repo)
     except ValueError as error:
         parser.exit(1, f'engine_userdata: {error}\n')

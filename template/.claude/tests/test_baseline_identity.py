@@ -18,7 +18,10 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _case_pool import every_test  # noqa: E402
 from _git_fixture import git as _git, init_repo as _init_repo, scratch  # noqa: E402
+import _git_fixture  # noqa: E402
+from _hook_call import copy_repo  # noqa: E402
 
 IDENTITY = Path(__file__).resolve().parents[1] / "tools" / "baseline_identity.py"
 
@@ -89,6 +92,13 @@ def test_scan_changed_hits_abbreviation() -> None:
     diff = _diff_add("a.md", 1, [f"the {_ABBREV} token"])
     hits = identity.scan_changed(diff, profile)
     assert any(h.token_kind == "abbreviation" for h in hits), [h.to_dict() for h in hits]
+
+
+def test_scan_changed_hits_a_lowercase_abbreviation_at_either_edge_of_a_line() -> None:
+    profile = _fixture_profile()
+    diff = _diff_add("a.md", 1, ["plain text", f"{_ABBREV.lower()} opens", f"ends in {_ABBREV.lower()}", "plain text"])
+    hits = [h.line for h in identity.scan_changed(diff, profile) if h.token_kind == "abbreviation"]
+    assert hits == [2, 3], hits
 
 
 def test_scan_changed_hits_concatenation() -> None:
@@ -645,7 +655,7 @@ def _push_env() -> dict:
 
 def _push(clone: Path, *args: str) -> tuple[int, str]:
     proc = subprocess.run(["git", "push", *args], cwd=clone, env=_push_env(),
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
     return proc.returncode, proc.stdout + proc.stderr
 
 
@@ -663,8 +673,7 @@ def _identify(clone: Path) -> None:
     _git(clone, "config", "user.email", "fixture@example.invalid")
 
 
-def _shared_fixture(path: Path) -> tuple[Path, Path]:
-    """A shared bare remote holding the digest list, and the clone `ensure_baseline` makes of it for a consumer."""
+def _build_shared(path: Path) -> None:
     import baseline_sync
 
     seed = path / "seed"
@@ -680,6 +689,14 @@ def _shared_fixture(path: Path) -> tuple[Path, Path]:
     clone = root / ".claude" / ".cache" / "baseline-repo"
     _identify(clone)
     _git(clone, "checkout", "-q", "main")
+
+
+def _shared_fixture(path: Path) -> tuple[Path, Path]:
+    """A shared bare remote holding the digest list, and the clone `ensure_baseline` makes of it for a consumer:
+    built once, copied per case."""
+    copy_repo(_git_fixture.built("baseline_identity.shared", _build_shared), path)
+    remote, clone = path / "remote.git", path / "consumer" / ".claude" / ".cache" / "baseline-repo"
+    _git(clone, "remote", "set-url", "origin", str(remote))
     return remote, clone
 
 
@@ -771,47 +788,7 @@ def test_consumer_hook_scans_only_a_push_to_the_shared_repo() -> None:
 
 
 def main() -> int:
-    cases = [
-        test_scan_changed_hits_abbreviation,
-        test_scan_changed_hits_concatenation,
-        test_scan_changed_hits_home_forward_slash,
-        test_scan_changed_hits_home_posix,
-        test_scan_changed_hits_subsystem_id,
-        test_scan_changed_hits_declared_type_name,
-        test_hit_id_shape,
-        test_scan_changed_misses_near_miss_abbreviation,
-        test_scan_changed_misses_generic_word,
-        test_scan_changed_misses_short_type_name,
-        test_build_profile_excludes_single_word_subsystem_id,
-        test_build_profile_excludes_single_word_type_name,
-        test_build_profile_includes_compound_type_name_absent_from_template_tree,
-        test_build_profile_excludes_compound_type_name_present_in_template_tree,
-        test_scan_changed_ignores_removed_lines,
-        test_scan_changed_hits_added_line_with_no_file_header,
-        test_scan_tree_hits_planted_tokens_across_kinds,
-        test_scan_tree_exits_on_missing_digests_file,
-        test_scan_tree_exits_on_unparseable_digests_file,
-        test_scan_tree_exits_on_empty_kind_list_with_nonzero_count,
-        test_digest_command_replaces_only_its_own_source,
-        test_scan_changed_hits_bare_contributor_home_token,
-        test_build_profile_excludes_short_home_user_as_bare_token,
-        test_digest_command_honors_explicit_subsystems_path,
-        test_build_profile_for_repo_raises_on_zero_row_subsystems_file,
-        test_digest_command_abbrev_flag_used_when_lock_has_none,
-        test_digest_command_lock_abbreviations_win_over_abbrev_flag,
-        test_parse_subsystems_yaml_reads_id_and_paths,
-        test_collect_type_names_reads_record_struct_name_and_skips_comment_lines,
-        test_pinned_template_tokens_reads_the_source_it_is_given_and_opens_no_other,
-        test_scan_changed_hits_a_stored_digest_the_live_profile_lacks,
-        test_build_profile_for_repo_carries_the_stored_digests_at_the_pin,
-        test_push_from_the_shared_clone_blocks_an_added_line_and_names_it,
-        test_push_blocks_a_line_a_later_commit_removed,
-        test_push_blocks_a_commit_message_naming_the_machine_user_or_a_session,
-        test_push_blocks_a_new_file_path_and_a_tag_message,
-        test_push_allows_clean_commits_a_merge_of_public_history_and_a_delete,
-        test_push_fails_closed_without_a_digest_list,
-        test_consumer_hook_scans_only_a_push_to_the_shared_repo,
-    ]
+    cases = every_test(globals())
     failures = []
     for case in cases:
         try:

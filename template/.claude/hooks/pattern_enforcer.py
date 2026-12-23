@@ -94,11 +94,10 @@ def check_code_patterns(content: str, file_path: str = "") -> tuple[bool, str]:
 # --- [Tool] cascade enforcement (Tool Attribute Audit policy: blanket-on-Resources) ---
 # A [GlobalClass] Resource MUST be [Tool] — otherwise the editor loads instances as bare
 # Godot.Resource and the auto-generated setter throws InvalidCastException. This is the
-# edit-time half of the gate; the project-wide static detector + headless-import gate
+# edit-time half of the gate (`fixes` adds it); the project-wide static detector + headless-import gate
 # (in /regression_gate via tool_cascade_audit.py) are the authoritative backstops.
 _TOOL_TOK = re.compile(r"(?<![A-Za-z_])Tool(?![A-Za-z_])")
 _GC_TOK = re.compile(r"(?<![A-Za-z_])GlobalClass(?![A-Za-z_])")
-_ATTR_LINE = re.compile(r"^\s*\[")
 _CLASS_DECL = re.compile(
     r"^\s*(?:public|internal|private|protected|abstract|sealed|static|partial|new|file|\s)*"
     r"\b(?:class|record)\s+([A-Za-z_]\w*)\s*(<[^>{]*>)?\s*:\s*([^{]+)")
@@ -133,51 +132,6 @@ def _first_base(base_str: str) -> str:
         else:
             cur.append(ch)
     return "".join(cur).split("<")[0].strip().split(".")[-1].strip()
-
-
-def check_tool_cascade(content: str, file_path: str) -> tuple[bool, str]:
-    """Flag a [GlobalClass] Resource declaration that is missing [Tool]."""
-    norm = file_path.replace("\\", "/")
-    if not norm.endswith(".cs"):
-        return False, ""
-    # Jmodot is a black-box framework (paired-PR only); Tests are throwaway fixtures.
-    if ("/Jmodot/" in norm or "/Tests/" in norm or "/addons/" in norm
-            or harness_tail(norm) is not None):
-        return False, ""
-    resource_classes = _load_resource_classes()
-    lines = content.split("\n")
-    for i, ln in enumerate(lines):
-        m = _CLASS_DECL.match(ln)
-        if not m:
-            continue
-        if m.group(2):  # generic class — Godot can't register/serialize it as [Tool]/.tres
-            continue
-        name = m.group(1)
-        base = _first_base(m.group(3))
-        if not (base == "Resource" or base in resource_classes):
-            continue
-        # Scan the attribute block directly above for [GlobalClass] / [Tool].
-        has_gc = has_tool = False
-        j = i - 1
-        while j >= 0:
-            up, s = lines[j], lines[j].strip()
-            if _ATTR_LINE.match(up):
-                has_gc = has_gc or bool(_GC_TOK.search(up))
-                has_tool = has_tool or bool(_TOOL_TOK.search(up))
-                j -= 1
-            elif s == "" or s.startswith(("//", "/*", "*")):
-                j -= 1
-            else:
-                break
-        if has_gc and not has_tool:
-            return True, (
-                f"BLOCKED (rules/csharp_patterns.md): [GlobalClass] Resource '{name}' (: {base}) is missing [Tool]. "
-                "Godot's [Tool] cascade requires every [GlobalClass] Resource to be [Tool] — "
-                "otherwise the editor loads instances as bare Godot.Resource and the "
-                "auto-generated setter throws InvalidCastException at load. "
-                "Use: [GlobalClass, Tool]. (Policy: Tool Attribute Audit; full detector: "
-                ".claude/hooks/tool_cascade_audit.py)")
-    return False, ""
 
 
 _NON_CODE = re.compile(r'//[^\n]*|/\*.*?\*/|@"(?:""|[^"])*"|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.S)
@@ -239,22 +193,14 @@ def _content_fix(input_data):
     content = ti.get(key, '')
     path = ti.get('file_path', '')
     fixed, notes = fixes(content, path)
-    updated = dict(ti, **{key: fixed}) if fixed != content else None
-    if tool == 'Edit' and path.lower().endswith('.cs'):
-        try:
-            with open(path, encoding='utf-8') as handle:
-                original = handle.read()
-            old = ti.get('old_string', '')
-            count = original.count(old) if old else 0
-            if count and (count == 1 or ti.get('replace_all')):
-                candidate = original.replace(old, content, -1 if ti.get('replace_all') else 1)
-                corrected, full_notes = fixes(candidate, path)
-                if corrected != candidate:
-                    updated = dict(ti, old_string=original, new_string=corrected, replace_all=False)
-                    notes = full_notes
-        except OSError:
-            pass
-    return updated, notes
+    if tool == 'Edit' and fixed != content:
+        # A line the Edit only quotes back from old_string is not one the agent wrote.
+        quoted = set(ti.get('old_string', '').splitlines())
+        fixed = ''.join(was if was.rstrip('\r\n') in quoted else now
+                        for was, now in zip(content.splitlines(True), fixed.splitlines(True)))
+    if fixed == content:
+        return None, []
+    return dict(ti, **{key: fixed}), notes
 
 
 def _edit_is_editor_only(file_path: str, old_string: str, replace_all) -> bool:

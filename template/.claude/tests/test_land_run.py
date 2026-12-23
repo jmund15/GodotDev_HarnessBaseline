@@ -133,7 +133,7 @@ def land(work, sha, branch, env=None):
     open(no_identity, "a").close()
     env = dict(os.environ if env is None else env, GIT_CONFIG_GLOBAL=no_identity)
     p = subprocess.run(["pwsh", "-NoProfile", "-File", os.path.join(work, ".claude", "scripts", "land_run.ps1"),
-                        "-Sha", sha, "-Branch", branch], cwd=work, capture_output=True, text=True, timeout=120,
+                        "-Sha", sha, "-Branch", branch], cwd=work, capture_output=True, text=True,
                        env=env)
     return p.returncode, p.stdout + p.stderr
 

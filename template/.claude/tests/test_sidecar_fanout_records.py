@@ -4,14 +4,9 @@ run on disk. `-P <label>.stream` and the captured `<label>.out.json` were byte-i
 stream-json job (observed 2026-09-13: three pairs at 3.85 MB / 3.29 MB / 1.63 MB under
 `.claude/scratch/harness-ad6ec4-finish-records/`).
 
-`.claude/scripts/lib/sidecar_common.sh` shows which file the archival readers actually need:
-`sc_resume_loop`'s classifier (`sc_run_watched` -> `$OUTPUT` -> `sidecar_resume_check.py` on stdin)
-and `sc_write_record`'s `-R` record are BOTH built from the launcher's own final stdout, never
-re-read from the `-P` path on disk. That same stdout is exactly what Python's `subprocess.call`
-redirect captures into `<label>.out.json` (`tools/ladder_ingest.py`'s documented deliverable). The
-`-P` stream's only job is a LIVE one -- the stall watchdog's mtime check and a human tailing a
-running job (`reference/sidecar_dispatch.md` "-P <file> live progress stream (then send stdout to
-/dev/null)"). Once the child exits, a second full copy earns nothing.
+The runner builds its record from the child's final stdout, which the fan-out captures into `<label>.out.json`
+(`tools/ladder_ingest.py`'s documented deliverable). The `-P` stream's only job is a LIVE one: the stall check and a human
+tailing a running job. Once the child exits, a second full copy earns nothing.
 
 A fake launcher plays the same -P/stdout tee a real one does: it writes matching content to BOTH
 the -P path and its own stdout, so `sf.run_jobs` exercises the real post-exit code path.
@@ -126,50 +121,73 @@ case("a job with no -P stream does not crash the post-run bounding step",
              and _read(_out_nop) == STREAM_BODY)
 
 
-def memory_retry(detached=False):
+def the_runner_alone_waits_for_memory():
+    """The detached runner waits for room itself (`job_runner.wait_for_room`), so the fan-out starts each launch once
+    and no memory step of its own; a 12 that reaches it is a wait that hit its `-T` bound, and ends the job."""
     from pathlib import Path
     from unittest.mock import patch
-    import launch_memory
-    folder = Path(TMP) / ('memory-detached' if detached else 'memory'); folder.mkdir()
-    stub = folder / 'stub.py'
-    stub.write_text("import sys\nfrom pathlib import Path\np=Path(sys.argv[1])\n"
-                    "n=int(p.read_text())+1 if p.exists() else 1\np.write_text(str(n))\n"
-                    "if '-X' in sys.argv:\n"
-                    " r=Path(sys.argv[sys.argv.index('-R')+1])\n"
-                    " assert not Path(str(r)+'.exit').exists()\n"
-                    " Path(str(r)+'.exit').write_text('12' if n == 1 else '0')\n"
-                    " Path(str(r)+'.out').write_text('done')\n"
-                    " sys.exit(0)\n"
-                    "print('done')\nsys.exit(12 if n == 1 else 0)\n", encoding='utf-8')
-    events = []
-    real_call = sf.subprocess.call
-    def launch(*a, **kw):
-        events.append('launch')
-        return real_call(*a, **kw)
-    def wait(argv, **kw):
-        events.append('wait')
-        assert argv[-2:] == ['--label', 'memory']
-        assert launch_memory.main(argv[2:]) == 0
-        import subprocess
-        return subprocess.CompletedProcess(argv, 0)
-    with patch.dict(os.environ, {'LAUNCH_MIN_COMMIT_GIB': '0', 'LAUNCH_MIN_PHYSICAL_GIB': '0'}), \
-            patch.object(sf.subprocess, 'call', launch), patch.object(sf.subprocess, 'run', wait):
-        argv = [sys.executable, str(stub), str(folder / 'count')]
-        if detached:
-            argv += ['-X', '-R', str(folder / 'memory.record.json')]
-        result = sf.run_jobs([('memory', argv, str(folder / 'out.json'))], 1, folder)['memory']
-    if detached:
-        import json
-        old = folder / 'memory.record.json.exit'
-        new = folder / 'memory.attempt2.record.json.exit'
-        inventory = json.loads(next(folder.glob('*.inventory.json')).read_text())
-        assert old.read_text() == '12' and new.read_text() == '0'
-        assert inventory['jobs'][0]['recordPath'] == os.path.abspath(str(new).removesuffix('.exit'))
-    return result['exit'] == 0 and events == ['wait', 'launch', 'wait', 'launch']
+    folder = Path(TMP) / "memory"; folder.mkdir()
+    stub = folder / "stub.py"
+    stub.write_text("import sys\nfrom pathlib import Path\n"
+                    "r=sys.argv[sys.argv.index('-R')+1]\n"
+                    "Path(r+'.pid').write_text('claimed')\n"
+                    "code=0 if '.attempt' in r else 12  # a relaunch ends, so a retrying fan-out fails here, not hangs\n"
+                    "Path(r+'.journal.jsonl').write_text('{\"event\": \"ended\", \"code\": %d, \"ran\": false}\\n' % code)\n",
+                    encoding="utf-8")
+    started, real_call, real_run = [], sf.subprocess.call, sf.subprocess.run
+
+    def call(argv, **kw):
+        started.append("launch")
+        return real_call(argv, **kw)
+
+    def run(argv, **kw):
+        if "launch_memory" in " ".join(str(a) for a in argv):
+            started.append("fan-out memory step")
+        return real_run(argv, **kw)
+    with patch.object(sf.subprocess, "call", call), patch.object(sf.subprocess, "run", run):
+        argv = [sys.executable, str(stub), "-R", str(folder / "memory.record.json"), "-X"]
+        result = sf.run_jobs([("memory", argv, str(folder / "out.json"))], 1, folder)["memory"]
+    assert (result["exit"], started) == (12, ["launch"]), (result["exit"], started)
+    return True
 
 
-case('memory exit 12 waits before each attempt and completes the job', memory_retry)
-case('detached memory refusal keeps attempt 1 and completes on a new record', lambda: memory_retry(True))
+case("the runner alone waits for memory: one launch, and its 12 ends the job", the_runner_alone_waits_for_memory)
+
+
+def a_launch_call_holds_its_jobs_lock():
+    """Two fan-outs on one out dir: the runner that loses a record's claim is alive for a moment, and the winner's
+    duplicate check must not meet it, or both refuse and the job runs nowhere. One launch call per label at a time."""
+    from pathlib import Path
+    from unittest.mock import patch
+    import _file_lock
+    folder = Path(TMP) / "locked"; folder.mkdir()
+    held = []
+
+    def call(argv, **kw):
+        handle = _file_lock.acquire(str(folder / "a.launch.lock"), 0)
+        held.append(handle is None)
+        _file_lock.release(handle)
+        return 0
+    with patch.object(sf.subprocess, "call", call):
+        sf.run_jobs([("a", [sys.executable, "stub.py"], str(folder / "a.out.json"))], 1, folder)
+    assert held == [True], held
+    assert not list(folder.glob("*.lock")), "the lock leaves nothing in the out dir"
+    return True
+
+
+case("a job's launch call holds that job's lock, and leaves no lock file", a_launch_call_holds_its_jobs_lock)
+
+
+def the_refusal_line_is_the_refusal_not_a_warning_before_it():
+    path = os.path.join(TMP, "warned.err")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("[sidecar] CLAUDE_CODE_SESSION_ID is unset: launch is not tracked.\n"
+                 "[sidecar] REFUSED: the re-pay check found this work finished and paid\n")
+    return sf._refusal_line(path).startswith("[sidecar] REFUSED")
+
+
+case("the refusal line a caller prints is the refusal, not a warning printed before it",
+     the_refusal_line_is_the_refusal_not_a_warning_before_it)
 
 
 _BRIEF = os.path.join(TMP, "brief.md")
@@ -274,14 +292,6 @@ def _s6_attempt_state():
     return True
 
 
-def _s6_admission_state():
-    record = _real_launch_copy("failed_launch", "failed", (".exit",))
-    got = sf._admission_state(record, os.path.join(os.path.dirname(record), "missing.stream"), 0.0)
-    if got != ("refused", 3):
-        raise AssertionError(got)
-    return True
-
-
 def _s6_wait_detached():
     got = sf._wait_detached(_real_launch_copy("failed_launch", "failed", (".exit",)), poll_interval=0.01)
     if got != (3, False):
@@ -290,7 +300,6 @@ def _s6_wait_detached():
 
 
 case("S6 _attempt_state reads an ended journal row as finished", _s6_attempt_state)
-case("S6 _admission_state reads the journal's code as refused", _s6_admission_state)
 case("S6 _wait_detached returns the journal's code", _s6_wait_detached)
 
 

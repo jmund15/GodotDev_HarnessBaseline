@@ -38,7 +38,7 @@ Ask the remaining rows in batched `AskUserQuestion` calls, 4 per call, one quest
 
 ## Step 4 — Apply
 
-Re-verify each answer's target, then carry it out in this session; the owner's answer is the authorization. After it succeeds, write `Resolved: <YYYY-MM-DD> — <answer> — <outcome or commit>` directly under the row (below its `Evidence:` line when it has one), then run `/worklog unblock <sid8> Q<n>` so the work the doc's Left undone rows parked on it becomes ready. A failed apply leaves the row open and is reported with its error. `Still open` writes nothing.
+Re-verify each answer's target, then carry it out in this session, and then each `## Left undone` row of that doc the answer frees (`blocked by Q<n>`), because no other list holds that work; the owner's answer is the authorization for both. After both succeed, write `Resolved: <YYYY-MM-DD> — <answer> — <outcome or commit>` directly under the row (below its `Evidence:` line when it has one). A failed apply or freed row leaves the `Q` row open, which keeps the doc out of the archive, and is reported with its error. A row Step 2 closes frees its Left undone work the same way, before its `Resolved:` line. `Still open` writes nothing.
 
 ## Step 5 — Archive
 

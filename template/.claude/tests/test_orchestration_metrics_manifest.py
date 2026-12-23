@@ -113,12 +113,9 @@ def main():
     os.makedirs(os.path.join(root, "tasks"))
     os.environ["HARNESS_TASK_RECORD_DIR"] = os.path.join(root, "tasks")
     os.environ["HARNESS_REVIEW_LEDGER"] = os.path.join(root, "review_ledger.jsonl")
-    om.PENDING_VERDICTS = os.path.join(root, "pending_verdicts.json")
-    om.LEGACY_PENDING_VERDICTS = os.path.join(root, "legacy_verdicts.json")
     session = os.path.join(root, "session")
     records = os.path.join(root, "records")
     os.makedirs(records)
-    verdicts = os.path.join(root, "verdicts.json")
     archive = os.path.join(root, "archive.jsonl")
     with open(archive, "w", encoding="utf-8", newline="\n") as fh:
         fh.write('{"sentinel":true}\n')
@@ -129,7 +126,6 @@ def main():
     side_label = "rk-side"
     write_workflow(session, "wf_native", native_label)
     write_sidecar(records, side_label)
-    dump(verdicts, {native_label: "clean", side_label: "defects"})
 
     cases = []
     traced = {"source": "workflow", "workflow": "review-fanout", "run": "wf_trace", "label": "review:seat"}
@@ -147,11 +143,13 @@ def main():
     ])
     workflow_evidence = om.collect(session)
     sidecar_evidence = om.collect_sidecar_records(records)
+    judged = {native_label: "clean", side_label: "defects"}
+    evidence = workflow_evidence + sidecar_evidence
     manifest = om.build_manifest(
         mixed_seed,
         workflow_rows=workflow_evidence,
         sidecar_rows=sidecar_evidence,
-        verdicts=om._read_verdict_file(verdicts),
+        verdicts={"%s:%s" % (r["run"], r["label"]): judged[r["label"]] for r in evidence},
     )
     cases.append(("mixed manifest keeps exact expanded job count",
                   len(manifest["jobs"]) == len(mixed_seed["jobs"]) == 2,
@@ -179,22 +177,15 @@ def main():
     cases.append(("verdict outcomes join by exact label",
                   [row["outcome"] for row in manifest["jobs"]] == ["clean", "defects"],
                   json.dumps(manifest)))
-    # `--rate` writes `run:label`; the manifest joins that key first, the bare label second.
-    exact = {"%s:%s" % (row["run"], row["label"]): "rework" for row in workflow_evidence}
-    exact.update({side_label: "defects", native_label: "clean"})
-    exact_manifest = om.build_manifest(mixed_seed, workflow_rows=workflow_evidence,
-                                       sidecar_rows=sidecar_evidence, verdicts=exact)
-    cases.append(("an exact run:label verdict joins ahead of the bare label",
-                  [row["outcome"] for row in exact_manifest["jobs"]] == ["rework", "defects"],
-                  json.dumps(exact_manifest)))
-
     seed_path = os.path.join(root, "seed.json")
     output_path = os.path.join(root, "output", "manifest.json")
     dump(seed_path, mixed_seed)
-    written = om.write_manifest(
-        seed_path, output_path, session=session,
-        sidecar_record_dir=records, verdicts_path=verdicts,
-    )
+    # The archive is where a rating lives, so the written manifest reads each outcome there.
+    with open(archive, "a", encoding="utf-8", newline="\n") as fh:
+        for r in evidence:
+            fh.write(json.dumps({"run": r["run"], "label": r["label"], "outcome": judged[r["label"]]}) + "\n")
+    before = open(archive, "rb").read()
+    written = om.write_manifest(seed_path, output_path, session=session, sidecar_record_dir=records)
     with open(output_path, encoding="utf-8") as fh:
         output = json.load(fh)
     cases.append(("write_manifest writes and returns the exact joined manifest",
@@ -346,8 +337,7 @@ def main():
     dump(atomic_seed, seed("atomic", [job(side_label, "anthropic", "plan-quota")]))
     om.os.replace = track_replace
     try:
-        om.write_manifest(atomic_seed, atomic_output, session=None,
-                          sidecar_record_dir=records, verdicts_path=verdicts)
+        om.write_manifest(atomic_seed, atomic_output, session=None, sidecar_record_dir=records)
     finally:
         om.os.replace = original_replace
     manifest_replaces = [pair for pair in replace_calls if pair[1] == atomic_output]
@@ -357,31 +347,6 @@ def main():
                   and os.path.dirname(manifest_tmp) == os.path.dirname(atomic_output)
                   and str(os.getpid()) in os.path.basename(manifest_tmp),
                   repr(manifest_replaces)))
-
-    global_pending = os.path.join(root, "global-pending.json")
-    bare_output = os.path.join(root, "bare-manifest.json")
-    bare_seed = os.path.join(root, "bare-seed.json")
-    dump(global_pending, {side_label: "defects"})
-    dump(bare_seed, seed("bare", [job(side_label, "anthropic", "plan-quota")]))
-    old_pending = om.PENDING_VERDICTS
-    old_legacy = om.LEGACY_PENDING_VERDICTS
-    old_argv = sys.argv
-    om.PENDING_VERDICTS = global_pending
-    om.LEGACY_PENDING_VERDICTS = os.path.join(root, "no-legacy.json")
-    sys.argv = [MODULE_PATH, "--manifest-seed", bare_seed, "--manifest-out", bare_output,
-                "--sidecar-record-dir", records]
-    try:
-        with contextlib.redirect_stdout(io.StringIO()):
-            bare_rc = om.main()
-        with open(bare_output, encoding="utf-8") as fh:
-            bare_manifest = json.load(fh)
-    finally:
-        sys.argv = old_argv
-        om.PENDING_VERDICTS = old_pending
-        om.LEGACY_PENDING_VERDICTS = old_legacy
-    cases.append(("bare manifest does not read global pending verdicts",
-                  bare_rc == 0 and bare_manifest["jobs"][0]["outcome"] is None,
-                  json.dumps(bare_manifest)))
 
     dump(os.path.join(records, "array.record.json"), [])
     with open(os.path.join(records, "broken.record.json"), "w", encoding="utf-8") as fh:

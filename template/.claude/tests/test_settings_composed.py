@@ -55,7 +55,7 @@ def main() -> int:
     claude = root / ".claude"
     (claude / "hooks").mkdir(parents=True)
     (claude / "tools").mkdir(parents=True)
-    copy_closure(claude, "tools/baseline_sync.py")
+    copy_closure(claude, "tools/baseline_sync.py", "hooks/_hook_entry.py")
     shutil.copy(base_path, claude / "settings.base.json")
     (claude / "settings.project.json").write_text("{}\n", encoding="utf-8")
     (claude / "skills" / "project_subsystems").mkdir(parents=True)
@@ -81,7 +81,7 @@ def main() -> int:
     def run_compose(args):
         return subprocess.run(
             [sys.executable, str(claude / "tools" / "baseline_sync.py"), "compose"] + args,
-            cwd=str(root), capture_output=True, text=True, timeout=30,
+            cwd=str(root), capture_output=True, text=True,
         )
 
     r_before = run_compose(["--check"])

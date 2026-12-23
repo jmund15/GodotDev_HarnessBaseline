@@ -58,13 +58,23 @@ def table(pm_cell, effort_cell="`low` converged execution", terms=None):
     return path
 
 
+def planted_main(path, **kw):
+    """A planted ladder holds its own Terms table, so the check reads the shapes from the file under test."""
+    return lpc.main([path, path], **kw)
+
+
+def planted_term_problems(effort_cell):
+    path = coverage_path(effort_cell)
+    return lpc.term_problems(path, lpc.terms(path)[0])
+
+
 def code(pm_cell):
-    return lpc.main([table(pm_cell)])
+    return planted_main(table(pm_cell))
 
 
 def effort_code(effort_cell):
     """Same check, aimed at the EFFORT cell — where the banned figures went once ± was enforced."""
-    return lpc.main([table("+ fine; - also fine", effort_cell)])
+    return planted_main(table("+ fine; - also fine", effort_cell))
 
 
 def planted_live_code(line):
@@ -95,7 +105,7 @@ def named_code(pm_cell, rows=("opus", "somemodel")):
         for name in rows[:-1]:
             fh.write("| %s | a role | `low` default | + fine |\n" % name)
         fh.write("| %s | a role | `low` default | %s |\n\n## Next section\n" % (rows[-1], pm_cell))
-    return lpc.main([path], data=REGISTRY)
+    return planted_main(path, data=REGISTRY)
 
 
 # A planted claim: one family claiming two tiers, plus an added review seat (supplementary).
@@ -114,7 +124,7 @@ def coverage_path(effort_cell):
 def coverage_code(effort_cell, claims=None):
     """Exit code for a one-row table whose row claims fanout and executor, plus a review seat."""
     data = COVER_REG if claims is None else {"models": [dict(COVER_REG["models"][0], roles=list(claims))]}
-    return lpc.main([coverage_path(effort_cell)], data=data)
+    return planted_main(coverage_path(effort_cell), data=data)
 
 
 def ladder_without_terms():
@@ -129,7 +139,7 @@ def registry_terms_defined():
     """Each word list model_registry computes an effort from names whole words of a live Terms term."""
     sys.path.insert(0, os.path.join(HERE, "..", "tools"))
     import model_registry
-    table, _ = lpc.terms(LIVE)
+    table, _ = lpc.terms()
     defined = [" ".join(lpc._norm(t).split()) for t in table]
     wanted = set(model_registry._FANOUT_TERMS)
     for group in list(model_registry._EFFORT_TERMS.values()) + list(model_registry._READING_TERMS.values()):
@@ -150,7 +160,7 @@ def avoid_code(effort_cell):
     os.close(fd)
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(terms_block() + HEAD + "| amodel | a role | %s | + fine |\n\n## Next section\n" % effort_cell)
-    return lpc.main([path], data=AVOID_REG)
+    return planted_main(path, data=AVOID_REG)
 
 
 def top_level_code(text):
@@ -160,7 +170,7 @@ def top_level_code(text):
         fh.seek(0)
         fh.write("# Model Ladder\n\n" + text + "\n\n" + original)
         fh.truncate()
-    return lpc.main([path])
+    return planted_main(path)
 
 
 CASES = [
@@ -346,7 +356,7 @@ CASES = [
     ("a plural, a capital and a hyphen variant are the same defined term",
      lambda: coverage_code("`max` Surveys, debugging, added review seat · `low` Converged-Execution, extract") == 0),
     ("the undefined item is named, with the segment it sits in",
-     lambda: [(item, why) for _, _, item, why in lpc.term_problems(coverage_path("`max` surveying, debugging"))]
+     lambda: [(item, why) for _, _, item, why in planted_term_problems("`max` surveying, debugging")]
      == [("surveying", "undefined")]),
     ("parentheses and the tail after a semicolon or `higher` name no shape",
      lambda: effort_code("`high` debugging (a stray unknown phrase), higher as the cause hides deeper; "
@@ -357,11 +367,11 @@ CASES = [
      lambda: coverage_code("`max` survey, debugging, added review seat · `low` converged execution, extract",
                            claims=("fanout", "executor", "orchestrator")) == 1),
     ("a ladder with no Terms table exits 2, never 0",
-     lambda: lpc.main([ladder_without_terms()]) == 2),
+     lambda: planted_main(ladder_without_terms()) == 2),
     ("a term the list grammar would split exits 2",
-     lambda: lpc.main([table("+ fine", "`low` debugging", terms=TERMS_ROWS + [("a, b", "—")])]) == 2),
+     lambda: planted_main(table("+ fine", "`low` debugging", terms=TERMS_ROWS + [("a, b", "—")])) == 2),
     ("a covers entry naming no tier exits 2",
-     lambda: lpc.main([table("+ fine", "`low` debugging", terms=TERMS_ROWS + [("odd", "nobody/x")])]) == 2),
+     lambda: planted_main(table("+ fine", "`low` debugging", terms=TERMS_ROWS + [("odd", "nobody/x")])) == 2),
     # effort_for matches these words in a cell; a rename in the table must not orphan them.
     ("every term the registry computes an effort from sits inside a defined Terms term",
      lambda: registry_terms_defined()),

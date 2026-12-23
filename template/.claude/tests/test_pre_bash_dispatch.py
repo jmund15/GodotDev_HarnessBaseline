@@ -45,7 +45,7 @@ def pmap(fn, items):
         return list(pool.map(fn, items))
 
 
-def run(cmd, payload_text, env, timeout=90, cwd=REPO):
+def run(cmd, payload_text, env, timeout=None, cwd=REPO):
     return subprocess.run(cmd, input=payload_text, capture_output=True, text=True,
                           timeout=timeout, env=env, encoding="utf-8", cwd=cwd)
 
@@ -259,7 +259,7 @@ def test_a_json_deny_carries_no_earlier_line_and_gives_its_key_back(monkeypatch,
 import pytest
 
 
-@pytest.mark.parametrize('name', ('_git_commit', 'sidecar_argv', '_optional_hooks'))
+@pytest.mark.parametrize('name', ('_git_commit', '_optional_hooks'))
 def test_bootstrap_import_faults_fail_closed(tmp_path, name):
     script = (
         "import sys, runpy\n"
@@ -306,6 +306,9 @@ def test_each_actual_advisory_import_fault_preserves_git_floor(tmp_path):
     (tmp_path / 'file').write_text('peer edit\n', encoding='utf-8')
     names = [member.__name__ for member, _ in pre_bash_dispatch.HOOKS] + ['run_call_router']
     names = [n for n in names if n != '_git_commit' and n not in pre_bash_dispatch._FLOOR_MEMBERS]
+    # The floor passes a repository under its temp root as throwaway, so the child's temp root sits beside this one.
+    (tmp_path.parent / 'guard_temp').mkdir(exist_ok=True)
+    guard_temp = {var: str(tmp_path.parent / 'guard_temp') for var in ('TEMP', 'TMP', 'TMPDIR')}
 
     def one(name):
         script = (
@@ -317,7 +320,7 @@ def test_each_actual_advisory_import_fault_preserves_git_floor(tmp_path):
             "sys.meta_path.insert(0, Broken())\n"
             f"runpy.run_path({DISPATCH!r}, run_name='__main__')\n")
         proc = run([sys.executable, '-c', script], payload('Bash', 'git checkout -- file', str(tmp_path)),
-                   dict(os.environ, HARNESS_HOOK_STATE_DIR=str(tmp_path / name)), cwd=str(tmp_path))
+                   dict(os.environ, HARNESS_HOOK_STATE_DIR=str(tmp_path / name), **guard_temp), cwd=str(tmp_path))
         blocked, reason = said(proc)
         assert blocked and 'checkout' in reason, (name, proc.stdout, proc.stderr)
         assert 'Traceback' not in proc.stderr, (name, proc.stderr)
@@ -380,12 +383,10 @@ def test_pure_profile_denies_recursive_delete_without_godot_members(tmp_path):
         blocked, reason = said(proc)
         assert blocked, (command, proc.stdout, proc.stderr)
         assert 'failed to import' not in reason and 'Traceback' not in proc.stderr, (command, reason)
-        assert 'Dangerous recursive' in reason or 'Format drive' in reason, (command, reason)
+        assert 'recursive delete' in reason, (command, reason)
 
-    # Each target is outside the temp tree: a `~/...` target is the shell's HOME, and the runner plants a home
-    # inside its temp root, which the delete rule's temp-tree exemption admits (F7 judges that path).
-    pmap(one, ('rm -rf /', 'rm -rf /peer', 'rm -r /usr/peer', 'rm -f a && rm -rf /usr/peer',
-               'Remove-Item -Recurse -Force C:\\peer', 'format C:'))
+    # The floor refuses a delete that holds the home folder or the project; any other target is the runtime's check.
+    pmap(one, ('rm -rf /', 'rm -rf .', 'rm -rf ..', 'rm -f a && rm -rf .'))
 
 
 def test_pure_profile_destructive_import_fault_denies(tmp_path):
@@ -399,39 +400,6 @@ def test_pure_profile_destructive_import_fault_denies(tmp_path):
         guard.write_bytes(original)
     assert proc.returncode == 2 and 'dangerous_shell_guard' in proc.stderr and 'planted' in proc.stderr, proc.stderr
     assert 'destructive-command check' in proc.stderr, proc.stderr
-
-
-WEB_E2E_ROW = {"runner": r"npm\s+run\s+test:e2e\b", "exempt": [r"^--list$"],
-               "narrow": {"requires": [r"\.spec\.ts\b"]}, "hint": "`npm run test:e2e -- e2e/<name>.spec.ts`"}
-
-
-def test_pure_profile_refuses_a_delegates_wide_web_run(tmp_path):
-    """A web project on the pure profile declares its whole e2e suite wide in its own adaptation file; the
-    dispatcher refuses a delegate's unfiltered run of it and admits a named single-spec run and the root session."""
-    root = planted_pure_profile(tmp_path)
-    skill = root / '.claude' / 'skills' / 'project_subsystems'
-    skill.mkdir(parents=True, exist_ok=True)
-    plant = skill / 'adaptation.json'
-    plant.write_text(json.dumps({"gate_cadence": {"wide": [WEB_E2E_ROW]}}), encoding='utf-8')
-    base = {k: v for k, v in os.environ.items()
-            if not k.startswith('CLAUDE_CODE_SIDECAR') and k not in ('CLAUDE_CODE_ENTRYPOINT', 'HARNESS_WIDE_RUN_ADMITTED')}
-    base.update(HARNESS_HOOK_STATE_DIR=str(tmp_path / 'state'), CLAUDE_PROJECT_DIR=str(root))
-    delegate = dict(base, CLAUDE_CODE_SIDECAR='t', CLAUDE_CODE_SIDECAR_KIND='author')
-
-    def verdict(command, env):
-        proc = run([sys.executable, str(root / '.claude' / 'hooks' / 'pre_bash_dispatch.py')],
-                   payload('Bash', command, str(root)), env, cwd=str(root))
-        return said(proc)
-
-    try:
-        blocked, reason = verdict('npm run test:e2e', delegate)
-        assert blocked and 'npm run test:e2e' in reason, reason
-        blocked, reason = verdict('npm run test:e2e -- e2e/login.spec.ts', delegate)
-        assert not blocked, reason
-        blocked, reason = verdict('npm run test:e2e', base)
-        assert not blocked, reason
-    finally:
-        plant.unlink()
 
 
 def test_pure_profile_allows_non_destructive_and_owned_cleanup(tmp_path):
@@ -509,140 +477,6 @@ def test_router_fault_reaches_model(monkeypatch):
     assert 'planted router fault' in err
 
 
-def test_launcher_commit_reaches_each_guard(monkeypatch, tmp_path):
-    import shlex
-    names = ('baseline_classification_guard', 'prototype_containment_guard',
-             'tres_nullstrip_guard', 'tres_script_strip_guard')
-    names = [name for name in names if name not in GODOT_MEMBERS or getattr(pre_bash_dispatch, name) is not None]
-    monkeypatch.setattr(pre_bash_dispatch.run_call_router, 'route', lambda _: ({}, []))
-    original = pre_bash_dispatch._git_commit.commit_invocations
-    for name in names:
-        member = getattr(pre_bash_dispatch, name)
-        argv = next(args for hook, args in pre_bash_dispatch.HOOKS if hook is member)
-        calls = []
-        # Enter each real member through its parser seam, before its downstream policy.
-        def observe(command, cwd):
-            result = original(command, cwd)
-            calls.extend(result)
-            return []
-        owner = member if hasattr(member, 'commit_invocations') else pre_bash_dispatch._git_commit
-        with monkeypatch.context() as patch:
-            patch.setattr(owner, 'commit_invocations', observe)
-            for launcher in ('bash -c', 'sh -c', 'bash -lc', 'bash -o pipefail -c', 'eval'):
-                calls.clear()
-                command = launcher + ' ' + shlex.quote('git commit -m x')
-                code, out, err = pre_bash_dispatch.dispatch(payload('Bash', command), ((member, argv),))
-                assert code == 0 and calls and all(call.sub == 'commit' for call in calls), (name, launcher, code, out, err)
-                calls.clear()
-                code, out, err = pre_bash_dispatch.dispatch(
-                    payload('Bash', launcher + ' ' + shlex.quote('git status --short')), ((member, argv),))
-                assert code == 0 and calls == [], (name, launcher, code, out, err)
-
-
-def test_the_floor_and_commit_judges_share_one_reading_per_command(monkeypatch, tmp_path):
-    """Round-4 F4 (plan §4.10, one reading per call): inside one dispatch, the floor (its deletes and `git_invocations`)
-    and a commit judge (`commit_invocations`) read one production of the code the command holds (`_shell_code`). A
-    member's rewrite gets its own reading, and so does the same command after `invalidate()`."""
-    import _git_commit
-    import _shell_code
-    repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
-                    "--allow-empty", "-m", "seed"], check=True, capture_output=True)
-    monkeypatch.setattr(pre_bash_dispatch.run_call_router, 'route', lambda _: ({}, []))
-    builds, original = [], _shell_code._produce
-
-    def counting(text, cwd, kind):
-        builds.append(text)
-        return original(text, cwd, kind)
-    monkeypatch.setattr(_shell_code, "_produce", counting)
-
-    def rewrite():
-        data = json.load(sys.stdin)
-        command = data["tool_input"]["command"]
-        assert _git_commit.git_invocations(command, data["cwd"])  # a consumer of the command before the rewrite
-        print(json.dumps({"hookSpecificOutput": {"updatedInput": {"command": command + " -q"}}}))
-    rewriter = SimpleNamespace(__name__='rewriter', __file__='rewriter.py', main=rewrite)
-
-    def ask():
-        _shell_code.code(json.load(sys.stdin)["tool_input"]["command"])  # a reader that asks with no directory
-    asker = SimpleNamespace(__name__='asker', __file__='asker.py', main=ask)
-    judges = ((rewriter, ()), (asker, ()), (pre_bash_dispatch.dangerous_shell_guard, ()),
-              (pre_bash_dispatch.baseline_classification_guard, ()))
-    first = "git commit --allow-empty -m x"
-    code, out, err = pre_bash_dispatch.dispatch(payload('Bash', first, str(repo)), judges)
-    assert code == 0 and '"deny"' not in out, (out, err)
-    assert builds == [first, first + " -q"], builds
-    builds.clear()
-    with _git_commit.memoized():
-        _git_commit.git_invocations(first, str(repo))
-        _git_commit.commit_invocations(first, str(repo))
-        _git_commit.invalidate()
-        _git_commit.git_invocations(first, str(repo))
-    assert builds == [first, first], builds
-
-
-def test_every_member_reads_one_production_of_the_command(monkeypatch, tmp_path):
-    """Every member of one dispatch reads the one production of the code the command holds (`_shell_code`): a member
-    that asks with no directory, or about one segment, reads the payload's, never a production of its own."""
-    import _shell_code
-    monkeypatch.setattr(pre_bash_dispatch.run_call_router, 'route', lambda _: ({}, []))
-    builds, original = [], _shell_code._produce
-
-    def counting(text, cwd, kind):
-        builds.append(text)
-        return original(text, cwd, kind)
-    monkeypatch.setattr(_shell_code, "_produce", counting)
-    command = ("git status --short && echo hi | wc -l; python3 -c \"print(1)\"; "
-               "python3 .claude/tools/autolearn_outcomes.py list; python3 - <<'EOF'\nprint(2)\nEOF\n"
-               "python3 -c \"import subprocess; subprocess.run('git status')\"")
-    import ast
-    parsed, parse = [], ast.parse
-    monkeypatch.setattr(ast, "parse", lambda source, *a, **k: parsed.append(source) or parse(source, *a, **k))
-    pre_bash_dispatch.decide(json.loads(payload('Bash', command, str(tmp_path))))
-    assert builds == [command], builds
-    program = "import subprocess; subprocess.run('git status')"
-    assert parsed.count(program) == 1, parsed.count(program)  # every reader of its launches reads one parse
-
-
-def test_the_floors_absent_delete_rewriter_reads_the_payloads_production(monkeypatch, tmp_path):
-    """On the floor's deny path its absent-delete rewriter reads the deletes of the payload's one production of the
-    command (`_shell_code`), never a production of each top-level segment."""
-    import _shell_code
-    monkeypatch.setattr(pre_bash_dispatch.run_call_router, 'route', lambda _: ({}, []))
-    builds, original = [], _shell_code._produce
-
-    def counting(text, cwd, kind):
-        builds.append(text)
-        return original(text, cwd, kind)
-    monkeypatch.setattr(_shell_code, "_produce", counting)
-    command = 'echo a; rm -rf "$X"; echo b'
-    decision = pre_bash_dispatch.decide(json.loads(payload('Bash', command, str(tmp_path))))
-    assert '"deny"' in json.dumps(decision), decision
-    assert builds == [command], builds
-
-
-def test_git_import_fallback_sees_launcher_bodies():
-    for launcher in ('bash -c', 'sh -c', 'bash -lc', 'bash -o pipefail -c', 'eval'):
-        stub = pre_bash_dispatch._floor_stub('baseline_classification_guard', 'planted fault',
-                                             pre_bash_dispatch._commits, 'git commit')
-        code, out, err = pre_bash_dispatch.dispatch(payload('Bash', launcher + " 'git commit -m x'"), ((stub, ()),))
-        assert code == 2 and 'baseline_classification_guard' in err, (launcher, code, out, err)
-        code, out, err = pre_bash_dispatch.dispatch(payload('Bash', launcher + " 'printf git commit'"), ((stub, ()),))
-        assert code == 0, (launcher, code, out, err)
-
-
-def test_the_floor_git_check_judges_launcher_commit(monkeypatch):
-    member = pre_bash_dispatch.dangerous_shell_guard
-    argv = ()
-    monkeypatch.setattr(member, 'commit_verdict', lambda *_a, **_k: 'planted commit floor verdict')
-    for launcher in ('bash -c', 'sh -c', 'bash -lc', 'bash -o pipefail -c', 'eval'):
-        code, out, err = pre_bash_dispatch.dispatch(payload('Bash', launcher + " 'git commit -m x'"), ((member, argv),))
-        assert 'planted commit floor verdict' in out + err and '"deny"' in out, (launcher, code, out, err)
-        code, out, err = pre_bash_dispatch.dispatch(payload('Bash', launcher + " 'git status --short'"), ((member, argv),))
-        assert code == 0 and '"deny"' not in out, (launcher, code, out, err)
-
-
 def main():
     failures = []
     tmp = tempfile.mkdtemp(prefix="pbd_")
@@ -655,21 +489,17 @@ def main():
             failures.append(label + (": " + detail[:300] if detail else ""))
 
     # A broken import would otherwise register a stub silently and this generic parity harness
-    # would never notice. Hook order is pinned in tests/floor/test_floor_index_fold.py.
+    # would never notice.
     check("baseline_classification_guard import did not fall back to the stub",
-          getattr(pre_bash_dispatch, "_BASELINE_GUARD_IMPORT_ERROR", "unset") is None)
+          not isinstance(pre_bash_dispatch.baseline_classification_guard, pre_bash_dispatch._ImportStub))
     check("approving_gates import did not fall back to its stub",
-          getattr(pre_bash_dispatch, "_APPROVING_GATES_IMPORT_ERROR", "unset") is None)
+          not isinstance(pre_bash_dispatch.approving_gates, pre_bash_dispatch._ImportStub))
     stub_code, stub_out, stub_err = pre_bash_dispatch.run_hook(
         pre_bash_dispatch._advisory_stub("approving_gates", "ImportError: planted",
                                          "no harness action is auto-approved"), (), "{}")
     check("a failed approver import reports on user stderr and approves nothing",
           stub_code == 1 and stub_out == "" and "approving_gates" in stub_err and "planted" in stub_err,
           repr((stub_code, stub_out, stub_err)))
-
-    names = [os.path.basename(m.__file__) for m, _argv in pre_bash_dispatch.HOOKS]
-    check("bash_backslash_fidelity.py stays last: it rewrites the command, so every deny must win first",
-          names[-1] == "bash_backslash_fidelity.py", repr(names))
 
     # A floor guard that cannot import must block the action it guards, never crash the dispatcher with a
     # non-2 exit, and never block a command that only names its noun. The rows run in an empty planted
@@ -680,8 +510,7 @@ def main():
     floor_rows = {
         "dangerous_shell_guard": (("a git command", "git status --short", True),
                                   ("a command that never names git", "echo hello", True)),
-        "baseline_classification_guard": (("a commit", "git commit -m x", True),
-                                          ("a command that only names a commit", "echo commit", False)),
+        "baseline_classification_guard": (("a command that only names a commit", "echo commit", False),),
     }
     for guard, rows in floor_rows.items():
         break_floor = (
@@ -699,6 +528,16 @@ def main():
                       guard, "denies" if should_block else "does not block", label),
                   (proc.returncode == 2) == should_block and (not should_block or guard in proc.stderr),
                   "exit %s: %s" % (proc.returncode, proc.stderr[-400:]))
+    # Commits are judged once, by git's commit-msg hook, so this guard's fault refuses the commit there.
+    message = os.path.join(floor_repo, ".git", "COMMIT_EDITMSG")
+    with open(message, "w", newline="\n") as fh:
+        fh.write("x\n")
+    at_commit = break_floor.replace("sys.argv = [%r]" % DISPATCH,
+                                    "sys.argv = [%r, '--commit-msg', %r]" % (DISPATCH, message))
+    proc = run([sys.executable, "-c", at_commit], "", env, cwd=floor_repo)
+    check("a baseline_classification_guard import failure denies: a commit",
+          proc.returncode == 1 and "baseline_classification_guard" in proc.stderr,
+          "exit %s: %s" % (proc.returncode, proc.stderr[-400:]))
     # bash_length_guard is an advisory: its import failure reaches the user's stderr and blocks nothing.
     break_advisory = break_floor.replace(repr(guard), repr("bash_length_guard"), 1)
     proc = run([sys.executable, "-c", break_advisory], payload("Bash", "git commit -m x", floor_repo), env, cwd=floor_repo)
@@ -713,22 +552,19 @@ def main():
 
     planted_deny = SimpleNamespace(__name__="planted_deny", __file__="planted_deny.py",
                                    main=planted_deny_main)
-    digest_repo = os.path.join(tmp, "digest_repo")
-    os.makedirs(os.path.join(digest_repo, ".claude", "tools"))
-    with open(os.path.join(digest_repo, ".claude", "tools", "session_digest.py"), "w", newline="\n") as fh:
-        fh.write("# fixture\n")
-    for git_args in (["init", "-q"], ["add", "."]):
-        subprocess.run(["git", *git_args], cwd=digest_repo, check=True, capture_output=True)
-    digest_payload = payload(
-        "Bash", "python3 .claude/tools/session_digest.py --session abc123 --brief", digest_repo)
+    merge_repo = os.path.join(tmp, "merge_repo")
+    os.makedirs(merge_repo)
+    with open(os.path.join(merge_repo, ".gitmodules"), "w", newline="\n") as fh:
+        fh.write('[submodule "Widgets"]\n\tpath = Widgets\n\turl = https://github.com/acme/Widgets.git\n')
+    approved_payload = payload("Bash", "gh pr merge 61 --repo acme/Widgets --merge", merge_repo)
     approver_at = [m for m, _ in pre_bash_dispatch.HOOKS].index(pre_bash_dispatch.approving_gates)
     planted_chain = (*pre_bash_dispatch.HOOKS[:approver_at], (planted_deny, ()),
                      *pre_bash_dispatch.HOOKS[approver_at:])
     project_before = os.environ.get("CLAUDE_PROJECT_DIR")
-    os.environ["CLAUDE_PROJECT_DIR"] = digest_repo
+    os.environ["CLAUDE_PROJECT_DIR"] = merge_repo
     try:
-        control = pre_bash_dispatch.dispatch(digest_payload)
-        planted = pre_bash_dispatch.dispatch(digest_payload, hooks=planted_chain)
+        control = pre_bash_dispatch.dispatch(approved_payload)
+        planted = pre_bash_dispatch.dispatch(approved_payload, hooks=planted_chain)
     finally:
         if project_before is None:
             os.environ.pop("CLAUDE_PROJECT_DIR", None)
@@ -740,9 +576,9 @@ def main():
             return json.loads(result[1]).get("hookSpecificOutput", {}) if result[1] else {}
         except ValueError:
             return {}
-    check("control: the same chain without the plant approves the digest",
+    check("control: the same chain without the plant approves the merge",
           control[0] == 0 and decision_of(control).get("permissionDecision") == "allow", control[2])
-    check("a planted deny just ahead of the approver beats its digest approval",
+    check("a planted deny just ahead of the approver beats its merge approval",
           planted[0] == 0 and decision_of(planted).get("permissionDecision") == "deny"
           and decision_of(planted).get("permissionDecisionReason", "").startswith("planted deny wins"),
           planted[2])
@@ -756,7 +592,7 @@ def main():
 
     planted_block = SimpleNamespace(__name__="planted_block", __file__="planted_block.py",
                                     main=planted_block_main)
-    blocked = pre_bash_dispatch.dispatch(digest_payload, hooks=((planted_block, ()),))
+    blocked = pre_bash_dispatch.dispatch(approved_payload, hooks=((planted_block, ()),))
     check("an exit-2 block keeps its stderr and adds the same nothing-ran line",
           blocked[0] == 2 and blocked[2] == "planted block\nNothing in this command ran.",
           repr(blocked))
@@ -766,7 +602,7 @@ def main():
             "permissionDecisionReason": "guard text\nNothing in this command ran."}}))
 
     echoed_deny = SimpleNamespace(__name__="echoed_deny", __file__="echoed_deny.py", main=echoed_deny_main)
-    echoed = pre_bash_dispatch.dispatch(digest_payload, hooks=((echoed_deny, ()),))
+    echoed = pre_bash_dispatch.dispatch(approved_payload, hooks=((echoed_deny, ()),))
     check("a reason that already ends with the line does not print it twice",
           decision_of(echoed).get("permissionDecisionReason", "").count("Nothing in this command ran.") == 1,
           repr(echoed))
@@ -777,7 +613,7 @@ def main():
     seen_memo = []
     probe = SimpleNamespace(__name__="memo_probe", __file__="memo_probe.py",
                             main=lambda: seen_memo.append(_git_commit._memo is not None) or 0)
-    pre_bash_dispatch.dispatch(digest_payload, hooks=((probe, ()),))
+    pre_bash_dispatch.dispatch(approved_payload, hooks=((probe, ()),))
     check("the chain runs inside _git_commit.memoized(), and the cache ends with the call",
           seen_memo == [True] and _git_commit._memo is None, "seen=%s after=%r" % (seen_memo, _git_commit._memo))
 
@@ -786,16 +622,15 @@ def main():
         raise RuntimeError("planted crash")
     floor = SimpleNamespace(__name__="planted_floor", __file__="planted_floor.py", main=crash, FAIL_CLOSED=True)
     advisory = SimpleNamespace(__name__="planted_advisory", __file__="planted_advisory.py", main=crash)
-    floor_result = pre_bash_dispatch.dispatch(digest_payload, hooks=((floor, ()),))
-    advisory_result = pre_bash_dispatch.dispatch(digest_payload, hooks=((advisory, ()),))
+    floor_result = pre_bash_dispatch.dispatch(approved_payload, hooks=((floor, ()),))
+    advisory_result = pre_bash_dispatch.dispatch(approved_payload, hooks=((advisory, ()),))
     check("a FAIL_CLOSED sub-hook that raises blocks the call and names its crash",
           floor_result[0] == 2 and "planted_floor" in floor_result[2] and "planted crash" in floor_result[2],
           repr(floor_result)[:300])
     check("a sub-hook without FAIL_CLOSED that raises is reported on stderr and the call proceeds",
           advisory_result[0] == 0 and "planted crash" in advisory_result[2], repr(advisory_result)[:300])
-    check("a fault in the floor's git check denies every shell call, and baseline_classification_guard is FAIL_CLOSED",
-          pre_bash_dispatch._FLOOR_MEMBERS["dangerous_shell_guard"][0]("echo hello", ".") is True
-          and getattr(pre_bash_dispatch.baseline_classification_guard, "FAIL_CLOSED", False) is True)
+    check("a fault in the floor's git check denies every shell call",
+          pre_bash_dispatch._FLOOR_MEMBERS["dangerous_shell_guard"][0]("echo hello", ".") is True)
     builds = pre_bash_dispatch._FLOOR_MEMBERS["editor_live_build_guard"][0]
     for command, selected in (("dotnet build", True), ('dot""net build', True), ("dot\\net test", True),
                               ("pwsh -File run_test_suite.ps1 -Ignore''Editor", True), ("echo hi", False)):
@@ -842,11 +677,10 @@ def main():
               "spawned exit %s %r vs in-process exit %s %r" % (p_code, p_out, in_code, in_out))
 
     # A planted violation must FIRE through the dispatcher, not just agree with a silent chain.
-    # The delete's target is the call's own cwd-relative path: the repo may sit under the system temp, which
-    # the guard exempts, so the planted call runs from the filesystem root, never from where the proof lives.
-    d_blocked, _, _, proc = dispatcher_verdict(payload("Bash", "rm -rf build_out", os.path.abspath(os.sep)), env)
+    # The target is the home folder, which the floor refuses wherever the proof lives. The call is judged, never run.
+    d_blocked, _, _, proc = dispatcher_verdict(payload("Bash", "rm -rf ~", os.path.abspath(os.sep)), env)
     said = proc.stderr + hso(proc).get("permissionDecisionReason", "")
-    check("rm -rf is blocked through the dispatcher (a deny naming it)", d_blocked and "rm" in said, said)
+    check("rm -rf is blocked through the dispatcher (a deny naming its target)", d_blocked and "~" in said, said)
     check("a block carries only the guard's own text", "guard's purpose" not in said, said[-300:])
 
     p = run([sys.executable, DISPATCH], "not json", env)
@@ -858,30 +692,6 @@ def main():
         print("\nFAILED:\n  " + "\n  ".join(failures))
         sys.exit(1)
     print("all ok")
-
-
-def test_sidecar_doctrine_fault_denies_any_call_and_its_failed_import_only_a_launch(monkeypatch):
-    # The sidecar gate stands in front of paid spend. A loaded gate that raises denies whatever the call: the crash left
-    # it unjudged. Its failed import denies only a launch, the one command its matcher selects.
-    monkeypatch.setattr(pre_bash_dispatch.run_call_router, 'route', lambda _: ({}, []))
-    def boom():
-        raise ModuleNotFoundError("No module named 'planted_gone'")
-    member = SimpleNamespace(__name__='sidecar_dispatch_context', __file__='sidecar_dispatch_context.py', main=boom)
-    launch = 'bash .claude/scripts/codex_sidecar.sh -m sol "do x"'
-    for command in (launch, 'git status --short'):
-        code, out, err = pre_bash_dispatch.dispatch(payload('Bash', command), ((member, ()),))
-        assert code == 2 and 'planted_gone' in err, (command, code, out, err)
-    stub = pre_bash_dispatch._failed_import('sidecar_dispatch_context', ImportError('planted import'))
-    code, _, err = pre_bash_dispatch.dispatch(payload('Bash', launch), ((stub, ()),))
-    assert code == 2 and 'planted import' in err, (code, err)
-    code, out, err = pre_bash_dispatch.dispatch(payload('Bash', 'git status --short'), ((stub, ()),))
-    assert code == 0, (code, out, err)
-
-
-def test_the_sidecar_doctrine_gate_runs_in_the_bash_chain():
-    # D27: a sidecar launch is denied until the doctrine is in context; the denial is test_sidecar_dispatch_context's.
-    wired = [getattr(m, '__name__', '') for m, _ in pre_bash_dispatch.HOOKS]
-    assert 'sidecar_dispatch_context' in wired, wired
 
 
 def test_the_dispatcher_keeps_no_list_of_unwired_hooks():

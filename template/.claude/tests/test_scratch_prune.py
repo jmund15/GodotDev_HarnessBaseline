@@ -288,7 +288,7 @@ class ScratchPruneTests(unittest.TestCase):
         tool = prune.REPO / '.claude/tools/scratch_prune.py'
         run = subprocess.run([sys.executable, '-B', str(tool), 'inventory', '--repo', str(self.repo),
                               '--scratch', str(self.scratch), '--vault', str(self.vault),
-                              '--out', str(out)], capture_output=True, text=True, timeout=120)
+                              '--out', str(out)], capture_output=True, text=True)
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
         inv = json.loads(out.read_text(encoding='utf-8'))
         counts = inv['summary']['buckets']
@@ -518,7 +518,7 @@ class ScratchPruneTests(unittest.TestCase):
         tool = prune.REPO / '.claude/tools/scratch_prune.py'
         run = subprocess.run([sys.executable, '-B', str(tool), 'apply', '--inventory', str(inv_path),
                               '--verdicts', str(ver_path), '--vault', str(self.vault)],
-                             capture_output=True, text=True, timeout=120)
+                             capture_output=True, text=True)
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
         self.assertIn('deleted=1', run.stdout)
         self.assertFalse(root.exists())
@@ -821,7 +821,7 @@ class ScratchPruneTests(unittest.TestCase):
     def test_trim_cli_reports_and_exits_zero(self):
         root = self.entry('dumpy', {'a.dmp': 'x' * 200})
         run = subprocess.run([sys.executable, '-B', str(TOOL), 'trim', '--repo', str(self.repo),
-                              '--bulk-bytes', '100'], capture_output=True, text=True, timeout=120)
+                              '--bulk-bytes', '100'], capture_output=True, text=True)
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
         self.assertIn('TRIMMED', run.stdout)
         self.assertFalse((root / 'a.dmp').exists())

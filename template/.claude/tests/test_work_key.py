@@ -33,7 +33,7 @@ def run(*args, env=None):
     """The CLI as the launcher spawns it: gate's argument and exit wiring only."""
     full = {k: v for k, v in os.environ.items() if k not in ("SIDECAR_WORK_KEY", "SIDECAR_LEDGER_PATH")}
     full.update(env or {})
-    r = subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True, env=full, timeout=60)
+    r = subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True, env=full)
     return r.returncode, r.stdout.strip(), r.stderr.strip()
 
 

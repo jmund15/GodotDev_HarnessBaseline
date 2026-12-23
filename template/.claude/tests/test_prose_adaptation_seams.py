@@ -25,7 +25,6 @@ SEAMS = {
     "commands/commit_push.md": ("paired_repos", "pure"),
     "commands/create_pr.md": ("paired_repos", "pure"),
     "commands/doc_start_here_update.md": ("content_domains", "pure"),
-    "commands/agents/pr_test_checklist_conventions.md": ("content_scopes", "godot"),
     "skills/architecture_philosophy/structure_rules.md": ("structure_exceptions", "coding"),
     "commands/agents/pr_classification.md": ("pr_domains", "coding"),
 }
@@ -67,7 +66,11 @@ def main():
             cases.append(("%s: exists in an adopted %s layer" % (rel, layer), False))
             continue
         text = open(path, encoding="utf-8").read()
-        values = [] if project_owned(".claude/" + rel) else strings_of(adaptation.get(key))
+        owned = adaptation.get(key)
+        if key == "pr_domains":
+            # A domain name is the shared doc's own vocabulary; the paths are the project's values.
+            owned = [row.get("paths") for row in owned or []]
+        values = [] if project_owned(".claude/" + rel) else strings_of(owned)
         cases.append(("%s: names adaptation.json and %s, and a shared copy hardcodes no value of it" % (rel, key),
                       seam_errors(rel, text, key, values) == []))
 

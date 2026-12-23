@@ -266,7 +266,7 @@ def main() -> int:
     def run_compose(args):
         return subprocess.run(
             [sys.executable, str(claude2 / "tools" / "baseline_sync.py"), "compose"] + args,
-            cwd=str(root2), capture_output=True, text=True, timeout=30,
+            cwd=str(root2), capture_output=True, text=True,
         )
 
     r_check_before = run_compose(["--check"])
@@ -333,7 +333,7 @@ def main() -> int:
     def run_compose3(args):
         return subprocess.run(
             [sys.executable, str(claude3 / "tools" / "baseline_sync.py"), "compose"] + args,
-            cwd=str(root3), capture_output=True, text=True, timeout=30,
+            cwd=str(root3), capture_output=True, text=True,
         )
 
     r_first = run_compose3([])
@@ -400,64 +400,6 @@ def main() -> int:
     ok, diffs = bc.settings_equivalent(a, b_changed_env)
     failures.append(case("settings_equivalent: a changed env value is not equivalent",
                           not ok and diffs, repr(diffs)))
-
-    # derive_project_settings is compose's inverse for a monolithic v1 settings.json: what base
-    # already provides is dropped, including a hook base now runs inside a dispatcher.
-    root, hooks_dir = make_tree(hooks=["dispatch.py", "absorbed.py", "mine.py"])
-    dispatch = "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch.py\""
-    base = {
-        "env": {"PYTHONUTF8": "1", "SHARED": "same"},
-        "permissions": {"allow": ["A", "B"], "deny": ["D1"]},
-        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": dispatch}]}]},
-    }
-    full = {
-        "env": {"SHARED": "same", "MINE": "x"},
-        "permissions": {"allow": ["A", "C"], "deny": ["D1", "D2"]},
-        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
-            {"type": "command", "command": dispatch},
-            {"type": "command", "command": "python .claude/hooks/absorbed.py"},
-            {"type": "command", "command": "python .claude/hooks/mine.py"}]}],
-            "Stop": [{"hooks": [{"type": "command", "command": "python .claude/hooks/mine.py --stop"}]}]},
-        "enabledPlugins": {"p": True},
-    }
-    owned = {"dispatch.py", "absorbed.py"}
-    project = bc.derive_project_settings(base, full, owned)
-    merged = bc.compose_settings(base, project, hooks_dir)
-    commands = [h["command"] for groups in merged["hooks"].values() for g in groups for h in g["hooks"]]
-    failures.append(case("derive: project keeps only what base lacks",
-                          project.get("env") == {"MINE": "x"}
-                          and project["permissions"] == {"allow": ["C"], "deny": ["D2"]}
-                          and project.get("enabledPlugins") == {"p": True},
-                          json.dumps(project, sort_keys=True)))
-    failures.append(case("derive: a dispatcher-owned hook is dropped, a project hook kept",
-                          not any("absorbed.py" in c for c in commands)
-                          and "python .claude/hooks/mine.py" in commands
-                          and "python .claude/hooks/mine.py --stop" in commands,
-                          repr(commands)))
-    failures.append(case("derive then compose: no base hook appears twice",
-                          commands.count(dispatch) == 1, repr(commands)))
-    failures.append(case("derive then compose: every project permission survives",
-                          all(p in merged["permissions"]["allow"] for p in ["A", "B", "C"])
-                          and merged["permissions"]["deny"] == ["D1", "D2"],
-                          json.dumps(merged["permissions"])))
-    _rmtree_writable(root)
-
-    # Non-list permission keys (defaultMode, additionalDirectories) survive derive and compose.
-    root, hooks_dir = make_tree()
-    base = {"permissions": {"allow": ["A"]}}
-    full = {"permissions": {"allow": ["A"], "defaultMode": "acceptEdits", "additionalDirectories": ["../x"]}}
-    project = bc.derive_project_settings(base, full, set())
-    merged = bc.compose_settings(base, project, hooks_dir)
-    failures.append(case("derive+compose: non-list permission keys survive",
-                          merged["permissions"].get("defaultMode") == "acceptEdits"
-                          and merged["permissions"].get("additionalDirectories") == ["../x"],
-                          json.dumps(merged["permissions"])))
-    adopted = bc.base_only_entries({"env": {"K": "1"}, "permissions": {"allow": ["A", "B"]},
-                                    "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}},
-                                   {"permissions": {"allow": ["A"]}})
-    failures.append(case("base_only_entries names what compose adds that full lacked",
-                          adopted == ["permissions.allow B", "hook Stop: x", "env K"], repr(adopted)))
-    _rmtree_writable(root)
 
     # 12. Layer overlays: `settings.<layer>.json` documents merge into the shared input with the
     #     same rules as the project file, BEFORE `$disable` validates and removes.
@@ -547,7 +489,7 @@ def main() -> int:
 
         def run(args):
             return subprocess.run([sys.executable, str(claude / "tools" / "baseline_sync.py"), "compose"] + args,
-                                  cwd=str(tmp), capture_output=True, text=True, timeout=30)
+                                  cwd=str(tmp), capture_output=True, text=True)
         return tmp, claude, run
 
     plain_inputs = [".claude/settings.base.json", ".claude/settings.project.json"]
@@ -588,15 +530,19 @@ def main() -> int:
 
     # 14. The shipped base and every shipped overlay allow no form of `git push`, so a push reaches the
     #     auto-mode classifier; the everyday git forms stay allowed. Matching follows the documented Bash
-    #     rule shape, which the floor's consent route reads through the same `_shell_lex.rule_matches`.
+    #     rule shape: a trailing `:*` is ` *`, `*` is any text, and a lone trailing ` *` also matches the bare command.
     import re as _re
     claude_dir = _TOOLS_DIR.parent
-    sys.path.insert(0, str(claude_dir / "hooks"))
-    from _shell_lex import rule_matches  # noqa: E402
 
     def bash_rule_matches(rule, command):
         m = _re.fullmatch(r"Bash\((.*)\)", rule)
-        return bool(m) and rule_matches(m.group(1), command)
+        if not m:
+            return False
+        body = m.group(1)[:-2] + " *" if m.group(1).endswith(":*") else m.group(1)
+        pattern = ".*".join(map(_re.escape, body.split("*")))
+        if body.endswith(" *") and body.count("*") == 1:
+            pattern = _re.escape(body[:-2]) + "(?: .*)?"
+        return _re.fullmatch(pattern, command, _re.S) is not None
 
     shipped_base = json.loads((claude_dir / "settings.base.json").read_text(encoding="utf-8"))
     shipped_overlays = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(claude_dir.glob("settings.*.json"))

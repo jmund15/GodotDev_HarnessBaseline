@@ -9,7 +9,7 @@ Usage:
                              | --sidecar-result <prepared.json>
                              | --inline <command> --outcome <o> --mandate <key>)
                             [--files <path>... | --files-from <file>] [--head <commit>] [--blobs <map.json>]
-                            [--from <map.json | delta.json>] [--roster <roster.json>] [--inputs <dir>]
+                            [--from <map.json | delta.json>] [--roster <roster.json>]
                             [--author-model <id>] [--task <id>]
     review_ledger.py uncovered (--files <path>... | --files-from <file>) --mandates <keys | lens names | candidate>
     review_ledger.py rows (--subject <s> | --task <id> | --model <id>)... [--json | --units]
@@ -18,10 +18,11 @@ Usage:
 Stages: candidate, pr-review, pre-merge, pr-ready, design, plan-check. Subjects: `session:<id>`, `pr:<N>`,
 `plan:<path>`, `doc:<path>`.
 
-A pair is one mandate on one file. It is covered when some row has that mandate, those exact file bytes, the
-mandate's rule text in force (`rule_hash`) and an outcome of `clean` or `findings`; a row a supplementary seat
-wrote (`supplementary: true`) never covers, and an `interaction` mandate is never covered. Nothing else is read:
-not the row's head, effort, rigor, subject kind or the escape log. `uncovered` prints the tab-separated
+A pair is one mandate on one file. It is covered when some row has that mandate, those exact file bytes and an
+outcome of `clean` or `findings`; a row a supplementary seat wrote (`supplementary: true`) never covers, and an
+`interaction` mandate is never covered. Nothing else is read: not the row's head, effort, rigor or subject kind,
+nor the mandate's rule text, because then any edit to that text would owe every file again. Whoever changes what a
+mandate asks judges which files need it asked again and passes them with `--ignore-ledger`. `uncovered` prints the tab-separated
 `<file>\\t<mandate>` pairs no row covers, with `\\tafter:<blob>` when an earlier blob of the file was covered
 (`Ledger.base`). `--mandates` takes catalog keys, lens names (each expands to the mandates the lens declares) and
 `candidate` (the mandates of the `/session_audit` lenses whose `admission:` labels lack `conditional`;
@@ -38,11 +39,11 @@ a task's rigor is read.
 
 A ledger row is one JSON line per (seat, mandate):
     id `<run>:<seat>:<mandate>` (panel) or `<name>:<ts>:<mandate>` (inline), ts, stage, subject, task, session, head,
-    mandate, ruleHash, outcome, files, unread, reviewer (`panel` or `inline:<name>`), seat, tier, effort, model, modelObserved, identityBasis,
-    authorModel, findings; and when they apply `from`, `supplementary`, `decision_hashes`, `input_hashes`.
+    mandate, outcome, files, unread, reviewer (`panel` or `inline:<name>`), seat, tier, effort, model, modelObserved, identityBasis,
+    authorModel, findings; and when they apply `from`, `supplementary`.
 `files` maps each path the seat read to its blob (or `deleted:<deleting commit>`); `unread` counts the rest. A row
-that cannot cover writes `files: {}`. A panel seat that claims `clean` and read no subject file and covered no frozen
-artifact writes `incomplete`. A seat read a file when a `checked` target names exactly that repo-relative path (a directory target
+that cannot cover writes `files: {}`. A panel seat that claims `clean` and read no subject file writes
+`incomplete`. A seat read a file when a `checked` target names exactly that repo-relative path (a directory target
 engages nothing beneath it), none of its gap strings names the file's basename, and, with a transcript, a call in
 it names the file (`_engaged`); a must-read file or diff section the seat read in full counts too
 (`_must_read_engaged`). Paths are stored relative to the checkout with any `.claude/worktrees/<name>/` prefix
@@ -61,16 +62,14 @@ current bytes.
 (`_sidecar_seats`); a sidecar seat's `mandates` may name lens keys, which expand through `lens.seat_mandates`.
 `--seats-file` records a running panel from its launched label-to-seat map, live journal and the agents'
 `.meta.json` models, with transcript Read ranges when present; it needs `--workflow-dir`. `--run` reads a
-`dispatch.js` run's journal. `--inputs <dir>` names the frozen audit inputs: the `decisions.json`, `task.json`
-and `plan.md` beside a `harness-quality` seat's must-read files, whose content ids the row holds as
-`decision_hashes` and `input_hashes` when one read span covered every line of the artifact. Recorded blobs are
+`dispatch.js` run's journal. Recorded blobs are
 written to the repository object database.
 
 The ledger is `<primary checkout>/.claude/logs/review_ledger.jsonl`, appended through
 `_hook_state.append_jsonl_rotating`; the newest `KEEP_LINES` rows survive a rotation past `MAX_BYTES`, and a
 dropped row re-runs a review, never skips one. `record` exits 1 naming the path when the append fails. The mandate
 catalog is read through `tools/adaptation.py`. Proof overrides: HARNESS_REVIEW_LEDGER, HARNESS_REVIEW_CLAUDE_DIR
-(mandate catalog and rule files), HARNESS_REVIEW_SESSIONS (workflow journal root), HARNESS_REVIEW_CANDIDATE_KEYS.
+(mandate catalog and homes), HARNESS_REVIEW_SESSIONS (workflow journal root), HARNESS_REVIEW_CANDIDATE_KEYS.
 
 Retired commands and flags exit 2 and name their replacement (`RETIRED_COMMANDS`, `RETIRED_FLAGS`).
 Exit status is 2 for a usage error and for any state this tool cannot scope, 1 when a write fails or a run's
@@ -81,7 +80,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
-import hashlib
 import importlib
 import io
 import json
@@ -134,11 +132,11 @@ RETIRED_FLAGS = {
     "record": {"--result": "--sidecar-result or --run (the engine return is retired)",
                "--script": "--inline <name> --outcome <o> --mandate <key>",
                "--scope-json": "name the files with --files or --files-from",
-               "--premise-commits": "--inputs <dir>, the directory holding decisions.json, task.json and plan.md",
+               "--premise-commits": "none: the ledger reads no frozen inputs, so drop the flag",
                "--delta": "--from <delta.json>", "--accounted": "none: --from <delta.json> is refused when the file "
                "changed after the delta", "--degraded": "none: the flag is gone",
-               "--no-new-decision": "none: the flag is gone", "--escaped": "`escape_log.py add`, the one way to "
-               "log an escape", "--rule-from": "none: rule-delta rows are gone", "--base-ref": _NO_BASE_REF},
+               "--no-new-decision": "none: the flag is gone", "--escaped": "none: the flag is gone",
+"--rule-from": "none: rule-delta rows are gone", "--base-ref": _NO_BASE_REF},
 }
 
 
@@ -212,7 +210,7 @@ def load_files_from(path: str) -> list[str]:
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
-# ---- the mandate catalog and rule hashes ----------------------------------------------------------------
+# ---- the mandate catalog ----------------------------------------------------------------
 
 
 def _heading_matches(text: str, want: str) -> bool:
@@ -257,44 +255,6 @@ def _home_text(home: str, claude_dir: Path) -> str:
     return section
 
 
-def mandate_doctrine(claude_dir: Path | None = None) -> dict[str, list[str]]:
-    """Each mandate key's doctrine files, sorted: every `preload:` of every lens that declares the key in the
-    review registries under `claude_dir` (`lens.py`). A registry file that is absent declares nothing."""
-    claude_dir = claude_dir or _claude_dir()
-    lens = _import("lens")
-    agents = claude_dir / "commands" / "agents"
-    found: dict = {}
-    for registry in REVIEW_REGISTRIES:
-        if not (agents / lens.REGISTRIES[registry][0]).is_file():
-            continue
-        for item in lens.parse(registry, agents)[1]:
-            for key in item.mandates:
-                found.setdefault(key, set()).update(item.preloads)
-    return {key: sorted(files) for key, files in sorted(found.items()) if files}
-
-
-def rule_text(key: str, claude_dir: Path | None = None, catalog: dict | None = None):
-    """The bytes `rule_hash` digests: the mandate's home section, then each file its lenses preload
-    (`mandate_doctrine`); None for a key outside the catalog."""
-    claude_dir = claude_dir or _claude_dir()
-    spec = (catalog if catalog is not None else load_catalog(claude_dir)).get(key)
-    if not isinstance(spec, dict):
-        return None
-    data = _home_text(spec["home"], claude_dir).encode("utf-8")
-    for rel in mandate_doctrine(claude_dir).get(key, []):
-        try:
-            data += b"\0" + (claude_dir / rel).read_bytes()
-        except OSError as exc:
-            raise ToolError(f"{key}: cannot read preloaded file {rel}: {exc}") from exc
-    return data
-
-
-def rule_hash(key: str, claude_dir: Path | None = None, catalog: dict | None = None):
-    """SHA-256 over `rule_text`; None for a key outside the catalog."""
-    data = rule_text(key, claude_dir, catalog)
-    return None if data is None else "sha256:" + hashlib.sha256(data).hexdigest()
-
-
 def _rigor(task_id, repo: Path):
     """The task's rigor (`finding_bar.run_rigor`), read once per command: without a task scope it is the working
     tree's status."""
@@ -309,7 +269,7 @@ def check_keys(catalog: dict, claude_dir: Path, lens_sets: dict) -> list[str]:
             problems.append(f"catalog key {key}: `cites` is retired; declare the file as a `preload:` of a lens "
                             f"that declares {key}")
         try:
-            rule_hash(key, claude_dir, catalog)
+            _home_text(spec["home"], claude_dir)
         except ToolError as exc:
             problems.append(f"catalog key {key}: {exc}")
     for registry, lenses in sorted(lens_sets.items()):
@@ -528,13 +488,11 @@ class Ledger:
     """The stored rows, read once, and the one coverage rule over them.
 
     Rows are indexed newest first by (mandate, path) over the rows that can cover: a covering outcome, written
-    by a seat the registry qualifies (`supplementary` unset). `covered` adds the content and rule text tests."""
+    by a seat the registry qualifies (`supplementary` unset). `covered` adds the content test."""
 
-    def __init__(self, rows: list, catalog: dict, claude_dir: Path | None = None):
+    def __init__(self, rows: list, catalog: dict):
         self.rows = rows
         self.catalog = catalog
-        self.claude_dir = claude_dir or _claude_dir()
-        self._rules: dict = {}
         self._index: dict = {}
         for row in reversed(rows):
             mandate = row.get("mandate")
@@ -546,20 +504,12 @@ class Ledger:
                 if isinstance(blob, str):
                     self._index.setdefault((mandate, path), []).append((row, blob))
 
-    def rule(self, mandate: str):
-        if mandate not in self._rules:
-            self._rules[mandate] = rule_hash(mandate, self.claude_dir, self.catalog)
-        return self._rules[mandate]
-
     def _held(self, mandate: str, path: str):
-        """The (row, blob) entries that cover `mandate` on `path` at the rule text in force, newest first."""
-        if (self.catalog.get(mandate) or {}).get("interaction"):
+        """The (row, blob) entries that cover `mandate` on `path`, newest first; [] for a key outside the catalog."""
+        spec = self.catalog.get(mandate)
+        if not isinstance(spec, dict) or spec.get("interaction"):
             return []
-        rule = self.rule(mandate)
-        if rule is None:
-            return []
-        return [(row, blob) for row, blob in self._index.get((mandate, _bare(path)), ())
-                if row.get("ruleHash") == rule]
+        return self._index.get((mandate, _bare(path)), [])
 
     def covered(self, mandate: str, path: str, blob: str | None):
         """The newest row that covers `mandate` on `path` at exactly `blob`, or None."""
@@ -593,14 +543,6 @@ class Ledger:
                     found.add(row.get("id"))
         return sorted(found)
 
-    def judged(self, mandate: str, field: str) -> set:
-        """The ids under `field` (`decision_hashes` or `input_hashes`) a covering row of `mandate` at the rule text
-        in force holds."""
-        rule = self.rule(mandate)
-        return {digest for row in self.rows
-                if row.get("mandate") == mandate and row.get("outcome") in COVERING_OUTCOMES
-                and row.get("ruleHash") == rule for digest in row.get(field) or []}
-
 
 def _note_ledger(problem, corrupt) -> None:
     if problem:
@@ -620,18 +562,7 @@ def open_ledger(repo: Path) -> Ledger:
     return Ledger(rows, load_catalog())
 
 
-def decision_hash(row: dict) -> str:
-    """A session decision row's content id: its task and decision, never the path its record sits at."""
-    body = json.dumps({"task": row.get("task"), "decision": row.get("decision")}, sort_keys=True)
-    return "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
-
-
-def input_hash(text: str) -> str:
-    """A frozen input's content id (its UTF-8 text), as the freeze writes it."""
-    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-FROZEN_INPUT_MANDATE = "harness-quality"  # the one mandate whose seat judges the frozen decisions and inputs
+HARNESS_MANDATE = "harness-quality"  # the mandate owed on harness files only
 
 
 def _prose_harness_scope(files, kind: str, task, repo: Path) -> bool:
@@ -645,7 +576,7 @@ def _prose_harness_scope(files, kind: str, task, repo: Path) -> bool:
 def _owes(path: str, mandate: str, *, prose_scope: bool = False) -> bool:
     if path.endswith(".md") and (mandate.startswith("cq.") or mandate == "tq"):
         return False
-    if mandate == FROZEN_INPUT_MANDATE:
+    if mandate == HARNESS_MANDATE:
         return path.startswith(".claude/") or path.rsplit("/", 1)[-1] in ("CLAUDE.md", "MEMORY.md")
     return not prose_scope
 
@@ -1148,53 +1079,6 @@ def _supplementary(model, tier) -> bool:
     return bool(entry) and registry.seat_standing(entry, tier) == "supplementary"
 
 
-def _frozen_artifact_key(beside: Path, toplevel: Path | None) -> str:
-    resolved = beside.resolve()
-    return normalize_files(toplevel, [resolved])[0] if toplevel is not None else resolved.as_posix()
-
-
-def _frozen_decision_artifact(inputs: str, toplevel: Path | None) -> tuple[str | None, list]:
-    """`(normalized path, [decision_hash])` for the frozen `decisions.json` in `--inputs`, or `(None, [])`
-    when absent or empty."""
-    beside = Path(inputs) / "decisions.json"
-    if not beside.is_file():
-        return None, []
-    try:
-        hashes = [decision_hash(row) for row in json.loads(beside.read_text(encoding="utf-8"))]
-    except (OSError, ValueError, AttributeError) as exc:
-        raise ToolError(f"cannot read the frozen decisions {beside}: {exc}") from exc
-    return (_frozen_artifact_key(beside, toplevel), hashes) if hashes else (None, [])
-
-
-def _frozen_input_artifacts(inputs: str, toplevel: Path | None) -> dict[str, str]:
-    """`{normalized path: input_hash}` for each frozen `task.json` and `plan.md` in `--inputs`."""
-    artifacts = {}
-    for name in ("task.json", "plan.md"):
-        beside = Path(inputs) / name
-        if beside.is_file():
-            try:
-                artifacts[_frozen_artifact_key(beside, toplevel)] = input_hash(beside.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                raise ToolError(f"cannot read the frozen input {beside}: {exc}") from exc
-    return artifacts
-
-
-def _covered_frozen_artifacts(seat: dict, toplevel, frozen_paths: set[str], names: list, called) -> set[str]:
-    """Frozen input artifact paths (`decisions.json`, `task.json`, `plan.md`) that `seat` covered completely with no
-    gap naming the artifact. When `mustReadSpans` is present (panel routes), an artifact counts only when one read span
-    covers every line of the file (`_reads_whole`); without `mustReadSpans`, falls back to `_engaged`."""
-    gaps = seat.get("gaps")
-    if not frozen_paths or gaps is None:
-        return set()
-    spans = seat.get("mustReadSpans")
-    if not (isinstance(spans, list) and toplevel is not None):
-        return {path for path in frozen_paths if _engaged(path, names, called, gaps)}
-    wanted = {os.path.normcase(path): path for path in frozen_paths}
-    return {wanted[key] for rel, lines, entry in _must_read_entries(spans, toplevel)
-            if (key := os.path.normcase(rel)) in wanted and _reads_whole(lines, entry)
-            and not _named_in_gaps(wanted[key], gaps)}
-
-
 class _RecordContext(NamedTuple):
     roster: dict
     ctx: object
@@ -1203,21 +1087,19 @@ class _RecordContext(NamedTuple):
     stamp: str
     rid: str
     catalog: dict
-    frozen_decisions: tuple = (None, ())
-    frozen_inputs: dict | None = None
 
 
-def _row(base: dict, mandate: str, rule: str, outcome: str, files: dict, total: int, **fields) -> dict:
+def _row(base: dict, mandate: str, outcome: str, files: dict, total: int, **fields) -> dict:
     """One ledger row. A row that cannot cover holds no files; `unread` counts the subject files it did not read.
     A path a main checkout names inside a linked worktree is stored as the worktree's own path, the key `_held` reads."""
     held = {_bare(path): blob for path, blob in files.items()} if outcome in COVERING_OUTCOMES else {}
-    return dict(base, mandate=mandate, ruleHash=rule, outcome=outcome, files=held, unread=total - len(held), **fields)
+    return dict(base, mandate=mandate, outcome=outcome, files=held, unread=total - len(held), **fields)
 
 
 def _seat_rows(seat, record: _RecordContext) -> list:
     """One row per mandate of `seat`. A covering row holds the files the seat engaged; a seat that claims `clean`
-    over no engaged file and no frozen artifact writes `incomplete`."""
-    roster, ctx, hashes, base, stamp, rid, catalog, frozen_decisions, frozen_inputs = record
+    over no engaged file writes `incomplete`."""
+    roster, ctx, hashes, base, stamp, rid, catalog = record
     rows = []
     pinned = roster.get(seat["seat"]) or {}
     tier = seat["tier"] or pinned.get("tier") or _lens_tier(seat["seat"])
@@ -1232,28 +1114,19 @@ def _seat_rows(seat, record: _RecordContext) -> list:
             _import("verify_claims").resolve_path(ctx.toplevel, path) for path in called])
     diffed = _must_read_engaged(seat.get("mustReadSpans"), ctx.toplevel, hashes)
     engaged = {p: h for p, h in hashes.items() if _engaged(p, names, called, seat.get("gaps"), diffed)}
-    dec_path, dec_hashes = frozen_decisions or (None, ())
-    frozen_inputs = frozen_inputs or {}
-    frozen_paths = ({dec_path} if dec_path else set()) | set(frozen_inputs)
-    covered_artifacts = _covered_frozen_artifacts(seat, ctx.toplevel, frozen_paths, names, called)
     stamped = {"supplementary": True} if _supplementary(seat["model"], tier) else {}
     for mandate in sorted(seat["mandates"]):
-        rule = rule_hash(mandate, catalog=catalog)
-        if rule is None:
+        if mandate not in catalog:
             print(f"mandate {mandate} is not in the catalog: no row for seat {seat['seat']}", file=sys.stderr)
             continue
         outcome = seat["mandates"][mandate]
-        seat_dec = list(dec_hashes) if (mandate == FROZEN_INPUT_MANDATE and dec_path and dec_path in covered_artifacts) else []
-        seat_in = [h for p, h in frozen_inputs.items() if p in covered_artifacts] if mandate == FROZEN_INPUT_MANDATE else []
-        if outcome == "clean" and not (engaged or seat_dec or seat_in):
+        if outcome == "clean" and not engaged:
             outcome = "incomplete"
         rows.append(_row(
-            base, mandate, rule, outcome, engaged, len(hashes), id=f"{rid}:{seat['seat']}:{mandate}", ts=stamp,
+            base, mandate, outcome, engaged, len(hashes), id=f"{rid}:{seat['seat']}:{mandate}", ts=stamp,
             reviewer="panel", model=seat["model"] or "unknown", modelObserved=seat["observed"],
             identityBasis=seat.get("identityBasis"), tier=tier, effort=effort, seat=seat["seat"],
-            findings=seat["count"] if outcome == "findings" else 0, **stamped,
-            **({"decision_hashes": seat_dec} if seat_dec else {}),
-            **({"input_hashes": seat_in} if seat_in else {})))
+            findings=seat["count"] if outcome == "findings" else 0, **stamped))
     return rows
 
 
@@ -1272,7 +1145,6 @@ class RecordRequest(NamedTuple):
     files: list | None = None
     head: str | None = None
     blobs: str | None = None
-    inputs: str | None = None
     from_map: str | None = None
     roster: str | None = None
     author_model: str | None = None
@@ -1348,10 +1220,6 @@ def record(request: RecordRequest, repo: Path) -> list:
         if not snapshot:
             raise ToolError(f"--head {args.head} names no commit in {repo}")
     ctx = Ctx(repo, snapshot=snapshot)
-    frozen_decisions, frozen_inputs = (None, []), {}
-    if args.inputs:
-        frozen_decisions = _frozen_decision_artifact(args.inputs, ctx.toplevel)
-        frozen_inputs = _frozen_input_artifacts(args.inputs, ctx.toplevel)
     frozen = {normalize_files(ctx.toplevel, [path])[0]: sha for path, sha in blob_map(args.blobs).items()} if args.blobs else {}
     files_in = list(args.files or [])
     if args.inline == "fold" and not args.from_map:
@@ -1398,7 +1266,7 @@ def record(request: RecordRequest, repo: Path) -> list:
     rows = []
     if args.inline:
         name, mandate = args.inline, args.mandate
-        rows.append(_row(base, mandate, rule_hash(mandate, catalog=catalog), args.outcome, hashes, len(hashes),
+        rows.append(_row(base, mandate, args.outcome, hashes, len(hashes),
                          id=f"{name}:{stamp}:{mandate}", ts=stamp, reviewer=f"inline:{name}", model=None,
                          modelObserved=False, tier=None, effort=None, seat=name, findings=0,
                          **({"from": {_bare(path): blob for path, blob in origins.items()}} if origins is not None else {})))
@@ -1432,8 +1300,7 @@ def record(request: RecordRequest, repo: Path) -> list:
                             f"mandates through the lens catalog, so a key that names no lens records "
                             f"nothing; key each seat by its lens names joined with '+'", 1)
         record_context = _RecordContext(roster=roster, ctx=ctx, hashes=hashes, base=base, stamp=stamp, rid=rid,
-                                        catalog=catalog, frozen_decisions=frozen_decisions,
-                                        frozen_inputs=frozen_inputs)
+                                        catalog=catalog)
         for seat in seats:
             rows.extend(_seat_rows(seat, record_context))
     path = ledger_path(repo)
@@ -1535,7 +1402,6 @@ def _build_parser() -> argparse.ArgumentParser:
     record.add_argument("--head", help="the commit the review read: rows hash its blobs and carry it as their head")
     record.add_argument("--blobs", help="a JSON map of path to the blob sha the review read (a fold's pre-fold "
                                         "bytes): rows hash those paths as these blobs, never the disk")
-    record.add_argument("--inputs", help="the directory of frozen audit inputs: decisions.json, task.json, plan.md")
     record.add_argument("--from", dest="from_map",
                         help="base blobs per path ({path: blob|null}) or a prepare delta.json; required for --inline fold")
     record.add_argument("--roster")

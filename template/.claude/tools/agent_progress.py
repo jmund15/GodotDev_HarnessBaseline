@@ -5,7 +5,7 @@ Inputs: a Claude stream-json stream (`<record>.stream` of a sidecar, which the c
 also write) or a Workflow seat's `agent-<id>.jsonl` (both are `assistant`/`user` rows with a `timestamp`), and an
 opencode `--format json` stream (`tool_use`, `text`, `step_finish` events). Each row folds into one `Progress`;
 `read` parses only the bytes appended since the last call and caches per (size, mtime), as
-`watch_records.agent_compaction` does. The reader prints measures and counts, never a verdict:
+`job_state.compaction` does. The reader prints measures and counts, never a verdict:
 what they mean for the job is the orchestrator's judgment (`watch_records.CHECKIN_RULE`).
 
 `python3 .claude/tools/watch_records.py --digest <record|stream|transcript>` prints `digest(...)`.
@@ -159,7 +159,7 @@ class Progress:
                     self.contexts.append((ts, int(total)))
 
     def _agy(self, row):
-        """An Antigravity CLI row: `event` init / step_update / result, stamped by `agy_seat.py run`."""
+        """An Antigravity CLI row: `event` init / step_update / result, stamped by the runner's agy follower."""
         event = row["event"]
         body = row.get(event) if isinstance(row.get(event), dict) else {}
         self.rows += 1
@@ -337,12 +337,13 @@ def history(shape, metrics_path=None):
     metrics_path = metrics_path or METRICS_PATH
     try:
         stat = os.stat(metrics_path)
-    except OSError:
+        key = (metrics_path, stat.st_size, stat.st_mtime_ns)
+        lines = None if key in _HISTORY else open(metrics_path, encoding="utf-8", errors="replace")
+    except OSError:  # missing, or locked for a moment while its writer swaps it in: the next poll reads it
         return 0, None
-    key = (metrics_path, stat.st_size, stat.st_mtime_ns)
     if key not in _HISTORY:
         durations = collections.defaultdict(list)
-        with open(metrics_path, encoding="utf-8", errors="replace") as fh:
+        with lines as fh:
             for raw in fh:
                 try:
                     row = json.loads(raw)

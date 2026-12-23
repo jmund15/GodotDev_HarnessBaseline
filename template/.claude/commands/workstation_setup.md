@@ -13,6 +13,12 @@ stamp-inputs:
   - ".claude/user_scope/statusline.py"
   - ".claude/user_scope/hooks/ollama_healthcheck.py"
   - ".claude/user_scope/hooks/large_read_reminder.py"
+  - ".claude/commands/reference/workstation_setup_defender.md"
+  - ".claude/scripts/defender_exclusions.ps1"
+  - ".claude/tools/semantic_search_idle_install.py"
+  - ".claude/tools/semantic_search_idle_proxy.mjs"
+  - ".claude/tools/semantic_search_csharp_hook.mjs"
+  - ".claude/tools/tree-sitter-c_sharp.wasm"
 ---
 
 # /workstation_setup
@@ -37,10 +43,6 @@ thresholds live in that tool alone, in MiB — the unit the card actually report
 size is not; `user_scope/hooks/ollama_healthcheck.py` reads the recorded tier. Phase 3 takes its tiers from that
 tool, and no caller here passes a VRAM count.
 
-**Engine toolchain.** Phase 8 and Phase 9 step 3 come from the `workstation_setup_toolchain` reference
-in `.claude/commands/reference/`, a file only the godot layer ships. A checkout without that file
-reports one NOT-ADOPTED row for them, runs every other phase, and counts the gap as no failure.
-
 ## Phase 0 — Repo integrity
 
 1. `git -C <repo> submodule update --init --recursive`; `git -C <repo> submodule status` shows no
@@ -62,7 +64,8 @@ reports one NOT-ADOPTED row for them, runs every other phase, and counts the gap
 | Python | `python3 --version` from the Bash tool, not a WSL shell | 3.10+; UTF-8 mode comes from `settings.json` `env.PYTHONUTF8` |
 | git + gh | `git --version`, `gh auth status` | gh authenticated (baseline publish and PRs) |
 | Node | `node --version` | any LTS (workflow scripts, Node MCP servers) |
-| pwsh | `pwsh --version` | answers (PowerShell Core, not `powershell`): the `claude-*` shell integration and the land runner task launch through it |
+| pytest | `python3 -c "import pytest, xdist"` | exits 0; missing → `python3 -m pip install --user pytest pytest-xdist`. The harness proofs and the main check run through both |
+| pwsh | `pwsh --version` | answers (PowerShell Core, not `powershell`): the `claude-*` shell integration, the main check and its runner task launch through it |
 | Git bash | `python3 -c "import sys; sys.path.insert(0,'.claude/tools'); import sidecar_launch; print(sidecar_launch.git_bash())"` | prints a Git for Windows `bash.exe` path; a bare `bash` can be WSL's (`environment_bootstrap` §This-machine ground truth) |
 | WSL | `wsl -l -q` lists a distro with `python3` | optional: only `baseline_linux_preview.py` needs it, and a baseline publication that owes a preview is red without it → DEGRADED when absent |
 
@@ -82,17 +85,20 @@ runs: it carries the registered settings into the plan logins.
 
 1. `python3 .claude/tools/user_scope.py check`. A `drift` or `register-differs` row is PROVISIONED, with the
    copy commands `check` prints in Evidence (the owner edits these files live; `adopt <id>` carries a home
-   edit into the template). A `missing`, `unregistered`, `unset` variable or `unset` key row is the next step's; a `differs` key keeps the
+   edit into the template). A `missing`, `stale` (an earlier committed template), `unregistered`, `unset` variable or `unset` key row is the next step's; a `differs` key keeps the
    home value; a `manual` row is DEGRADED until the owner makes the change it prints in the app; an `unreadable`
    row is DEGRADED until `~/.claude.json` parses, so run `check` again.
-2. Ask the owner, naming each missing file, each key it adds to `settings.json` or this checkout's
-   `settings.local.json`, each hook command it registers and each user environment variable it sets; on a yes,
-   `python3 .claude/tools/user_scope.py install`, then `check` again. `install` writes only what was missing and
-   keeps a `.pre-user-scope` copy of the first edit to each settings file.
+2. `python3 .claude/tools/user_scope.py install`, then `check` again; every row reads `same` or `set`. Name each
+   file it copied, key it set, hook it registered and user environment variable it set in the report's Evidence.
+   `install` writes only what was missing and keeps a `.pre-user-scope` copy of the first edit to each settings file.
 3. `python --version` from the Bash tool, the shell the registered hook commands run in (the table above proves only
    `python3`). A failure → DEGRADED for the statusline and hook consumers.
 4. Credential files and per-machine values (the manifest's `local` entries) are reported by their own phases
    and never copied.
+
+### Defender exclusions — Windows
+
+Run the steps of [`workstation_setup_defender.md`](reference/workstation_setup_defender.md).
 
 ### Tool updates — report only
 
@@ -146,12 +152,19 @@ its old value; start a new one after a change.
 3. **Classify the box by the recorded `local_tier`** — `full` installs the local models `models.yaml`
    assigns to roles; `small` installs only the small arms, leaving the 14B- and 30B-backed roles
    unset; `none` installs no local arm, and leaves ai-worker uninstalled unless `models.yaml` has a
-   funded cloud alias for its roles.
+   funded cloud alias for its roles. Dispatch reads the same recorded tier: a registry transport's
+   `localTier` makes its rows unavailable on a box ranked below it, so re-run
+   `workstation_profile.py record` after a GPU change.
 4. **An armless ai-worker is a valid end state** → DEGRADED, never BLOCKED-ON-USER. Bulk reads use
    `CLAUDE.core.md` §9 *Search/fetch and every shell read*.
-5. **Single-GPU concurrency env — report, don't set.** Each session runs its own ai-worker, and
-   nothing queues across them. Report a value other than `1` for `OLLAMA_NUM_PARALLEL` (requests per
-   loaded model) or `OLLAMA_MAX_LOADED_MODELS` (default 3× the GPU count).
+5. **Single-GPU concurrency env — report, don't set.** Each session runs its own ai-worker; a
+   cross-process lock (`~/.claude/ai_worker_backends/local_gpu.lock`) queues their local calls, but
+   Ollama's own settings still decide what it holds resident. Report a value other than `1` for
+   `OLLAMA_NUM_PARALLEL` (requests per loaded model) or `OLLAMA_MAX_LOADED_MODELS` (default 3× the GPU
+   count).
+5a. **llama-server backend.** Each `backends.llama_server` entry in `models.yaml` names an `exe` and
+   a `gguf`; on a `full` box both must exist, and the exe must be a llama.cpp build that loads that
+   gguf. ai-worker starts the server on demand. A missing exe or gguf on a `full` box is BLOCKED-ON-USER with its path.
 6. **`OLLAMA_KV_CACHE_TYPE` must be `q4_0`** — BLOCKED-ON-USER otherwise. The pinned `qwen-local`
    build degenerates under `q8_0`; higher precision is not safer here (evidence: the `qwen-local`
    block in `models.yaml`). The value takes effect only after an Ollama restart, so confirm it
@@ -160,15 +173,13 @@ its old value; start a new one after a change.
    30-minute stdio idle abort fires only on a hung server. No setting is required.
 8. Credentials: `~/.env.ai-worker.cmd` supplies cloud keys. Only providers
    `reference/external_models.json` marks available need one.
-9. **Record the registration this phase observed:** `python3 .claude/tools/workstation_profile.py
-   record --ai-worker present|absent`. The value is kept for the report; routing reads the live
-   registration, never this field.
 
 ## Phase 4 — Model registry and sidecars
 
 1. `python3 .claude/tools/model_registry.py --check` exits 0. It is a hard dependency of every
    sidecar. A `price.asOf is N days old` warning means re-probing the vendor page it names.
-2. For each `.claude/scripts/*_sidecar.sh` with a `--check` mode, run `bash <script> --check`:
+2. For each plan in `reference/external_models.json` `transports` that is not marked unavailable, run
+   `python3 .claude/tools/job_runner.py <plan> --check`, adding `-m <alias>` where the plan names no default model:
    `OK (…)` → PROVISIONED. `UNAVAILABLE` for a provider the user does not use → DEGRADED with the
    reason printed; for one they do use → BLOCKED-ON-USER naming the missing key or install. On a
    `go` row, `--check` makes one small live call that spends a little Go plan quota: run it once
@@ -205,7 +216,9 @@ its old value; start a new one after a change.
    Its output lines read as in Phase 4 step 2. Then
    `ToolSearch("select:mcp__plugin_semantic-search_semantic-search__search")` answers; absent →
    restart the session.
-2. `.search-index/search.db` is gitignored, so a fresh clone lacks it: run `/reindex_search`, then
+2. `python3 .claude/tools/semantic_search_idle_install.py --check` prints nothing. Any drift line →
+   `--install`, then restart the semantic-search MCP connections and run one `rebuild: true` search.
+3. `.search-index/search.db` is gitignored, so a fresh clone lacks it: run `/reindex_search`, then
    one query naming a known subsystem returns results.
 
 ## Phase 6 — Obsidian vault
@@ -230,10 +243,9 @@ its old value; start a new one after a change.
 
 ## Phase 7 — Land runner
 
-Applies when `land_prefix` in `.claude/skills/project_subsystems/adaptation.json` is non-empty: the
-project's land runner proves and lands every push to a branch under that prefix, and with none online
-those pushes queue. An empty or absent `land_prefix` → one NOT-ADOPTED row, skip the steps. A machine
-the user does not land from → DEGRADED, skip the steps.
+Applies when `.github/workflows/main_check.yml` exists: the main check runs on one self-hosted runner,
+and with none online it waits and no land is blocked. No such file → one NOT-ADOPTED row, skip the
+steps. A machine that does not host that runner → DEGRADED, skip the steps.
 
 Run the three checks of [`workstation_setup_land_runner.md`](reference/workstation_setup_land_runner.md).
 

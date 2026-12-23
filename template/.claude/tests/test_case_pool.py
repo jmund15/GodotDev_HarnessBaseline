@@ -327,6 +327,20 @@ def shard_proof():
         problems.append("run_sharded ran %r across the shards" % seen)
     if any(("TestA.test_a1" in shard) != ("TestA.test_a2" in shard) for shard in seen):
         problems.append("run_sharded split a class's cases: %r" % seen)
+    saved = {k: os.environ.pop(k, None) for k in ("HARNESS_CASES_ONLY", "HARNESS_PROOF_TIMEOUT_S")}
+    os.environ["HARNESS_CASES_ONLY"] = "a1,test_c"
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            rc = run_sharded(planted, jobs=1)
+    finally:
+        for key, value in saved.items():
+            os.environ.pop(key, None)
+            if value is not None:
+                os.environ[key] = value
+    ran = sorted(line.split("RAN ", 1)[1] for line in out.getvalue().splitlines() if "RAN " in line)
+    if rc != 0 or ran != ["TestA.test_a1", "TestC.test_c1"]:
+        problems.append("run_sharded under HARNESS_CASES_ONLY: rc=%s ran %r" % (rc, ran))
     # The authored rows name proofs that exist, at a whole count above 1, and no proof is still hand-split.
     here = os.path.dirname(os.path.abspath(__file__))
     sys.path.insert(0, os.path.join(os.path.dirname(here), "tools"))

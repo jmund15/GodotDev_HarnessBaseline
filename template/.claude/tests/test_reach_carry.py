@@ -56,7 +56,7 @@ def test_a_pending_unit_comes_before_the_units_of_the_event_that_drains_it():
     assert value.index("TOKEN-car_c ") < value.index("TOKEN-car_z "), "the carried unit leads"
 
 
-def test_a_launch_pre_event_carries_the_remainder_before_the_launch_and_the_observer_logs_it_late_not_missed():
+def test_a_launch_pre_event_carries_the_remainder_before_the_launch():
     plant = carry_plant(3)
     plant.use()
     post_edit_context(plant)
@@ -64,32 +64,13 @@ def test_a_launch_pre_event_carries_the_remainder_before_the_launch_and_the_obse
     assert code == 0 and out.get("permissionDecision") != "deny", (out, err)
     assert unit_tokens(out.get("additionalContext", "")) == ["car_c"], out
     assert pending_units(plant) == []
-    assert plant.log_rows()[-1]["family"] == "worktree-retire"
 
 
-def test_the_observer_row_of_a_launch_marks_a_carried_unit_in_context_and_late():
-    plant = carry_plant(3)
-    post_edit_context(plant)
-    import reach_observer
-    payload = plant.payload("Workflow", {"script": "x", "args": {"jobsFile": JOBS}})
-    reach_observer.process(payload)
-    rows = plant.log_rows()
-    unit = {u["path"].rsplit("/", 1)[-1][:-3]: u for u in rows[-1]["units"]}
-    assert unit["car_c"]["in_context"] is True and unit["car_c"]["late"] is True, unit
-    assert unit["car_a"]["in_context"] is True and not unit["car_a"].get("late"), unit
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
-    import reach_census
-    entry = reach_census.miss_report(rows)["artifact:rows"]
-    assert (entry["delivered"], entry["misses"], entry["carried"]) == (1, 0, 1), entry
-
-
-def test_a_launch_that_comes_before_the_carry_finishes_logs_the_still_pending_unit_as_a_miss():
+def test_a_launch_that_comes_before_the_carry_finishes_leaves_the_last_unit_pending():
     plant = carry_plant(5)
     post_edit_context(plant)
-    import reach_observer
-    reach_observer.process(plant.payload("Workflow", {"script": "x", "args": {"jobsFile": JOBS}}))
-    unit = {u["path"].rsplit("/", 1)[-1][:-3]: u for u in plant.log_rows()[-1]["units"]}
-    assert [n for n in unit if n.startswith("car_") and not unit[n]["in_context"]] == ["car_e"], unit
+    import reach_carry
+    reach_carry.process(plant.payload("Workflow", {"script": "x", "args": {"jobsFile": JOBS}}))
     assert pending_units(plant) == ["car_e"]
 
 
@@ -97,14 +78,14 @@ def test_the_pre_dispatchers_size_the_drain_by_the_context_their_members_already
     from _hook_parts import HOOK_TEXT_CAP, merged_size
     plant = carry_plant(3)
     post_edit_context(plant)
-    import reach_observer
+    import reach_carry
     held = merged_size(["h" * (HOOK_TEXT_CAP - 5000)])
-    note = reach_observer.process(dict(plant.payload("Workflow", {"script": "x", "args": {"jobsFile": JOBS}}),
+    note = reach_carry.process(dict(plant.payload("Workflow", {"script": "x", "args": {"jobsFile": JOBS}}),
                                        reach_held_chars=held))
     assert note is not None and unit_tokens(note["context"]) == ["car_c"] and len(note["context"]) + held <= HOOK_TEXT_CAP, note
     plant2 = carry_plant(5)
     post_edit_context(plant2)
-    note = reach_observer.process(dict(plant2.payload("Workflow", {"script": "x", "args": {"jobsFile": JOBS}}),
+    note = reach_carry.process(dict(plant2.payload("Workflow", {"script": "x", "args": {"jobsFile": JOBS}}),
                                        reach_held_chars=HOOK_TEXT_CAP - 100))
     assert note is None and pending_units(plant2) == ["car_c", "car_d", "car_e"], "no room: nothing delivered, nothing lost"
 
@@ -169,12 +150,9 @@ def test_the_dispatchers_name_the_carry_before_their_own_emitters():
     assert names.index("reach_carry") < names.index("task_brief_facts"), names
 
 
-def test_fit_is_the_one_packing_the_emitter_and_the_census_share():
+def test_fit_packs_in_order_and_keeps_a_later_smaller_unit():
     _, reach, _, _ = reach_modules()
     assert reach.fit([6000, 5000, 3000, 8000], 10000) == [0, 2], "first fit in order, a later smaller unit that fits is kept"
-    assert reach.values_needed([6000, 5000, 3000, 8000], 10000) == 3
-    assert reach.values_needed([10001], 10000) == 0, "a unit no value holds needs no value: it is over the cap"
-    assert reach.values_needed([], 10000) == 0
 
 
 # --- a recorded delivery reaches the agent: no later member, deny or timeout takes it away (F10, F16, F17) ----------
@@ -193,14 +171,14 @@ def test_a_pre_edit_member_after_the_observer_never_displaces_a_carried_unit():
     plant = carry_plant(3)
     post_edit_context(plant)
     big = "L" * (HOOK_TEXT_CAP - 2000)
-    chain = (("reach_observer", "advisory"), ("late_big", lambda payload: {"context": big}))
+    chain = (("reach_carry", "advisory"), ("late_big", lambda payload: {"context": big}))
     code, out, err = pre_edit_dispatch.dispatch(_plain_write(plant), chain=chain)
     value = added_context(out)
     assert code == 0 and "TOKEN-car_c " in value and len(value) <= HOOK_TEXT_CAP, (len(value), err)
     assert big not in value and "late_big" in err, "the later member drops whole and names its hook"
     plant = carry_plant(3)
     post_edit_context(plant)
-    chain = (("reach_observer", "advisory"), ("late_small", lambda payload: {"context": "SMALL-NOTE"}))
+    chain = (("reach_carry", "advisory"), ("late_small", lambda payload: {"context": "SMALL-NOTE"}))
     _code, out, _err = pre_edit_dispatch.dispatch(_plain_write(plant), chain=chain)
     value = added_context(out)
     assert "TOKEN-car_c " in value and "SMALL-NOTE" in value, "a later context that fits still rides behind the unit"
@@ -215,7 +193,7 @@ def test_a_pre_bash_member_or_reaper_line_after_the_observer_never_displaces_a_c
     post_edit_context(plant)
     late = fake_hook("late_big", {"additionalContext": big})
     code, out, err = pre_bash_dispatch.dispatch(_bash_raw(plant),
-                                                hooks=((pre_bash_dispatch.reach_observer, ()), (late, ())))
+                                                hooks=((pre_bash_dispatch.reach_carry, ()), (late, ())))
     value = added_context(out)
     assert "TOKEN-car_c " in value and len(value) <= HOOK_TEXT_CAP and big not in value, (len(value), err)
     plant = carry_plant(3)
@@ -225,7 +203,7 @@ def test_a_pre_bash_member_or_reaper_line_after_the_observer_never_displaces_a_c
     saved = sys.modules.get("runaway_scan_reaper")
     sys.modules["runaway_scan_reaper"] = reaper
     try:
-        _code, out, _err = pre_bash_dispatch.dispatch(_bash_raw(plant), hooks=((pre_bash_dispatch.reach_observer, ()),))
+        _code, out, _err = pre_bash_dispatch.dispatch(_bash_raw(plant), hooks=((pre_bash_dispatch.reach_carry, ()),))
     finally:
         if saved is None:
             del sys.modules["runaway_scan_reaper"]
@@ -250,7 +228,7 @@ def test_the_pre_workflow_dispatcher_bounds_its_join_as_the_other_dispatchers_do
     post_edit_context(plant)
     raw = json.dumps(plant.payload("Agent", {"prompt": "x"}))
     big = fake_hook("late_big", {"additionalContext": "L" * (HOOK_TEXT_CAP - 2000)})
-    _code, out, err = pre_workflow_dispatch.dispatch(raw, hooks=((pre_workflow_dispatch.reach_observer, ()), (big, ())))
+    _code, out, err = pre_workflow_dispatch.dispatch(raw, hooks=((pre_workflow_dispatch.reach_carry, ()), (big, ())))
     value = added_context(out)
     assert "TOKEN-car_c " in value and len(value) <= HOOK_TEXT_CAP, (len(value), err)
 
@@ -259,7 +237,7 @@ def test_a_deny_that_can_follow_the_observer_in_pre_bash_leaves_the_carried_unit
     import pre_bash_dispatch
     plant = carry_plant(3)
     post_edit_context(plant)
-    names = ("bash_length_guard", "reach_observer", "bash_backslash_fidelity")
+    names = ("bash_length_guard", "reach_carry")
     chain = tuple((module, argv) for module, argv in pre_bash_dispatch.HOOKS if module.__name__ in names)
     command = "echo " + "x" * 8200
     code, out, _err = pre_bash_dispatch.dispatch(_bash_raw(plant, command), hooks=chain)
@@ -420,18 +398,6 @@ def test_a_drain_reads_each_checkouts_declarations_once_however_many_units_are_p
     with Counted(reach, "declared") as many:
         reach.drain(plant.sid, "", 0)
     assert few.calls == many.calls == 1, (few.calls, many.calls)
-
-
-def test_the_observer_row_reads_the_state_file_a_fixed_number_of_times_however_many_units_are_declared():
-    import _hook_state
-    _, reach, _, _ = reach_modules()
-    reads = []
-    for count in (1, 4):
-        plant = carry_plant(count, key=("companion", "orchestration"))
-        with Counted(_hook_state, "read_json_salvage") as spy:
-            reach.observe("launch", plant.payload("Workflow", {"script": "x", "args": {}}))
-        reads.append(spy.calls)
-    assert reads[0] == reads[1], "state reads grew with the declared units: %s" % reads
 
 
 def main():

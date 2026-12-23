@@ -184,8 +184,7 @@ def main():
     # --- full evidence stays durable; model-facing output stays bounded -------
     prompts = [
         {"index": i, "timestamp": f"2026-09-11T00:{i % 60:02d}:00Z",
-         "content": (f"prompt-{i}-" + "x" * 500),
-         "signals": (["correction"] if i % 7 == 0 else []), "matched_patterns": []}
+         "content": (f"prompt-{i}-" + "x" * 500)}
         for i in range(200)
     ]
     friction = [

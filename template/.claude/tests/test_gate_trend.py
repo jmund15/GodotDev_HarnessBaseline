@@ -87,6 +87,22 @@ check("a cut-short output keeps the units it finished and has no pool",
       "Sanity" in cproofs and "Integration_B1" in cproofs and "pool" not in cproofs, sorted(cproofs))
 check("an empty output parses to no units", gate_trend.parse_out("", last_name)["proofs"] == [])
 
+def units(ts, **times):
+    return {"ts": ts, "name": str(ts), "head": "", "proofs": [{"proof": k, "run_s": float(v)} for k, v in times.items()]}
+
+
+BASE = dict(a=10, b=20, c=30, d=40)
+wide = [units(1, **BASE), units(2, **dict(BASE, a=11))]
+edge = units(3, **dict(BASE, a=11.5))
+spread = lambda unit: unit == "a"  # noqa: E731
+check("a unit above its earlier range is named, one marked beyond_spread only past the range's own width",
+      [g["proof"] for g in gate_trend.grown(edge, wide)] == ["a"]
+      and gate_trend.grown(edge, wide, beyond_spread=spread) == []
+      and [g["proof"] for g in gate_trend.grown(units(3, **dict(BASE, a=12.5)), wide, beyond_spread=spread)] == ["a"],
+      gate_trend.grown(edge, wide))
+check("the run's own row is not its history",
+      gate_trend.grown(edge, wide + [edge]) == gate_trend.grown(edge, wide))
+
 tmp = tempfile.mkdtemp(prefix="gate_trend_")
 try:
     write_history(tmp, RUNS)

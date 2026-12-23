@@ -14,9 +14,8 @@ The same registration runs it on PreCompact, whose stdout the client appends to 
 Measured 2026-10-08 (Haiku 5.5 t11 at a 200k window, both runs): the final report was written right
 after a compaction from the summary alone, with no re-reads, and cited paths the summary had not kept.
 So PreCompact asks the summary for every result with its exact source text, and the re-prompt asks
-for a Read before citing anything the summary holds only from memory. `_compaction_rail.selected_rail` names this
-behaviour on the record (`compactionRail`); the rail texts live in `_compaction_rail.py`, shared with
-`subagent_compaction_rail.py`, which serves a native Workflow subagent.
+for a Read before citing anything the summary holds only from memory. The rail text lives in `_compaction_rail.py`,
+shared with `subagent_compaction_rail.py`, which serves a native Workflow subagent.
 
 A read-only child (a launcher kind whose built-ins hold none of WRITE_TOOLS) cannot save findings before it compacts,
 so the launcher passes `--spill <record>.compaction.md` and registers this hook on PostToolUse and Stop as well. Each
@@ -34,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from cli_usage import usage
 from _job_brief import restore_brief
 
-from _compaction_rail import DEFAULT_RAIL, RAIL_3, RAIL_4, RAILS, SAVE_NOW, rail_text, selected_rail  # noqa: F401  (re-exported)
+from _compaction_rail import SAVE_NOW, rail_text
 import _transcript_scan
 from _hook_state import _pending_tokens, replace_path, update_json_locked
 # A hold must leave the held turns room below the model's real window: one more tool result at the Read tool's
@@ -160,7 +159,7 @@ def main() -> int:
         if _hold(payload, args.hard_window):
             print(json.dumps({"decision": "block", "reason": "held for the child to save its findings first"}))
         else:
-            print(rail_text(selected_rail(os.environ), "sidecar"))
+            print(rail_text("sidecar"))
         return 0
     if event == "PostToolUse":
         if args.hard_window:

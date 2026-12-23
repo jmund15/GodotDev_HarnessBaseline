@@ -1,41 +1,17 @@
 #!/usr/bin/env python3
-"""Liveness and attestation probes for raine/claude-code-proxy.
+"""Liveness, version, model-list and attestation reads of raine/claude-code-proxy, for tools/job_proxy.py.
 
-Split out of codex_proxy_sidecar.sh because both jobs need an HTTP client and a glob over
-timestamped capture directories -- shell has neither without adding curl and find to the
-launcher's dependency set, while python3 is already load-bearing for the run-record.
-
-Subcommands:
-  health <port>            exit 0 iff the proxy answers {"ok": true}
-  wait <port> <seconds>    poll until healthy or the budget expires; exit 0 on ready
-  freeport                 print a port the OS just confirmed is bindable
-  attest <since_epoch> [session_id]
-                           print "<model>\t<effort>" from this session's capture;
-                           without an id, read the CLI result/stream from stdin;
-                           exit 0 on proof, 1 when unknown, or 2 for bad arguments
-  record-effort <record> <attested_effort> [ledger]
-                           add proxy-attested effort and agreement to a run record; the
-                           ledger gets exactly one row, unannotated if the rewrite fails
+Subcommands (claude_profile_functions.ps1 and the runner's background prune):
   continuation <proxy_exe> print 1 iff that build is safe for WebSocket continuation, else 0
   server-compaction <proxy_exe>
                            print 1 iff that build supports tested native compaction, else 0
   prune <days>             delete the capture folders of sessions idle for <days> (prune_traffic)
-  serves <proxy_exe> <model_id>
-                           exit 0 iff `<proxy_exe> models` lists that id; 1 when it does not,
-                           3 when the list is unreadable; the reason goes to stdout
-  launch-facts [--bin <proxy_exe>] --model <id>
-                           the launcher's one proxy read (--check and dispatch): bin (resolved
-                           when --bin is absent; empty when none is installed), serves rc and
-                           reason, a free port, continuation and server-compaction,
-                           unit-separated on one line
 """
 
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / ".claude" / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hooks"))
-from cli_usage import ShapeParser, usage
-from _hook_state import replace_path  # noqa: E402
 import glob
 import json
 import math
@@ -45,7 +21,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.request
 import uuid
@@ -136,21 +111,6 @@ def resolve_bin(scope_process=False):
     return shutil.which("claude-code-proxy")
 
 
-def launch_facts(exe, model):
-    """The facts one dispatch's proxy needs before it starts, unit-separated for the launcher.
-
-    `[bin, serves-rc, serves-reason, port, continuation, server-compaction]`: the model list is
-    read once and the version once, where three separate processes used to run the binary three
-    times. A build that cannot be run reads as version-less, so both capabilities are 0, exactly
-    as the separate probes answered.
-    """
-    serves_rc, serves_reason = serves_check(exe, model)
-    version = proxy_version_text(exe)
-    return [exe, serves_rc, serves_reason, freeport(),
-            1 if continuation_supported(version) else 0,
-            1 if server_compaction_supported(version) else 0]
-
-
 def serves_check(exe, model_id):
     """-> (rc, reason): 0 served, 1 not served, 3 unverifiable."""
     text = proxy_models_text(exe)
@@ -174,15 +134,6 @@ def healthy(port):
             return json.loads(r.read(256).decode("utf-8", "replace")).get("ok") is True
     except Exception:
         return False
-
-
-def wait_healthy(port, budget_s):
-    deadline = time.time() + budget_s
-    while time.time() < deadline:
-        if healthy(port):
-            return True
-        time.sleep(0.4)
-    return healthy(port)
 
 
 def freeport():
@@ -302,86 +253,11 @@ def attest(since, session_id=None):
     return None
 
 
-def annotate_record_effort(record_path, attested_effort, ledger_path=None):
-    with open(record_path, encoding="utf-8") as fh:
-        record = json.load(fh)
-    if not isinstance(record, dict):
-        raise ValueError("sidecar record is not an object")
-    unannotated = dict(record)
-    try:
-        if attested_effort:
-            record["attestedEffort"] = attested_effort
-            record["effortAttestationAgrees"] = record.get("effort") == attested_effort
-
-        record_path = os.fspath(record_path)
-        record_dir = os.path.dirname(os.path.abspath(record_path)) or "."
-        fd, temp_path = tempfile.mkstemp(prefix=".ccp-record-", dir=record_dir)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(record, fh, indent=2)
-                fh.flush()
-                os.fsync(fh.fileno())
-            replace_path(temp_path, record_path)
-        except Exception:
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
-            raise
-    except Exception:
-        # The launcher wrote the record with its ledger disabled; this call is the run's only
-        # ledger publication, so a failed annotation still publishes the unannotated row once.
-        if ledger_path:
-            _append_ledger(ledger_path, unannotated)
-        raise
-
-    if ledger_path:
-        _append_ledger(ledger_path, record)
-    return record
-
-
-def _append_ledger(ledger_path, record):
-    with open(ledger_path, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record) + "\n")
-
-
 def main(argv):
     if len(argv) < 2:
         print(usage(__doc__), file=sys.stderr)
         return 2
     cmd = argv[1]
-    if cmd == "health":
-        return 0 if healthy(int(argv[2])) else 1
-    if cmd == "wait":
-        return 0 if wait_healthy(int(argv[2]), float(argv[3])) else 1
-    if cmd == "freeport":
-        print(freeport())
-        return 0
-    if cmd == "attest":
-        if len(argv) not in (3, 4):
-            return 2
-        try:
-            since = float(argv[2])
-        except (TypeError, ValueError):
-            return 2
-        if not math.isfinite(since) or since < 0:
-            return 2
-        sid = argv[3] if len(argv) == 4 else (
-            session_from_output(sys.stdin.read()) if not sys.stdin.isatty() else None)
-        got = attest(since, sid)
-        if not got:
-            return 1
-        print(f"{got[0] or ''}\t{got[1] or ''}")
-        return 0
-    if cmd == "record-effort":
-        if len(argv) not in (4, 5):
-            return 2
-        try:
-            annotate_record_effort(argv[2], argv[3], argv[4] if len(argv) == 5 else None)
-        except Exception as exc:
-            print(f"record-effort failed: {exc}", file=sys.stderr)
-            return 1
-        return 0
     if cmd == "continuation":
         if len(argv) < 3:
             return 2
@@ -400,26 +276,6 @@ def main(argv):
         if not math.isfinite(days) or days < 0:
             return 2
         prune_traffic(days)
-        return 0
-    if cmd == "serves":
-        if len(argv) != 4:
-            return 2
-        rc, reason = serves_check(argv[2], argv[3])
-        if reason:
-            print(reason)
-        return rc
-    if cmd == "launch-facts":
-        ap = ShapeParser(prog="ccp_probe.py launch-facts", add_help=False)
-        ap.accepts = "--model <id> [--bin <proxy_exe>]"
-        ap.example = "ccp_probe.py launch-facts --model <id>"
-        ap.add_argument("--model", required=True)
-        ap.add_argument("--bin")
-        args = ap.parse_args(argv[2:])
-        exe, model = args.bin, args.model
-        if exe is None:
-            exe = resolve_bin(scope_process=os.environ.get("CCP_BIN_SCOPE") == "process")
-        row = launch_facts(exe, model) if exe else ["", "", "", "", "", ""]
-        print("\x1f".join(str(item) for item in row))
         return 0
     print(f"unknown subcommand: {cmd}", file=sys.stderr)
     return 2

@@ -22,7 +22,7 @@ Usage:
 `prepare --spec <spec.json> --out <run dir>` is one fan-out prep and launch: it composes `review_ledger.py plan`
 (ledger modes), `session_audit_inputs.py freeze` (a `sessionAudit` block), each seat's must-read list,
 the seat fit, the `kfm` snapshot, the fold snapshot, the briefs and `<run dir>/jobs_<prefix>.json`, the job record
-(one contract, `record_problems`) and, for a review panel, the jobs file of `sidecar_fanout.py --review`: a review panel's spec names no `target` (or `sidecar`), and the fan-out places each
+(one contract, `record_problems`) and, for a review panel, the jobs file of `review_panel.py`: a review panel's spec names no `target` (or `sidecar`), and the fan-out places each
 seat by the ladder's selection line, native on the session's plan through a Workflow call it prints, a sidecar
 elsewhere, then `--review-close` consolidates every seat. A sidecar-routed panel (every review mode, and `explore`) is
 launched by `prepare` itself through `launch_fanout`, the fan-out's own preflight refusing with nothing started;
@@ -109,7 +109,7 @@ under `.claude/scratch/kfm/<catalog sha>/`, and its brief names the index path. 
 is checked against the review tool profile before any job is written: a line needing a tool the
 profile lacks refuses with that line.
 
-A meta subject is swept once for all selected seats, including non-citer review seats `citer_coverage.py` matches.
+A meta subject is swept once for all selected seats, including non-citer review seats.
 Its summary shows the subject's worktree hash and sweep HEAD as provenance; only the hash determines freshness.
 A lens whose header declares `citers: plan` (`lens.py`) judges a plan's changed surfaces, so its brief carries
 the sweep of each `--subject-plan meta:<plan.md>`: `citers.py` runs over that plan's fenced `surfaces` block.
@@ -159,7 +159,7 @@ import task_record  # noqa: E402  (the session's task record: the acceptance tes
 import review_result  # noqa: E402  (the Read window a must-read brief states)
 import review_snapshot  # noqa: E402  (the one address for reviewed bytes)
 import tool_profiles  # noqa: E402  (the review kind's built-ins)
-from _checkout_root import harness_root, main_homes  # noqa: E402
+from _checkout_root import harness_root  # noqa: E402
 from _git_run import run as _run_git  # noqa: E402
 
 TIERS = list(model_registry.TIER_ORDER) + sorted(model_registry._TIER_ALIASES)
@@ -266,11 +266,10 @@ def fix_history_section(subjects: list[tuple[str, str]], repo: Path, *, out: Pat
         return "# FIX_HISTORY\n\nNo subject plan was passed.\n"
     stems = Counter(Path(path).stem for _shape, path in subjects)
     lines = ["# FIX_HISTORY", ""]
-    reading = mechanism_census.latest_reading(str(repo))
     for shape, path in dict.fromkeys(subjects):
         forms = fix_paths(path, shape)
         history = mechanism_census.fix_history(str(repo), sorted({f for fs in forms.values() for f in fs}),
-                                               ref="HEAD", reading=reading) if forms else {}
+                                               ref="HEAD") if forms else {}
         rows, full = [], {}
         for raw, candidates in forms.items():
             hit = next((f for f in candidates if not history[f].get("unresolved")), None)
@@ -279,15 +278,13 @@ def fix_history_section(subjects: list[tuple[str, str]], repo: Path, *, out: Pat
                 continue
             row = history[hit]
             full[hit] = row
-            rows.append({"path": hit, "fixes": row["count"], "listed": row["listed"], "sinceListing": row["sinceListing"]})
+            rows.append({"path": hit, "fixes": row["count"], "listed": row["listed"]})
         fixes_file = out / f"{prefix}_{subject_stem(path, stems)}_fixes.json"
         fixes_file.write_text(json.dumps(full, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
         lines += [f"> ## {path}", ">",
                   f"> Counted fixes since {mechanism_census.FIX_SINCE}, or since a file's last redesign, for the runtime harness files this plan touches. "
                   "Facts only: a count is a lead for judging a redesign against a patch, never the verdict.",
-                  "> `sinceListing` counts fixes since a listed file's listing date: `cited` of `fixes` "
-                  "carry a plan tag." if reading else
-                  "> `listed` is null: no census reading is recorded, so which files the census lists is unknown.",
+                  "> `listed` marks a file in the census's current most-fixed list.",
                   f"> Full history: `{fixes_file.resolve().as_posix()}`. Grep that file for the files you judge.", ">"]
         lines += ["> " + json.dumps(row, ensure_ascii=False) for row in rows]
         lines.append(">")
@@ -922,16 +919,16 @@ def _note_context(brief: str, files: list[str]) -> None:
 
 
 _SIDECAR_LEDGER_FLAGS = (("stage", "--ledger-stage"), ("subject", "--ledger-subject"),
-                         ("roster", "--ledger-roster"), ("inputs", "--ledger-inputs"), ("head", "--ledger-head"),
+                         ("roster", "--ledger-roster"), ("head", "--ledger-head"),
                          ("blobs", "--ledger-blobs"), ("task", "--ledger-task"))
 
 
 def _sidecar_call(root: Path, out: Path, prefix: str, fold: dict | None, ledger: dict) -> list[str]:
     """The sidecar review launch carrying the same fold and ledger the native args hold. Every path is absolute:
     the call runs from the session's project (`_session_root`), not only from the spec's checkout."""
-    tool = Path(__file__).resolve().with_name("sidecar_fanout.py").as_posix()
+    tool = Path(__file__).resolve().with_name("review_panel.py").as_posix()
     call = ["python3", tool, _abs(root, out / f"jobs_{prefix}.json"),
-            "--review", "--out-dir", _abs(root, out), "--detach"]
+            "--out-dir", _abs(root, out), "--wait"]
     if fold:
         call += ["--fold-alias", str(fold["model"]), "--fold-effort", str(fold["effort"])]
         for subject in fold.get("subjects") or []:
@@ -940,16 +937,16 @@ def _sidecar_call(root: Path, out: Path, prefix: str, fold: dict | None, ledger:
             call += ["--fold-subject", f"{subject_root}::{_abs(root, subject['snapshot'])}::{files}"]
     for key, flag in _SIDECAR_LEDGER_FLAGS:
         if ledger.get(key):
-            value = _abs(root, ledger[key]) if key in ("roster", "inputs", "blobs") else str(ledger[key])
+            value = _abs(root, ledger[key]) if key in ("roster", "blobs") else str(ledger[key])
             call += [flag, value]
     return call
 
 
 def launch_fanout(call: list[str], cwd: Path) -> int:
-    """The one place `prepare` starts a panel: the fan-out call it composed, run in the foreground as its own process
-    in `cwd` (it detaches the seats itself and prints any NATIVE Workflow call). Its exit code is the launch's; a
-    refusal prints before any seat starts."""
-    return subprocess.run([sys.executable, str(Path(__file__).with_name("sidecar_fanout.py")), *call[2:]],
+    """The one place `prepare` starts a panel: the fan-out call it composed, run as its own process in `cwd`. It
+    detaches the seats and stays until they need the session (`--wait`), or prints a NATIVE Workflow call and ends,
+    so the session makes the `prepare` call in the background. A non-zero exit is a launch that failed."""
+    return subprocess.run([sys.executable, *call[1:]],
                           cwd=str(cwd)).returncode
 
 
@@ -986,7 +983,8 @@ def _base_sizes(root: Path, base: str | None, files: list[str]) -> dict[str, int
 _RETIRED_LEDGER_KEYS = {
     "scopeJson": "`files` names the subject files", "design": "none: plan-check plans name their files in `files`",
     "noNewDecision": "none: the key is gone", "baseRef": "none: the ledger no longer reads a base ref",
-    "premiseCommits": "`inputs`, the directory of frozen audit inputs"}
+    "premiseCommits": "none: the ledger reads no frozen inputs",
+    "inputs": "none: the ledger reads no frozen inputs"}
 
 
 def _spec_ledger(spec: dict) -> dict:
@@ -1056,9 +1054,7 @@ def _run_freeze(root: Path, spec: dict, out: Path, seats: list[dict]) -> dict | 
         return session_audit_inputs.freeze(
             root=str(root), base_ref=audit.get("baseRef"), session_base=audit.get("sessionBase"),
             files=audit.get("files") or [], roster=str(roster_in), out=str(target),
-            widen=bool(audit.get("widen")), committed_only=audit.get("committedOnly") or [],
-            session=audit.get("session") or spec.get("session"), task=audit.get("task"),
-            plan=audit.get("plan"))
+            widen=bool(audit.get("widen")), committed_only=audit.get("committedOnly") or [])
     except (session_audit_inputs.ledger.ToolError, OSError, ValueError) as exc:
         sys.exit(f"prepare: session_audit_inputs.py freeze refused: {exc}")
 
@@ -1235,7 +1231,7 @@ def _explore_document(spec: dict, root: Path, out: Path, context: Path, seats: l
 
 
 def _fanout_tiers(jobs: list[dict], fold: bool = False) -> list[str]:
-    """The tiers the fan-out call's doctrine gate asks a slice for (`sidecar_dispatch_context.launch_tiers`): each job's
+    """The tiers the fan-out call's doctrine gate asks a slice for (`launch_checks.launch_tiers`): each job's
     written `tier`, else its kind row's, and a fold's `author` row, since the fan-out launches a fold as an author
     job that carries no written tier."""
     tiers = {_dispatch_checks.job_tier(job.get("kind") or REVIEW_KIND, job.get("tier"))[0] for job in jobs}
@@ -1248,13 +1244,11 @@ def _receipt_line(spec: dict, pinned: list[str]) -> str:
     """Every tier the envelope pins, and each tier lacking a delivered `for-role` receipt (`model_ladder_gate` owns the credit)."""
     import model_ladder_gate
     session = spec.get("session") or os.environ.get("CLAUDE_CODE_SESSION_ID")
-    credit = model_ladder_gate.ladder_credit(session, root=_session_root()) if session else None
+    credit = model_ladder_gate.ladder_credit(session) if session else None
     missing = [tier for tier in pinned if not (credit and credit.covers(tier))]
     line = "tiers pinned: " + (", ".join(pinned) if pinned else "none")
     if missing:
         line += "; missing receipt: " + ", ".join(missing)
-        if credit and credit.status == model_ladder_gate.STALE:
-            line += " (%s)" % model_ladder_gate.STALE_CAUSE
     return line
 
 
@@ -1287,18 +1281,15 @@ def _refuse_retired_keys(spec: dict) -> None:
                 named(f"{field} seat {seat.get('key') or '(unkeyed)'}", seat)
 
 
-def _refuse_bad_spec(spec: dict, root: Path) -> None:
+def _refuse_bad_spec(spec: dict) -> None:
     """Refuse a spec the later steps would fail on, before prepare writes any file."""
     if spec.get("target") not in (None, "sidecar"):
         sys.exit(f"prepare: target {spec.get('target')!r} is not `sidecar`, the only target (the fan-out places each seat)")
     fold = spec.get("fold")
     if fold and not (fold.get("subjects") if isinstance(fold, dict) else None) and not spec.get("subjectFiles"):
         sys.exit("prepare: the fold needs `subjectFiles` (or `fold.subjects`)")
-    plan = (spec.get("sessionAudit") or {}).get("plan")
-    if plan:
-        homes = [Path(home) for home in main_homes(str(root), review_snapshot.layout)]
-        if not any((home / plan).is_file() for home in homes):
-            sys.exit(f"prepare: sessionAudit.plan {plan} is no file under {root}; omit the key for no plan")
+    if "plan" in (spec.get("sessionAudit") or {}):
+        print("prepare: sessionAudit.plan is no longer read", file=sys.stderr)
 
 
 def prepare_command(argv: list[str]) -> None:
@@ -1331,7 +1322,7 @@ def prepare_command(argv: list[str]) -> None:
         sys.exit(f"prepare: spec mode must be one of {', '.join(PREP_MODES)}, or delegate")
     root = Path(spec.get("root") or os.environ.get("CLAUDE_PROJECT_DIR") or harness_root()).resolve()
     _refuse_retired_keys(spec)
-    _refuse_bad_spec(spec, root)
+    _refuse_bad_spec(spec)
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     prefix = spec.get("prefix") or spec["mode"]
@@ -1367,6 +1358,11 @@ def prepare_command(argv: list[str]) -> None:
                 seat.setdefault("effort", seat["rows"][first])
     else:
         seats, dropped = _run_ledger_plan(root, spec, seats, out)
+        planned = _spec_ledger(spec)
+        if packets and not planned.get("files") and not planned.get("ignoreLedger") and not packets["uncoveredText"]:
+            # With no file named the plan keeps every seat; the harness seat still has no file to read.
+            import review_ledger
+            seats = [s for s in seats if s.get("mandates") != [review_ledger.HARNESS_MANDATE]]
         if not seats:
             print("prepare: the ledger keeps no seat (nothing is owed); nothing written")
             return
@@ -1426,9 +1422,9 @@ def prepare_command(argv: list[str]) -> None:
         written = json.loads(jobs_file.read_text(encoding="utf-8"))["jobs"]
         print(_receipt_line(spec, _fanout_tiers(written)))
         shown = _abs(root, jobs_file)
-        _hand_off(["python3", Path(__file__).resolve().with_name("sidecar_fanout.py").as_posix(), shown, "--detach"],
+        _hand_off(["python3", Path(__file__).resolve().with_name("sidecar_fanout.py").as_posix(), shown, "--wait"],
                   a.no_launch)
-        print(f"then: python3 {Path(__file__).resolve().with_name('explore_result.py').as_posix()} "
+        print(f"then: python3 {shlex.quote(Path(__file__).resolve().with_name('explore_result.py').as_posix())} "
               f"{shlex.quote(shown)} (add --workflow-dir <transcriptDir> for each NATIVE Workflow call the fan-out "
               "printed)")
         return
@@ -1454,7 +1450,7 @@ def prepare_command(argv: list[str]) -> None:
     ledger = _spec_ledger(spec)
     ledger["roster"] = _rel(roster_out, root)
     if packets:
-        for key in ("inputs", "head", "blobs"):
+        for key in ("head", "blobs"):
             if packets.get(key):
                 ledger[key] = packets[key]
 

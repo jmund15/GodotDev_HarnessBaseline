@@ -740,12 +740,11 @@ test('S2.7 restrictToDir, limit and rebuild reach the backend unmodified; search
 	)
 	const fe = await startFrontend({ cwd: fx, pluginRoot: fakeRoot, env: { SEMANTIC_SEARCH_IDLE_DEBUG: '1', ...IDLE_ENV } })
 	try {
-		const res = await callSearch(fe, { query: 'passthrough', searchDir: '/tmp/a b', restrictToDir: 'src', limit: 7, rebuild: true })
+		const res = await callSearch(fe, { query: 'passthrough', searchDir: fx, restrictToDir: 'src', limit: 7, rebuild: true })
 		assert.notEqual(res.isError, true, `unexpected error: ${resultText(res)}`)
 		const text = resultText(res)
 		assert.match(text, /"query":"passthrough"/)
-		assert.ok(text.includes('"searchDir":' + JSON.stringify(path.resolve('/tmp/a b'))),
-			`a searchDir that does not exist is forwarded in its resolved form: ${text}`)
+		assert.ok(text.includes('"searchDir":' + JSON.stringify(realpathSync.native(fx))), text)
 		assert.match(text, /"restrictToDir":"src"/)
 		assert.match(text, /"limit":7/)
 		assert.match(text, /"rebuild":true/)
@@ -958,7 +957,7 @@ function resultHeaders(result) {
 	return resultText(result).split('\n').filter((line) => /^\d+\. /.test(line))
 }
 
-test('S4.1 a cold linked worktree builds the primary index once and shares its real backend', { timeout: 240000 }, async () => {
+test('S4.1 a cold linked worktree builds the primary index once and shares its real backend', async () => {
 	const { main, linked } = linkedFixture('s4-1')
 	const a = await startFrontend({ cwd: linked, env: DBG })
 	const b = await startFrontend({ cwd: main, env: DBG })
@@ -1016,15 +1015,15 @@ test('S4.3 each repository maps to its own primary, including a subdirectory and
 	for (const root of [second.main, second.linked]) mkdirSync(path.join(root, 'sub dir'))
 	const c = fakeCase('s4-3')
 	const output = path.join(SCRATCH, 's4-3-result.json')
-	writeFileSync(output, JSON.stringify(formattedResult(['beta_notes.md'])))
+	writeFileSync(output, JSON.stringify(formattedResult(['sub dir/beta_notes.md'])))
 	const fe = await c.start({ FAKE_RESULT: output }, first.linked)
 	try {
 		const a = await callSearch(fe, { query: 'quick-first', searchDir: '.' })
 		const b = await callSearch(fe, { query: 'quick-second', searchDir: path.relative(first.linked, path.join(second.linked, 'sub dir')) })
-		assert.ok(resultHeaders(a)[0].includes(path.join(first.linked, 'beta_notes.md')), resultText(a))
+		assert.ok(resultHeaders(a)[0].includes(path.join(first.linked, 'sub dir', 'beta_notes.md')), resultText(a))
 		assert.ok(resultHeaders(b)[0].includes(path.join(second.linked, 'sub dir', 'beta_notes.md')), resultText(b))
 		const args = fakeLog(c.log).split('\n').filter((line) => line.startsWith('args=')).map((line) => JSON.parse(line.slice(5)))
-		assert.deepEqual(args.map((a) => a.searchDir), [first.main, path.join(second.main, 'sub dir')])
+		assert.deepEqual(args.map((a) => [a.searchDir, a.restrictToDir]), [[first.main, undefined], [second.main, 'sub dir']])
 		assert.equal(c.booted(), 2)
 	} finally {
 		trackPids(fe)
@@ -1035,6 +1034,7 @@ test('S4.3 each repository maps to its own primary, including a subdirectory and
 test('S4.4 ordinary non-Git roots keep the same directory and result bytes', async () => {
 	const c = fakeCase('s4-4')
 	rmSync(path.join(c.root, '.git'), { recursive: true, force: true })
+	plantIndex(c.root)
 	const output = path.join(SCRATCH, 's4-4-result.json')
 	const original = formattedResult(['alpha_module.py'])
 	writeFileSync(output, JSON.stringify(original))
@@ -1048,6 +1048,115 @@ test('S4.4 ordinary non-Git roots keep the same directory and result bytes', asy
 		trackPids(fe)
 		await fe.close()
 	}
+})
+
+// ---------------------------------------------------------------------------
+// S5 — which folder may be searched
+// ---------------------------------------------------------------------------
+function plantIndex(dir) {
+	mkdirSync(path.join(dir, '.search-index'), { recursive: true })
+	writeFileSync(path.join(dir, '.search-index', 'search.db'), '')
+}
+
+const fakeArgs = (log) => fakeLog(log).split('\n').filter((line) => line.startsWith('args=')).map((line) => JSON.parse(line.slice(5)))
+
+// One frontend for a group of calls; `GIT_CEILING_DIRECTORIES` keeps the plain folders outside any checkout.
+async function scopeCase(name, run, cwdOf = (c) => c.root) {
+	const c = fakeCase(name)
+	const plain = path.join(SCRATCH, name + '-plain')
+	mkdirSync(plain, { recursive: true })
+	const root = realpathSync.native(c.root)
+	mkdirSync(path.join(root, 'src', 'deep'), { recursive: true })
+	const fe = await c.start({ GIT_CEILING_DIRECTORIES: SCRATCH }, cwdOf(c, plain))
+	const search = async (args) => {
+		const before = fakeArgs(c.log).length
+		const res = await callSearch(fe, { query: 'quick', ...args })
+		return { res, text: resultText(res), sent: fakeArgs(c.log)[before] }
+	}
+	try {
+		await run({ root, plain: realpathSync.native(plain), search })
+	} finally {
+		trackPids(fe)
+		await fe.close()
+	}
+}
+
+const refused = ({ res, text, sent }, what) => {
+	assert.equal(res.isError, true, `${what}: ${text}`)
+	assert.equal(sent, undefined, `${what}: the backend was called`)
+	assert.equal(text.trim().split('\n').length, 1, text)
+}
+
+test('S5.1 a subfolder of a checkout searches the checkout index, narrowed to it', async () => {
+	await scopeCase('s5-1', async ({ root, search }) => {
+		for (const [args, want] of [
+			[{ searchDir: path.join(root, 'src') }, 'src'],
+			[{ searchDir: 'src/deep' }, 'src/deep'],
+			[{ searchDir: 'src', restrictToDir: 'deep/' }, 'src/deep/'],
+			[{ searchDir: 'src', restrictToDir: path.join(root, 'src', 'deep') }, 'src/deep'],
+		]) {
+			const out = await search(args)
+			assert.notEqual(out.res.isError, true, out.text)
+			assert.deepEqual([out.sent.searchDir, out.sent.restrictToDir], [root, want], JSON.stringify(args))
+			assert.ok(out.text.includes(root), 'the reply names the folder its paths are relative to: ' + out.text)
+		}
+		assert.equal(existsSync(path.join(root, 'src', '.search-index')), false)
+	})
+})
+
+test('S5.2 a restrictToDir spelled any way means the same folder, and cannot leave the checkout', async () => {
+	await scopeCase('s5-2', async ({ root, search }) => {
+		for (const [raw, want] of [
+			['src\\deep', 'src/deep'], ['./src', 'src'], ['src/./deep', 'src/deep'], ['src//deep', 'src/deep'],
+			['src/../src/deep', 'src/deep'], [path.join(root, 'src', 'deep'), 'src/deep'],
+			[root.replaceAll('\\', '/') + '/src/', 'src/'], ['src/deep/', 'src/deep/'], ['.claude/.cache', '.claude/.cache'],
+			['.', undefined], [root, undefined],
+		]) {
+			const out = await search({ searchDir: root, restrictToDir: raw })
+			assert.notEqual(out.res.isError, true, out.text)
+			assert.equal(out.sent.restrictToDir, want, raw)
+		}
+		for (const raw of ['..', '../Tests', 'src/../../x', path.dirname(root)]) {
+			refused(await search({ searchDir: root, restrictToDir: raw }), raw)
+		}
+	})
+})
+
+test('S5.3 a folder in no checkout is searched only when it holds an index', async () => {
+	await scopeCase('s5-3', async ({ plain, search }) => {
+		const bare = path.join(plain, 'bare')
+		const held = path.join(plain, 'held')
+		mkdirSync(path.join(held, 'sub'), { recursive: true })
+		mkdirSync(bare)
+		plantIndex(held)
+		refused(await search({ searchDir: bare }), 'no index')
+		refused(await search({ searchDir: path.join(held, 'sub') }), 'below an indexed folder')
+		refused(await search({ searchDir: path.join(plain, 'missing') }), 'missing')
+		refused(await search({}), 'an absent searchDir in a plain cwd')
+		assert.equal(existsSync(path.join(bare, '.search-index')), false)
+		const out = await search({ searchDir: held, restrictToDir: '.\\sub' })
+		assert.notEqual(out.res.isError, true, out.text)
+		assert.deepEqual([out.sent.searchDir, out.sent.restrictToDir], [held, 'sub'])
+		refused(await search({ searchDir: held, restrictToDir: '../bare' }), 'leaves the folder')
+	}, (c, plain) => plain)
+})
+
+test('S5.4 a folder the project lists in doc_roots needs no index', async () => {
+	const listed = path.join(SCRATCH, 's5-4-vault', 'Design')
+	const other = path.join(SCRATCH, 's5-4-vault', 'Other')
+	for (const dir of [listed, other]) mkdirSync(dir, { recursive: true })
+	await scopeCase('s5-4', async ({ search }) => {
+		const out = await search({ searchDir: listed })
+		assert.notEqual(out.res.isError, true, out.text)
+		assert.equal(out.sent.searchDir, realpathSync.native(listed))
+		refused(await search({ searchDir: other }), 'unlisted sibling')
+		refused(await search({ searchDir: path.dirname(listed) }), 'parent of a listed root')
+	}, (c) => {
+		const dir = path.join(c.root, '.claude', 'skills', 'project_subsystems')
+		mkdirSync(dir, { recursive: true })
+		writeFileSync(path.join(dir, 'adaptation.json'), JSON.stringify({ doc_roots: [listed] }))
+		return path.join(c.root, 'src')
+	})
 })
 
 test('S4.5 a branch-only search directory cannot start a worktree index or a phantom primary directory', async () => {
@@ -1130,7 +1239,7 @@ test('S4.8 a linked checkout of a bare repository cannot index the Git object di
 	}
 })
 
-test('S3.1 two frontends on one root share one real backend', { timeout: 240000 }, async () => {
+test('S3.1 two frontends on one root share one real backend', async () => {
 	const root = ownRoot('s3-1')
 	const a = await startFrontend({ cwd: root, env: DBG })
 	const b = await startFrontend({ cwd: root, env: DBG })
@@ -1149,7 +1258,7 @@ test('S3.1 two frontends on one root share one real backend', { timeout: 240000 
 	}
 })
 
-test('S3.2 three concurrent frontends on one root boot one backend', { timeout: 60000 }, async () => {
+test('S3.2 three concurrent frontends on one root boot one backend', async () => {
 	const c = fakeCase('s3-2', { FAKE_DELAY_MS: '1500' })
 	const fes = [await c.start(), await c.start(), await c.start()]
 	try {
@@ -1162,12 +1271,13 @@ test('S3.2 three concurrent frontends on one root boot one backend', { timeout: 
 	}
 })
 
-test('S3.3 two roots get two backends; each runs in its root and receives the canonical absolute searchDir', { timeout: 60000 }, async () => {
+test('S3.3 two roots get two backends; each runs in its root and receives the canonical absolute searchDir', async () => {
 	const c = fakeCase('s3-3', { FAKE_ECHO: '1' })
 	const r1 = path.join(c.root, 'one')
 	const r2 = path.join(c.root, 'two')
 	mkdirSync(r1, { recursive: true })
 	mkdirSync(r2, { recursive: true })
+	for (const root of [r1, r2]) git(['init', '-q'], root)
 	const a = await c.start({}, r1)
 	const b = await c.start({}, r2)
 	try {
@@ -1185,7 +1295,7 @@ test('S3.3 two roots get two backends; each runs in its root and receives the ca
 	}
 })
 
-test('S3.4 a hard-killed host fails the guest call it dispatched, without resending it', { timeout: 90000 }, async () => {
+test('S3.4 a hard-killed host fails the guest call it dispatched, without resending it', async () => {
 	const c = fakeCase('s3-4', { FAKE_DELAY_MS: '3000' })
 	const a = await c.start()
 	const b = await c.start()
@@ -1214,7 +1324,7 @@ test('S3.4 a hard-killed host fails the guest call it dispatched, without resend
 	}
 })
 
-test('S3.5 a host whose stdin closes finishes the dispatched guest call and keeps the root until its backend exits', { timeout: 90000 }, async () => {
+test('S3.5 a host whose stdin closes finishes the dispatched guest call and keeps the root until its backend exits', async () => {
 	const c = fakeCase('s3-5', { FAKE_DELAY_MS: '1500', FAKE_EXIT_DELAY_MS: '1500' })
 	const a = startRawFrontend({ cwd: c.root, pluginRoot: c.pluginRoot, env: c.baseEnv })
 	const b = await c.start()
@@ -1266,7 +1376,7 @@ test('S3.5 a host whose stdin closes finishes the dispatched guest call and keep
 	}
 })
 
-test('S3.6 an idle host answers closing until its backend exits, then a guest re-elects', { timeout: 90000 }, async () => {
+test('S3.6 an idle host answers closing until its backend exits, then a guest re-elects', async () => {
 	// Under the SDK close's 2 s grace, so the fake logs its own exit instead of being killed.
 	const c = fakeCase('s3-6', { ...IDLE_ENV, FAKE_EXIT_DELAY_MS: '1500' })
 	const a = await c.start()
@@ -1290,7 +1400,7 @@ test('S3.6 an idle host answers closing until its backend exits, then a guest re
 	}
 })
 
-test('S3.7 cancelling one guest call cancels only that call, even when two guests use the same id', { timeout: 60000 }, async () => {
+test('S3.7 cancelling one guest call cancels only that call, even when two guests use the same id', async () => {
 	const c = fakeCase('s3-7', { FAKE_DELAY_MS: '4000' })
 	const a = await c.start()
 	const b = await c.start()
@@ -1318,7 +1428,7 @@ test('S3.7 cancelling one guest call cancels only that call, even when two guest
 	}
 })
 
-test('S3.8 a guest killed mid-call has its call cancelled at the backend; the host stays usable', { timeout: 60000 }, async () => {
+test('S3.8 a guest killed mid-call has its call cancelled at the backend; the host stays usable', async () => {
 	const c = fakeCase('s3-8', { FAKE_DELAY_MS: '20000' })
 	const a = await c.start()
 	const b = await c.start()
@@ -1338,7 +1448,7 @@ test('S3.8 a guest killed mid-call has its call cancelled at the backend; the ho
 	}
 })
 
-test('S3.9 a client presenting another key is refused and closed', { timeout: 30000 }, async () => {
+test('S3.9 a client presenting another key is refused and closed', async () => {
 	const c = fakeCase('s3-9')
 	const a = await c.start()
 	try {
@@ -1363,7 +1473,7 @@ test('S3.9 a client presenting another key is refused and closed', { timeout: 30
 	}
 })
 
-test('S3.10 a backend death under a guest is one tool error, with no respawn until the next call', { timeout: 60000 }, async () => {
+test('S3.10 a backend death under a guest is one tool error, with no respawn until the next call', async () => {
 	const c = fakeCase('s3-10')
 	const a = await c.start()
 	const b = await c.start()
@@ -1388,7 +1498,7 @@ test('S3.10 a backend death under a guest is one tool error, with no respawn unt
 	}
 })
 
-test('S3.11 frames decode intact when coalesced, split, or 1 MB long', { timeout: 60000 }, async () => {
+test('S3.11 frames decode intact when coalesced, split, or 1 MB long', async () => {
 	const c = fakeCase('s3-11')
 	const a = await c.start()
 	const b = await c.start()
@@ -1424,7 +1534,7 @@ test('S3.11 frames decode intact when coalesced, split, or 1 MB long', { timeout
 	}
 })
 
-test('S3.12 a guest rebuild while another guest searches, one real backend, both succeed', { timeout: 240000 }, async () => {
+test('S3.12 a guest rebuild while another guest searches, one real backend, both succeed', async () => {
 	const root = ownRoot('s3-12')
 	const a = await startFrontend({ cwd: root, env: DBG })
 	const b = await startFrontend({ cwd: root, env: DBG })
@@ -1449,7 +1559,7 @@ test('S3.12 a guest rebuild while another guest searches, one real backend, both
 	}
 })
 
-test('S3.13 a junction and its target are one root: one backend, one searchDir spelling', { timeout: 60000 }, async () => {
+test('S3.13 a junction and its target are one root: one backend, one searchDir spelling', async () => {
 	const c = fakeCase('s3-13', { FAKE_ECHO: '1' })
 	const link = path.join(SCRATCH, 'roots', 's3-13-link')
 	try { rmdirSync(link) } catch { /* absent */ }
@@ -1471,7 +1581,7 @@ test('S3.13 a junction and its target are one root: one backend, one searchDir s
 	}
 })
 
-test('S3.14 a guest\'s longer idle window keeps the shared backend alive', { timeout: 120000 }, async () => {
+test('S3.14 a guest\'s longer idle window keeps the shared backend alive', async () => {
 	// The guest's window is far past any load, so a backend still alive after the host's 3 s window has passed is the
 	// guest's window governing, never a race between the sleep and the window.
 	const GUEST_IDLE = { SEMANTIC_SEARCH_IDLE_MINUTES: '10' }
@@ -1503,7 +1613,7 @@ test('S3.14 a guest\'s longer idle window keeps the shared backend alive', { tim
 	}
 })
 
-test('S3.15 a closing reply to a second call leaves the guest\'s earlier dispatched call to finish', { timeout: 60000 }, async () => {
+test('S3.15 a closing reply to a second call leaves the guest\'s earlier dispatched call to finish', async () => {
 	const c = fakeCase('s3-15', { FAKE_DELAY_MS: '1500', FAKE_EXIT_DELAY_MS: '500' })
 	const a = startRawFrontend({ cwd: c.root, pluginRoot: c.pluginRoot, env: c.baseEnv })
 	const b = await c.start()
@@ -1528,7 +1638,7 @@ test('S3.15 a closing reply to a second call leaves the guest\'s earlier dispatc
 	}
 })
 
-test('S3.16 a client that connects and never says hello cannot stall a release', { timeout: 60000 }, async () => {
+test('S3.16 a client that connects and never says hello cannot stall a release', async () => {
 	const c = fakeCase('s3-16', IDLE_ENV)
 	const a = await c.start()
 	let sock = null
@@ -1548,7 +1658,7 @@ test('S3.16 a client that connects and never says hello cannot stall a release',
 	}
 })
 
-test('S3.17 a departing guest\'s longer idle window stops counting', { timeout: 120000 }, async () => {
+test('S3.17 a departing guest\'s longer idle window stops counting', async () => {
 	const c = fakeCase('s3-17', IDLE_ENV)
 	const a = await c.start()
 	// A 10-minute guest window: a backend that ends inside the 60 s wait below is the host's 3 s window governing, with

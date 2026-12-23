@@ -40,7 +40,7 @@ def planted(**changes):
 
 def cli(*args, env=None):
     done = subprocess.run([sys.executable, str(TOOLS / "model_registry.py"), *args],
-                          capture_output=True, text=True, cwd=ROOT, env=env, timeout=120)
+                          capture_output=True, text=True, cwd=ROOT, env=env)
     return done.returncode, done.stdout.strip()
 
 

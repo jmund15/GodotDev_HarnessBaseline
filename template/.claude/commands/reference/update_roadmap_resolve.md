@@ -37,7 +37,7 @@ Each Part inherits Deps from the design doc's enumerated dependencies and gets a
 
 ## Existing Part decomposed via child-subfolder spawn
 
-Per arch SKILL Step 8 spawn-placement extension + [common.md §5.1](../../skills/_brainstorm_shared/common.md) — transitions an existing Part to `submap-pending`. Distinct from the table above: this is a transition on a pre-existing Part, NOT a new Part. The Part's name, Deps, Source, and dependent edges are preserved; only State + Trigger change. Trigger format: `"Decomposed into <child-folder>/roadmap.md (N child Parts)."` per roadmap_triggers_mvp.md §6.10. The child sub-roadmap is also added to the parent's `Spawned sub-brainstorms` section in the same batch.
+Per arch SKILL Step 8 spawn-placement extension + [doc_conventions.md §5.1](../../skills/_brainstorm_shared/doc_conventions.md) — transitions an existing Part to `submap-pending`. Distinct from the table above: this is a transition on a pre-existing Part, NOT a new Part. The Part's name, Deps, Source, and dependent edges are preserved; only State + Trigger change. Trigger format: `"Decomposed into <child-folder>/roadmap.md (N child Parts)."` per roadmap_triggers_mvp.md §6.10. The child sub-roadmap is also added to the parent's `Spawned sub-brainstorms` section in the same batch.
 
 ## Re-authoring paths
 

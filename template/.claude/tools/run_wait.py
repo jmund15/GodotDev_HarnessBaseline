@@ -9,7 +9,9 @@ launcher's record) waits on its own done-test instead (guards/common.md). The wa
   3  --max seconds passed and the run is still going; call again
   2  the run ended without a terminal line (no process writes the log and none of the lines below is in it: a stopped
      run, or a log no runner here writes), or the log never appeared
---max defaults to the caller's wait clamp less MARGIN_S, so the call returns inside its own Bash timeout.
+--max defaults to the shorter of the caller's wait clamp and the client's default Bash timeout (BASH_DEFAULT_TIMEOUT_MS,
+else 120 s), less MARGIN_S, so a call that sets no `timeout` returns before the client moves it to the background; a
+longer --max needs a Bash `timeout` that covers it.
 
 RUNNERS holds one row per runner, outermost first: its name, the word its terminal line starts with, and a line only it
 prints before it starts an inner runner. A log's runner is the first row present (its own line or its terminal line),
@@ -53,13 +55,18 @@ SETTLE_S = 2.0
 POLL_S = 1.0
 # Python start-up and the last read and print on a loaded machine, so the wait returns before its Bash timeout moves it.
 MARGIN_S = 15
+BASH_DEFAULT_MS = 120000  # the client's Bash timeout for a call that sets none, unless BASH_DEFAULT_TIMEOUT_MS
 BLOCK_LINES = 40
 LINE_CHARS = 300
 
 
 def default_max():
     import foreground_wait_guard
-    return foreground_wait_guard.wait_clamp_ms() // 1000 - MARGIN_S
+    try:
+        bash_ms = int(os.environ.get("BASH_DEFAULT_TIMEOUT_MS") or BASH_DEFAULT_MS)
+    except ValueError:
+        bash_ms = BASH_DEFAULT_MS
+    return min(foreground_wait_guard.wait_clamp_ms(), bash_ms) // 1000 - MARGIN_S
 
 
 def writer_open(path):
@@ -143,7 +150,7 @@ def _age(seconds):
 def terminal_fact(path, now=None, runners=None, tail_bytes=TAIL_BYTES):
     """What a job's log or record file says about its end, as a fact: `missing`; `ended: <its last terminal line>`
     (a runner's terminal line, a bench `END <name> ok|halt|failed`, the client's `[exited with code N]`, or a record's
-    `ended: record exit=N` from its journal, `.exit` file or a native seat's own `exitCode`); else `no terminal line, last write <age> ago`. Reads
+    `ended: record exit=N` from its journal or a native seat's own `exitCode`); else `no terminal line, last write <age> ago`. Reads
     only the file's last `tail_bytes` bytes and starts no process; what the state means is the caller's to judge."""
     try:
         stat = os.stat(path)
@@ -160,10 +167,11 @@ def terminal_fact(path, now=None, runners=None, tail_bytes=TAIL_BYTES):
     start = max((m.start() for p in patterns for m in p.finditer(text)), default=None)
     if start is not None:
         return "ended: " + text[start:].split("\n", 1)[0].strip()[:LINE_CHARS]
-    if path.endswith(".json") or os.path.exists(path + ".journal.jsonl") or os.path.exists(path + ".exit"):
-        import watch_records
-        code = watch_records.ended_code(path)
+    if path.endswith(".json") or os.path.exists(path + ".journal.jsonl"):
+        import job_state
+        code = job_state.ended_code(path)
         if code is not None:
+            job_state.heard(os.environ.get("CLAUDE_CODE_SESSION_ID"), path)
             return "ended: record exit=%s" % code
     return "no terminal line, last write %s ago" % _age((time.time() if now is None else now) - stat.st_mtime)
 
@@ -211,7 +219,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="run_wait.py", description=__doc__.split("\n\n", 1)[1],
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("log")
-    parser.add_argument("--max", type=float, default=None, help="seconds before exit 3 (default: the caller's clamp less %d)" % MARGIN_S)
+    parser.add_argument("--max", type=float, default=None, help="seconds before exit 3 (default: the shorter of the wait clamp and the Bash default timeout, less %d)" % MARGIN_S)
     args = parser.parse_args(argv)
     return wait(args.log, args.max if args.max is not None else default_max())
 

@@ -22,7 +22,7 @@
  *      rewrote `.godot` caches and downgraded the csproj SDK pin).
  *   2. The one-line pointer file `cloud-setup.sh` writes, `<prefix>/godot/GODOT_BIN`, under `/opt`
  *      (root or passwordless sudo) then `~/.local`.
- *   3. Nothing: exit 1 and name where the engine comes from -- `/workstation_setup` Phase 1 pin 2
+ *   3. Nothing: exit 1 and name where the engine comes from -- `/workstation_setup` toolchain step T2
  *      locally, `.claude/cloud-setup.sh` on cloud.
  *
  * Everything the process touches is injectable (`main(deps)`), so the proof runs with no engine,
@@ -38,7 +38,7 @@ const USAGE = 'usage: godot_mcp_launch.cjs ' + PACKAGE + '@<version>\n' +
   '  (the project .mcp.json godot entry passes the pinned spec; nothing is resolved by default)\n'
 const ENGINE_HINT =
   'no Godot engine found. Set GODOT_PATH to the engine binary, or run /workstation_setup ' +
-  '(Phase 1, pin 2) so the pin is installed and recorded; on cloud the environment Setup script ' +
+  '(toolchain step T2) so the pin is installed and recorded; on cloud the environment Setup script ' +
   '.claude/cloud-setup.sh installs the pinned engine and writes the pointer file this launcher ' +
   'reads. A bare `godot` from PATH is never used: the engine version must be the pinned one.'
 const POINTER_NAME = 'GODOT_BIN'
@@ -145,6 +145,7 @@ function main(deps) {
     plan = buildPlan(spec, d)
     const values = JSON.parse(childProcess.execFileSync('python3', [
       path.join(__dirname, '../scripts/engine_userdata.py'), '--repo', path.join(__dirname, '../..'),
+      '--engine', plan.engine, '--project', d.project || path.join(__dirname, '../..'),
     ], { encoding: 'utf8', env: Object.assign({}, process.env, plan.env), windowsHide: true }))
     Object.assign(plan.env, values)
     writeErr('USERDIR=' + values.USERDIR + '\n')

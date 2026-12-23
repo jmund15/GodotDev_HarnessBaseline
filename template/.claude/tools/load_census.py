@@ -2,7 +2,7 @@
 """Session load census: every byte a session pays before a task starts, as a
 regression check with budgets.
 
-Sections (computed on every run and printed always, except `reach`):
+Sections (computed and printed on every run):
   - listing     -- every `commands/**/*.md` and `skills/*/SKILL.md` frontmatter
                     `description:` field, plus every `workflows/*.js`
                     `export const meta = {...}` `description` string (rows of
@@ -33,21 +33,6 @@ Sections (computed on every run and printed always, except `reach`):
   - reattach    -- invocable bodies (`commands/*.md`, `commands/checklists/*.md`,
                     `skills/*/SKILL.md`) longer than `SKILL_REATTACH_CHARS`
                     (`hooks/_hook_state.py`), counted in characters as the client cuts them.
-  - transitive  -- for each ENTRYPOINTS file, its own bytes plus every OTHER
-                    `.claude/`-relative markdown file it references
-                    UNCONDITIONALLY (see heuristic below).
-  - reach       -- reference reach (`reach_report`): references no `reach:` key, `preload:` consumer or hook that reads their text delivers
-                    (`unreached`), declared keys no proof plants (`unplanted`, from the `PLANTED_KEYS` of
-                    `tests/test_reach_*.py`), units over `HOOK_TEXT_CAP` characters (`over_cap`), events whose units
-                    sum past one hook value (`due_together`: one key, a compaction, the field set of each real
-                    dispatch artifact under this tree's and the main checkout's `scratch/` and `workflows/`, and each
-                    tracked path several globs or a skill load fire at), and, for each invocable body, its headroom under
-                    `SKILL_REATTACH_CHARS` and its median growth: the upper median of the growth in characters over
-                    the last 20 commits touching it that grew it (`bodies`). The census reports these measures and
-                    labels no split: the body's next editor judges it. Only `--json` (outside a `--budgets` or
-                    `--profile-hooks` run) builds the section, with its git history (about 30 s for the whole `.claude/`
-                    tree); `--rev` builds `bodies` alone at that revision; every other caller of `build_report` gets
-                    no `reach` key.
   - hook_chain  -- static count, from `settings.json` alone (no subprocess),
                     of PreToolUse + PostToolUse hooks whose matcher fires on a
                     Write or an Edit tool call -- the subprocess chain length
@@ -85,26 +70,12 @@ column and excluded from both sums (`LIVE_MACHINE_HOOKS`). A hook with no such s
 A prompt hook that caches under the project's `.claude/.cache` is redirected into the run's own state dir by
 `HARNESS_GIT_STATE_CACHE_DIR` and `HARNESS_REAPER_CACHE_DIR`, never the real repository.
 
-Transitive-load heuristic (approximate by design; the two failure directions
-are: undercounting a real unconditional load, or overcounting a conditional
-one -- this heuristic is tuned to be readable and re-checkable, not perfect):
-a backticked span that looks like a relative markdown path (`.claude/`-rooted
-or not, ending `.md`) or a bare `skills/<name>` directory reference is a
-candidate. A candidate is UNCONDITIONAL, and counted into the entrypoint's
-transitive bytes, unless its own LINE contains a phase-gate cue substring
-(case-insensitive): "if ", "when ", "only if", "only when", "unless",
-"during the", "at the", "phase-gated", "conditionally", "conditional on".
-A gated line's candidates are read (traced) but excluded from the sum. Each
-candidate resolves first against the census root (`.claude/`), then against
-the entrypoint's own directory; an unresolvable reference is dropped silently
-(it names something outside `.claude/`, e.g. a `Tests/` path).
-
 Profiles: every `tools/load_census.*.json` under the census root extends the
-pure defaults below, so each layer or project that ships rules, hooks or
-entrypoints declares them itself. Keys: `rule_bundles` (name -> `{"glob": g}`
+pure defaults below, so each layer or project that ships rules or hooks
+declares them itself. Keys: `rule_bundles` (name -> `{"glob": g}`
 or `{"rule": "<file>.md"}`; reported as `<name>_bundle_files/_bytes`),
 `budgets` (key -> `[cap, baseline]`; a bundle's key is
-`<name>_rule_bundle_bytes`), `entrypoints`, `known_oversized_no_selector`,
+`<name>_rule_bundle_bytes`), `known_oversized_no_selector`,
 `shared_state_hook_skip`, `isolated_shared_state_hooks`, `session_start_skip`
 (name -> reason), and `code_edit_probe` (`{"path": <project-relative file>}`,
 profiled as the `edit-code` case). Lists union, mappings update, and an
@@ -120,25 +91,18 @@ A selectorless body over OVERSIZED_THRESHOLD, or a KNOWN_OVERSIZED_NO_SELECTOR b
 recorded bytes, is likewise an `oversized_body` row there and never fails `--budgets`; only a stale
 KNOWN_OVERSIZED_NO_SELECTOR entry fails, as bookkeeping.
 
-CLI: `python3 .claude/tools/load_census.py [--json [<path>]] [--profile-hooks] [--budgets] [--caps]`
-A bare `--json` prints the report as JSON to stdout and nothing else. `--rev <rev>` runs alone and measures the `bodies`
-section at that revision (`--json --rev <rev>` prints it as JSON).
-`--delta <base>` runs separately: print changed standing and conditional guidance bytes from the committed
-base to the working tree, including new Markdown under rules/commands/skills/output-styles. Standing
-imports and unscoped rules count as standing; unchanged external home files have no versioned delta.
-Hook emission is marked unmeasured: source bytes do not measure a runtime channel.
-`--budgets` fails closed when a required standing file, entrypoint, or rule `paths:` frontmatter is missing or
+CLI: `python3 .claude/tools/load_census.py [--json [<path>]] [--profile-hooks] [--budgets]`
+A bare `--json` prints the report as JSON to stdout and nothing else.
+`--budgets` fails closed when a required standing file or rule `paths:` frontmatter is missing or
 malformed; the optional user `~/.claude/CLAUDE.md` is not a source error when absent.
-`--caps` (with `--budgets`) also fails on a per-kind LISTING_CAPS violation; the over-cap report
-always prints with `--budgets` regardless of `--caps`.
-`--root PATH` (hidden) points the whole census at a fixture tree for tests.
+
+The per-kind LISTING_CAPS over-cap report prints with `--budgets` and fails nothing.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
-import hashlib
 import importlib.util
 import json
 import os
@@ -155,8 +119,8 @@ if str(_HOOKS_DIR) not in sys.path:
     sys.path.insert(0, str(_HOOKS_DIR))
 from _git_run import run as git_run  # noqa: E402
 from _hook_state import SKILL_REATTACH_CHARS, reattach_over_cap, stat_present  # noqa: E402,F401
-from _hook_parts import CONTEXT_SEP  # noqa: E402
 import _msys  # noqa: E402
+import _hook_entry  # noqa: E402
 from amend_delivery import HOOK_TEXT_CAP  # noqa: E402
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -204,20 +168,6 @@ LISTING_CAPS = {"skill": 300, "command": 60, "workflow": 60}
 KNOWN_OVERSIZED_NO_SELECTOR: dict[str, int] = {}
 KNOWN_OVERSIZED_GROWTH = 0.05
 
-ENTRYPOINTS = [
-    "commands/session_end.md",
-    "commands/worklog.md",
-]
-
-PHASE_GATE_CUES = (
-    "if ", "when ", "only if", "only when", "unless", "during the",
-    "at the", "phase-gated", "conditionally", "conditional on",
-    # Shape-gated: handed out for one plan shape (plan_check 1g gives design_litmus and
-    # scene_authoring to code plans only), so not an every-invocation load.
-    "code plan", "meta plan", "code design", "code shape", "meta shape",
-)
-MD_REF_RE = re.compile(r"`((?:\.claude/)?(?:[\w.-]+/)+[\w.-]+\.md|skills/[\w-]+)`")
-
 # Shared-state hooks skipped by name: running
 # them against synthetic payloads would touch real machine-wide registries,
 # and no env-var seam isolates them (unlike ISOLATED_SHARED_STATE_HOOKS below).
@@ -255,7 +205,7 @@ LIVE_MACHINE_HOOKS = {
 NON_ISOLATABLE_SHARED_STATE_HOOKS: dict[str, str] = {}
 
 PROFILE_GLOB = "tools/load_census.*.json"
-PROFILE_LISTS = ("entrypoints", "shared_state_hook_skip", "isolated_shared_state_hooks")
+PROFILE_LISTS = ("shared_state_hook_skip", "isolated_shared_state_hooks")
 PROFILE_MAPS = ("rule_bundles", "budgets", "known_oversized_no_selector", "code_edit_probe",
                 "session_start_skip")
 
@@ -655,50 +605,6 @@ def stale_known_oversized(root: Path, bodies: list[dict]) -> list[str]:
             if not (root.parent / rel).is_file() or rel not in current]
 
 
-def _is_phase_gated(line: str) -> bool:
-    low = line.lower()
-    return any(cue in low for cue in PHASE_GATE_CUES)
-
-
-def _resolve_reference(ref: str, root: Path, entrypoint_dir: Path) -> Path | None:
-    stripped = ref[len(".claude/"):] if ref.startswith(".claude/") else ref
-    if stripped.startswith("skills/") and not stripped.endswith(".md"):
-        stripped = stripped.rstrip("/") + "/SKILL.md"
-    for base in (root, entrypoint_dir):
-        candidate = base / stripped
-        if candidate.exists():
-            return candidate
-    return None
-
-
-def transitive_load(entry_rel: str, root: Path) -> dict:
-    entry_path = root / entry_rel
-    text = entry_path.read_text(encoding="utf-8", errors="replace")
-    entry_bytes = len(text.encode("utf-8"))
-    entry_resolved = entry_path.resolve()
-    referenced: dict[str, Path] = {}
-    gated_refs: dict[str, Path] = {}
-    for line in text.splitlines():
-        gated = _is_phase_gated(line)
-        for m in MD_REF_RE.finditer(line):
-            resolved = _resolve_reference(m.group(1), root, entry_path.parent)
-            if resolved is None:
-                continue
-            key = str(resolved.resolve())
-            if key == str(entry_resolved):
-                continue
-            (gated_refs if gated else referenced).setdefault(key, resolved)
-    ref_bytes = sum(p.stat().st_size for p in referenced.values())
-    return {
-        "entry": entry_rel,
-        "entry_bytes": entry_bytes,
-        "referenced": sorted(".claude/" + str(p.relative_to(root)).replace("\\", "/") for p in referenced.values()),
-        "referenced_bytes": ref_bytes,
-        "gated_excluded": sorted(".claude/" + str(p.relative_to(root)).replace("\\", "/") for p in gated_refs.values()),
-        "total_bytes": entry_bytes + ref_bytes,
-    }
-
-
 # ---------------------------------------------------------------------------
 # Hook chain (static) and hook profiling (executed)
 # ---------------------------------------------------------------------------
@@ -742,17 +648,19 @@ def hook_matches(matcher: str, tool: str) -> bool:
         return False
 
 
-def _hook_script(command: str) -> str:
-    return command.split('"')[1] if '"' in command else command.split()[-1]
+def _hook_script(hook: dict, project_dir: str | None = None) -> str:
+    """The script a registered entry starts; with no `project_dir` the project variable stays unfilled."""
+    words = _hook_entry.argv(hook, project_dir or "$CLAUDE_PROJECT_DIR")
+    return words[1] if len(words) > 1 else "".join(words)
 
 
-def _hook_args(command: str) -> list[str]:
-    """The arguments after a registered command's script: `.../x.py" --part 1` gives `--part 1`."""
-    return command.split('"', 2)[2].split() if command.count('"') >= 2 else []
+def _hook_args(hook: dict) -> list[str]:
+    """The arguments after a registered entry's script: `x.py --part 1` gives `--part 1`."""
+    return _hook_entry.argv(hook, "$CLAUDE_PROJECT_DIR")[2:]
 
 
-def _hook_name(command: str) -> str:
-    return os.path.basename(_hook_script(command))
+def _hook_name(hook: dict) -> str:
+    return os.path.basename(_hook_script(hook))
 
 
 def edit_hook_chain(settings: dict) -> dict:
@@ -767,7 +675,7 @@ def edit_hook_chain(settings: dict) -> dict:
         for group in settings.get("hooks", {}).get(event, []):
             matcher = group.get("matcher", "*")
             for h in group.get("hooks", []):
-                name = _hook_name(h.get("command", ""))
+                name = _hook_name(h)
                 for tool in ("Write", "Edit"):
                     if hook_matches(matcher, tool):
                         counts[tool] += 1
@@ -904,7 +812,7 @@ def _hook_entries(h: dict, root: Path, expand_dispatcher: bool) -> list[dict]:
     (seconds) and `unreadable` (a reason, else None). A `prompt_dispatch.py` command expands
     into its `CHAIN` members under their `CHAIN` budgets, so each is profiled as if registered
     directly, and a member with no file in the tree is skipped; an unreadable `CHAIN` yields one entry for the dispatcher carrying the reason."""
-    script = _hook_script(h.get("command", "")).replace("$CLAUDE_PROJECT_DIR", str(root.parent))
+    script = _hook_script(h, str(root.parent))
     name = os.path.basename(script)
     if not (expand_dispatcher and name == DISPATCHER_NAME):
         return [{"script": script, "name": name, "timeout": float(h.get("timeout") or 60),
@@ -1157,7 +1065,7 @@ def profile_session_start_hooks(root: Path, settings: dict) -> tuple[list[dict],
                     if name in skips:
                         skipped.append({"hook": name, "reason": skips[name]})
                         continue
-                    args = _hook_args(h.get("command", ""))
+                    args = _hook_args(h)
                     try:
                         cases = (SESSION_START_CASES[name](root) if name in SESSION_START_CASES
                                  else _default_session_start_cases(root, matcher))
@@ -1292,492 +1200,18 @@ def profile_hooks(root: Path, settings: dict, events: list[str] | None = None) -
 # Report assembly, printing, budgets
 # ---------------------------------------------------------------------------
 
-# ---- reference reach (design §5.2, §6 step 3) --------------------------------------------------------------------------
-# What the census measures of the reach mechanism. It reports measures and never a verdict on a split: the body's
-# next editor judges whether it splits (`instruction_quality` §3), and the owner's yes admits it.
-
-GROWTH_WINDOW = 20  # the last commits touching a body whose growth the median reads
-REFERENCE_DIRS = ("skills/*/reference", "reference")
-BODY_RE = re.compile(r"^(?:commands/[^/]+\.md|commands/checklists/[^/]+\.md|skills/[^/]+/SKILL\.md)$")
-PRELOAD_RE = re.compile(r"^preload:\s*(\S+)\s*$", re.M)
-
-
-def _reference_files(root: Path) -> list[Path]:
-    """Every `.md` a skill's `reference/` folder or the shared `reference/` folder holds, sorted."""
-    found = {p for pattern in REFERENCE_DIRS for p in root.glob(pattern + "/**/*.md") if p.is_file()}
-    return sorted(found)
-
-
-def _rel_claude(root: Path, path: Path) -> str:
-    return ".claude/" + path.relative_to(root).as_posix()
-
-
-def _text(path: Path) -> str:
-    try:
-        return path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
-
-
-def _delivered_otherwise(root: Path) -> tuple[set[str], list[ast.Module]]:
-    """(`.claude/`-relative paths a `preload:` line names, the parsed module of every hook): the two deliveries a
-    reference can have besides a `reach:` key. A `preload:` consumer is a lens or command file carrying the line
-    (`tools/lens.py` inlines it); a hook delivers when it reads the file's text (`_hook_reads`). A hook module that
-    does not parse delivers nothing."""
-    preloaded = {m.group(1) for p in sorted(root.glob("commands/**/*.md")) + sorted(root.glob("skills/**/*.md"))
-                 for m in PRELOAD_RE.finditer(_text(p))}
-    hooks = []
-    for p in sorted((root / "hooks").glob("*.py")):
-        try:
-            hooks.append(ast.parse(_text(p)))
-        except SyntaxError:
-            continue
-    return preloaded, hooks
-
-
-def _names_file(constant: str, under: str) -> bool:
-    """Whether a string constant is a path (or a bare file name) of the reference at `.claude/<under>`: no whitespace,
-    so a sentence naming it never counts, and a path with directories must end the reference's own."""
-    value = constant.replace("\\", "/")
-    if not value or any(ch.isspace() for ch in value):
-        return False
-    if "/" not in value:
-        return value == under.rsplit("/", 1)[-1]
-    value = value.removeprefix(".claude/").removeprefix("./")
-    return under.endswith(value) and value.endswith(under.rsplit("/", 1)[-1])
-
-
-def _calls_a_reader(call: ast.Call) -> bool:
-    func = call.func
-    name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
-    return name == "open" or "read" in name.lower()
-
-
-def _hook_reads(module: ast.Module, under: str) -> bool:
-    """Whether a hook module reads the text of the reference at `.claude/<under>`: a reading call (`open`, or a callee
-    named for reading) whose receiver or arguments name the file, directly or through a module-level name assigned
-    an expression that names it. A path in a docstring, a message or a table nothing reads is a pointer, so it does
-    not count: the agent finds the file by diligence."""
-    def names(node: ast.AST) -> bool:
-        return any(isinstance(n, ast.Constant) and isinstance(n.value, str) and _names_file(n.value, under)
-                   for n in ast.walk(node))
-
-    held = set()
-    for statement in module.body:
-        if isinstance(statement, (ast.Assign, ast.AnnAssign)) and statement.value is not None and names(statement.value):
-            targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
-            held |= {target.id for target in targets if isinstance(target, ast.Name)}
-    for call in ast.walk(module):
-        if isinstance(call, ast.Call) and _calls_a_reader(call):
-            if names(call) or any(isinstance(n, ast.Name) and n.id in held for n in ast.walk(call)):
-                return True
-    return False
-
-
-def unreached_references(root: Path, declared_paths: set[str]) -> list[str]:
-    """References with no `reach:` key and no other declared delivery (a `preload:` consumer, or a hook that reads the
-    file's text): the reader finds them only by diligence. A hook that merely names the path is no delivery."""
-    preloaded, hooks = _delivered_otherwise(root)
-    unreached = []
-    for path in _reference_files(root):
-        if path.name == "SKILL.md":
-            continue
-        rel = _rel_claude(root, path)
-        under = path.relative_to(root).as_posix()
-        if rel in declared_paths or under in preloaded or any(_hook_reads(module, under) for module in hooks):
-            continue
-        unreached.append(rel)
-    return unreached
-
-
-def planted_keys(root: Path, errors: list[str]) -> set[tuple[str, str]]:
-    """The `(kind, value)` keys the proof modules `tests/test_reach_*.py` plant, read from each module's `PLANTED_KEYS`."""
-    planted = set()
-    for path in sorted((root / "tests").glob("test_reach_*.py")):
-        try:
-            module_spec = importlib.util.spec_from_file_location("planted_" + path.stem, path)
-            module = importlib.util.module_from_spec(module_spec)
-            module_spec.loader.exec_module(module)
-        except Exception as exc:  # noqa: BLE001 - a proof module that cannot load is a source error, not a crash
-            errors.append(f"unreadable proof module: {path.name}: {type(exc).__name__}: {exc}")
-            continue
-        planted.update(tuple(key) for key in getattr(module, "PLANTED_KEYS", ()))
-    return planted
-
-
-def _upper_median(values: list[int]) -> int | None:
-    ordered = sorted(values)
-    return ordered[len(ordered) // 2] if ordered else None
-
-
-def _git_lines(repo: Path, *args: str) -> list[str] | None:
-    """Lines of `git -C repo <args>` stdout, or None when git exits nonzero."""
-    done = git_run(list(args), cwd=str(repo))
-    return done.text.splitlines() if done.returncode == 0 else None
-
-
-def _blob_chars(repo: Path, specs: list[str]) -> dict[str, int]:
-    """Characters of each `<rev>:<path>` blob, read through one `git cat-file --batch`; a spec git cannot find is absent."""
-    done = git_run(["cat-file", "--batch"], cwd=str(repo), input="".join(s + "\n" for s in specs).encode())
-    out, rest, sizes = {}, done.stdout, iter(specs)
-    while rest:
-        header, _, rest = rest.partition(b"\n")
-        spec = next(sizes)
-        fields = header.split()
-        if len(fields) == 3 and fields[1] == b"blob":
-            size = int(fields[2])
-            out[spec] = len(rest[:size].decode("utf-8", "replace"))
-            rest = rest[size + 1:]
-    return out
-
-
-def _body_history(repo: Path, rev: str, prefix: str, rels: list[str]) -> dict[str, list[int]]:
-    """{body: its growth in characters over each of the last `GROWTH_WINDOW` commits touching it that grew it}. A
-    commit is compared with its first parent (a file the parent lacks grew from 0); a root commit is skipped. Merge
-    commits appear as the default path-limited log lists them."""
-    from concurrent.futures import ThreadPoolExecutor
-
-    def log(rel: str) -> list[list[str]]:
-        lines = _git_lines(repo, "log", "-n", str(GROWTH_WINDOW), "--format=%H %P", rev, "--", rel) or []
-        return [line.split() for line in lines]
-
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        logs = dict(zip(rels, pool.map(log, rels)))
-    specs = sorted({f"{sha}:{prefix}{rel}" for rel, rows in logs.items() for row in rows if len(row) > 1
-                    for sha in (row[0], row[1])})
-    sizes = _blob_chars(repo, specs) if specs else {}
-    history = {}
-    for rel, rows in logs.items():
-        growth = []
-        for row in rows:
-            if len(row) < 2:
-                continue
-            gained = sizes.get(f"{row[0]}:{prefix}{rel}", 0) - sizes.get(f"{row[1]}:{prefix}{rel}", 0)
-            if gained > 0:
-                growth.append(gained)
-        history[rel] = growth
-    return history
-
-
-def reattach_bodies(root: Path, rev: str | None = None, history: bool = True) -> tuple[list[dict], str]:
-    """(rows, history status). One row per invocable body (`_hook_state.reattach_over_cap`'s set): `chars`, `headroom`
-    below `SKILL_REATTACH_CHARS`, `median_growth` (the upper median of the growth in characters of the last
-    `GROWTH_WINDOW` commits touching the body that grew it, None without history) and `growth_commits`. Lowest headroom
-    first. With `rev`, sizes come from that revision's blobs. The status is `ok`, `skipped` (`history` false) or
-    `unavailable` (the tree is no repository, or has no such revision)."""
-    prefix = None
-    if history or rev:
-        lines = _git_lines(root, "rev-parse", "--show-prefix")
-        prefix = lines[0] if lines else None
-    if rev and prefix is None:
-        raise ValueError(f"no repository holds {root}")
-    if rev:
-        if _git_lines(root, "rev-parse", "--verify", "--quiet", rev + "^{commit}") is None:
-            raise ValueError(f"no revision {rev} in the repository holding {root}")
-        names = _git_lines(root, "ls-tree", "-r", "--name-only", rev, "--", ".") or []
-        rels = sorted(name for name in names if BODY_RE.match(name))
-        sizes = _blob_chars(root, [f"{rev}:{prefix}{rel}" for rel in rels])
-        chars = {rel: sizes.get(f"{rev}:{prefix}{rel}") for rel in rels}
-    else:
-        rels = sorted(p.relative_to(root).as_posix() for pattern in ("commands/*.md", "commands/checklists/*.md",
-                                                                      "skills/*/SKILL.md") for p in root.glob(pattern))
-        chars = {}
-        for rel in rels:
-            try:
-                with open(root / rel, encoding="utf-8", newline="") as fh:
-                    chars[rel] = len(fh.read())
-            except (OSError, UnicodeError):
-                chars[rel] = None
-    status, grown = "skipped", {}
-    if history and prefix is not None:
-        grown = _body_history(root, rev or "HEAD", prefix, [rel for rel in rels if chars[rel] is not None])
-        status = "ok"
-    elif history:
-        status = "unavailable"
-    rows = []
-    for rel in rels:
-        if chars[rel] is None:
-            continue
-        growth = grown.get(rel)
-        rows.append({"path": ".claude/" + rel, "chars": chars[rel], "headroom": SKILL_REATTACH_CHARS - chars[rel],
-                     "median_growth": _upper_median(growth) if growth is not None else None,
-                     "growth_commits": len(growth) if growth is not None else None})
-    return sorted(rows, key=lambda r: (r["headroom"], r["path"])), status
-
-
-ARTIFACT_CACHE = "reach_artifact_fields.json"
-ARTIFACT_CACHE_ROOTS = 8
-ARTIFACT_SUFFIXES = (".json", ".md", ".txt", ".js", ".mjs")
-# Folders that hold copies of artifacts, never a dispatch of their own: a mutation or planted tree a proof builds, a
-# fixture, a copied checkout and an archived copy of a scratch folder. The census skips them.
-FIXTURE_DIRS = ("mut", "fixtures", "tree", "_claude_scratch")
-SKILL_BODY_RE = re.compile(r"^\.claude/skills/([^/]+)/SKILL\.md$")
-_PARSE_CODE_CACHE: dict = {}
-
-
-def artifact_roots(root: Path) -> list[Path]:
-    """The `.claude/` trees whose dispatch artifacts are this harness's real ones: `root`, and the main checkout's
-    tree when `root` sits in a linked worktree, since a worktree's dispatches write the main checkout's scratch."""
-    roots = [root]
-    lines = _git_lines(root, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-prefix")
-    if lines and len(lines) == 2:
-        main = Path(lines[0]).parent / lines[1]
-        if main.is_dir() and os.path.normcase(str(main.resolve())) != os.path.normcase(str(root.resolve())):
-            roots.append(main)
-    return roots
-
-
-def _file_digest(hasher, path) -> None:
-    try:
-        with open(path, "rb") as fh:
-            hasher.update(fh.read())
-    except OSError:
-        hasher.update(b"<unreadable>")
-
-
-def _parse_code_files(claude: Path) -> list[str]:
-    """The `.claude`-relative files of the parse's import graph from `_reach_artifact`, following function-level
-    imports too because the artifact readers are imported lazily."""
-    key = str(claude)
-    if key not in _PARSE_CODE_CACHE:
-        import _import_closure
-        _PARSE_CODE_CACHE[key] = _import_closure.closure(["hooks/_reach_artifact.py"], claude=claude, lazy=True)
-    return _PARSE_CODE_CACHE[key]
-
-
-def _fields_signature(tree: Path) -> str:
-    """The digest of the tree-wide inputs the parsed fields of `tree`'s artifacts depend on beyond the files each parse
-    reports in `_reach_artifact.fields_read`: the source of every module the parse's import graph reaches, and the path
-    set the `gate_cadence` declared-narrowing globs match under the checkout (a new or removed unit file changes it). A
-    cached entry holds fields only for the inputs that derived them."""
-    import glob as globmod
-    import _reach_artifact
-    import adaptation
-    hasher = hashlib.sha1()
-    claude = Path(_reach_artifact.__file__).resolve().parents[1]
-    for rel in _parse_code_files(claude):
-        hasher.update(rel.encode("utf-8"))
-        _file_digest(hasher, claude / rel)
-    cadence = adaptation.get(str(tree), "gate_cadence")
-    for row in (cadence.get("wide") if isinstance(cadence, dict) else None) or []:
-        narrow = row.get("narrow") if isinstance(row, dict) else None
-        declared = narrow.get("declared") if isinstance(narrow, dict) else None
-        if isinstance(declared, dict) and isinstance(declared.get("glob"), str):
-            for path in sorted(globmod.glob(os.path.join(str(Path(tree).parent), declared["glob"]), recursive=True)):
-                hasher.update(("glob %s" % path).encode("utf-8", "replace"))
-    return hasher.hexdigest()
-
-
-def _stamp(path) -> list | None:
-    try:
-        info = os.stat(path)
-    except OSError:
-        return None
-    return [info.st_mtime_ns, info.st_size]
-
-
-def _artifact_files(tree: Path):
-    """`(path, [mtime_ns, size] or None)` for each file under `tree`'s `scratch/` and `workflows/` that can hold a dispatch
-    artifact (`ARTIFACT_SUFFIXES`, `_reach_artifact.is_candidate`), skipping the `FIXTURE_DIRS` copies. One directory scan
-    gives each stat; an entry gone before its stat yields None."""
-    import _reach_artifact
-    pending = [str(tree / sub) for sub in ("scratch", "workflows")]
-    while pending:
-        try:
-            with os.scandir(pending.pop()) as entries:
-                for entry in entries:
-                    if entry.is_dir(follow_symlinks=False):
-                        if entry.name not in FIXTURE_DIRS:
-                            pending.append(entry.path)
-                    elif entry.name.lower().endswith(ARTIFACT_SUFFIXES) and _reach_artifact.is_candidate(
-                            entry.path.replace("\\", "/")):
-                        try:
-                            info = entry.stat()
-                        except OSError:
-                            yield entry.path, None
-                            continue
-                        yield entry.path, [info.st_mtime_ns, info.st_size]
-        except OSError:
-            continue
-
-
-def artifact_field_sets(roots: list[Path]) -> tuple[dict[frozenset, dict], dict]:
-    """({field set: {"artifacts": count, "example": path}}, counts) over every dispatch artifact under each root's
-    `scratch/` and `workflows/`: the `artifact:` fields `_reach_artifact.fields` reads from each file, which is what one
-    write or launch of that file fires at once. `counts` holds `files`, `vanished` (listed, then gone or unreadable)
-    and `unparsed` (the parse raised). The fields of a file are cached by its path, mtime and size, and by the stamps
-    of every file the parse reports opening (`_reach_artifact.fields_read`), under the signature of the tree-wide
-    inputs (`_fields_signature`), in the hook-state directory (`_keyed_cache`), because the parse of a jobs file's
-    briefs for `runtime-concurrent` costs minutes over a large scratch."""
-    import _keyed_cache
-    import _reach_artifact
-    sets: dict[frozenset, dict] = {}
-    counts = {"files": 0, "vanished": 0, "unparsed": 0}
-    for tree in roots:
-        key = os.path.normcase(str(tree.resolve()))
-        signature = _fields_signature(tree)
-        old = _keyed_cache.get(ARTIFACT_CACHE, key, signature) or {}
-        new = {}
-        for full, stamp in _artifact_files(tree):
-            norm = full.replace("\\", "/")
-            if stamp is None:
-                counts["vanished"] += 1
-                continue
-            counts["files"] += 1
-            hit = old.get(norm)
-            if hit and hit[:2] == stamp and all(_stamp(path) == seen for path, seen in hit[3]):
-                fields, briefs = hit[2], hit[3]
-            else:
-                try:
-                    with open(full, encoding="utf-8", errors="replace") as fh:
-                        text = fh.read()
-                except OSError:
-                    counts["vanished"] += 1
-                    continue
-                try:
-                    found, reads = _reach_artifact.fields_read(norm, text)
-                    fields, briefs = sorted(found), [[path, _stamp(path)] for path in reads]
-                except Exception:  # noqa: BLE001 - one unparseable artifact is counted, never a crash
-                    counts["unparsed"] += 1
-                    continue
-            new[norm] = stamp + [fields, briefs]
-            if fields:
-                row = sets.setdefault(frozenset(fields), {"artifacts": 0, "example": norm})
-                row["artifacts"] += 1
-        if new != old:
-            _keyed_cache.put(ARTIFACT_CACHE, key, signature, new, ARTIFACT_CACHE_ROOTS)
-    return sets, counts
-
-
-def _project_paths(project: Path) -> list[str]:
-    """Every repo-relative POSIX path a Read can name in the project: its tracked files, or every file under it when
-    it is no repository."""
-    lines = _git_lines(project, "ls-files")
-    if lines is not None:
-        return lines
-    return sorted(p.relative_to(project).as_posix() for p in project.rglob("*") if p.is_file() and ".git" not in p.parts)
-
-
-def _event_groups(decls: list, field_sets=None, paths=()) -> dict[str, dict]:
-    """{event: {"members": the declarations whose units one hook value carries then, ...}}. Each declared key is an
-    event of its own; a compaction re-injects every `companion:` unit with the `event:` units in one value
-    (`subagent_compaction_rail`); a write or launch of an artifact fires every field it carries (`field_sets`, from
-    `artifact_field_sets`: `artifact:<a>+<b>`, with its `artifacts` count and an `example`); and a Read of a path fires
-    every `path:` glob that matches it, beside the skill's `companion:` units when the path is a `SKILL.md`, whose
-    whole Read loads the skill (`read:<first path>`, with the count of `paths` that fire the same units, kept only
-    when two or more units are due)."""
-    import _reach
-    groups: dict[str, dict] = {}
-
-    def add(name, members, **meta):
-        row = groups.setdefault(name, {"members": {}})
-        row["members"].update((d.path, d) for d in members)
-        row.update(meta)
-
-    for decl in decls:
-        for kind, value in decl.keys:
-            add(f"{kind}:{value}", [decl])
-            if kind in ("companion", "event"):
-                add("compaction", [decl])
-    for fields, seen in sorted((field_sets or {}).items(), key=lambda item: sorted(item[0])):
-        members = _reach.keyed(decls, "artifact", fields)
-        if members:
-            add("artifact:" + "+".join(sorted(fields)), members, artifacts=seen["artifacts"], example=seen["example"],
-                **({"state": seen["state"]} if seen.get("state") else {}))
-    by_members: dict[tuple, str] = {}
-    for rel in paths:
-        members = _reach.keyed(decls, "path", rel)
-        skill = SKILL_BODY_RE.match(rel)
-        if skill:
-            members += _reach.keyed(decls, "companion", skill.group(1))
-        if len(members) < 2:
-            continue
-        signature = tuple(sorted(d.path for d in members))
-        name = by_members.setdefault(signature, f"read:{rel}")
-        add(name, sorted(members), paths=groups.get(name, {}).get("paths", 0) + 1)
-    return {name: dict(row, members=list(row["members"].values())) for name, row in groups.items()}
-
-
-def reach_report(root: Path, rev: str | None = None, history: bool = True,
-                 planted: set[tuple[str, str]] | None = None) -> dict:
-    """The census's reach section for the `.claude/` tree `root`: `unreached` references, `unplanted` declared keys
-    (absent from `PLANTED_KEYS`, which `planted` replaces for a caller that has it), `over_cap` units past
-    `HOOK_TEXT_CAP` characters, `due_together` events whose units sum past one value (`_event_groups`: each key, a
-    compaction, each field set a real artifact carries and each path several units are due at; each row's `values` is
-    how many values the carry needs for it, `_reach.values_needed`), `values_needed` (per state, `normal` and `lean`: for
-    each number of values, the events needing it and the real artifacts among them; the lean state is the rows events
-    judged again with the lean-state unit), `artifacts` (the counts `artifact_field_sets` read) and `bodies` (see `reattach_bodies`) with the `history` status. With `rev`, only `bodies` and `history`, measured at that revision."""
-    bodies, status = reattach_bodies(root, rev, history)
-    if rev:
-        return {"rev": rev, "bodies": bodies, "history": status}
-    import _reach
-    import _reach_artifact
-    project = root.parent
-    decls = _reach.declared(project)
-    errors: list[str] = []
-    known = planted if planted is not None else planted_keys(root, errors)
-    units = {decl.path: _reach._unit(project, decl) for decl in decls}
-    over = [{"path": path, "chars": len(unit.text)} for path, unit in units.items()
-            if unit is not None and len(unit.text) > HOOK_TEXT_CAP]
-    field_sets, artifacts = artifact_field_sets(artifact_roots(root))
-    if any(("artifact", _reach_artifact.LEAN_FIELD) in decl.keys for decl in decls):
-        # The lean-state unit rides a write that carries `rows` while the owner's lean condition holds; judge each rows
-        # event again with it (`_reach_artifact.due_fields`, the rule the hooks apply from the session's posture).
-        field_sets = {**field_sets, **{_reach_artifact.due_fields(fields, True): dict(seen, state="lean")
-                                       for fields, seen in field_sets.items() if "rows" in fields}}
-    due, needed = [], {"normal": {}, "lean": {}}
-    for event, row in sorted(_event_groups(decls, field_sets, _project_paths(project)).items()):
-        members = sorted(row.pop("members"), key=lambda d: d.path)
-        texts = [units[d.path].text for d in members if units.get(d.path) is not None]
-        total = sum(len(t) for t in texts) + len(CONTEXT_SEP) * max(len(texts) - 1, 0)
-        values = _reach.values_needed([len(t) for t in texts], HOOK_TEXT_CAP)
-        if values:
-            bucket = needed[row.get("state") or "normal"].setdefault(str(values), {"events": 0, "artifacts": 0})
-            bucket["events"] += 1
-            bucket["artifacts"] += row.get("artifacts", 0)
-        if len(texts) > 1 and total > HOOK_TEXT_CAP:
-            due.append({"event": event, "units": [d.path for d in members], "chars": total, "values": values, **row})
-    report = {
-        "unreached": unreached_references(root, {decl.path for decl in decls}),
-        "unplanted": [{"path": decl.path, "kind": kind, "value": value} for decl in decls for kind, value in decl.keys
-                      if (kind, value) not in known],
-        "over_cap": over,
-        "due_together": due,
-        "values_needed": needed,
-        "artifacts": artifacts,
-        "bodies": bodies,
-        "history": status,
-    }
-    if errors:
-        report["errors"] = errors
-    return report
-
-
 def build_report(root: Path, profile_hooks_flag: bool = False, need_budget_hooks: bool = False,
-                 need_session_start_hooks: bool = False, home: Path | None = None, reach: bool = False) -> dict:
+                 need_session_start_hooks: bool = False, home: Path | None = None) -> dict:
     """The census report. `--profile-hooks` sets both needs; `--budgets` sets both because it judges the
     SessionStart emission cap; the close's tripwire-only caller sets `need_budget_hooks` alone and pays
-    no SessionStart matrix (`over_baseline` reads only null-cap budgets, and no SessionStart budget is one).
-    The `reach` section (`reach_report`, with its git history) is built only for a caller that reads it (`--json`
-    outside a budgets or hook-profile run): its artifact scan, `git ls-files` and declaration index are work no
-    budget, tripwire or printed report uses, and the key is absent otherwise."""
+    no SessionStart matrix (`over_baseline` reads only null-cap budgets, and no SessionStart budget is one)."""
     settings = load_settings(root)
     profile = load_profile(root)
     standing = standing_census(root, home=home)
     rules = rules_census(root)
-    transitive = {}
+    bodies = oversized_bodies(root)
     source_errors = (list(profile["source_errors"]) + list(standing.get("source_errors", []))
                      + list(rules.get("source_errors", [])))
-    for entry in ENTRYPOINTS + [e for e in profile["entrypoints"] if e not in ENTRYPOINTS]:
-        path = root / entry
-        if not path.is_file():
-            source_errors.append(f"missing entrypoint: {entry}")
-            continue
-        try:
-            transitive[entry] = transitive_load(entry, root)
-        except OSError as exc:
-            source_errors.append(f"unreadable entrypoint: {entry}: {exc}")
-    bodies = oversized_bodies(root)
     report = {
         "root": str(root),
         "listing": listing_census(root),
@@ -1786,7 +1220,6 @@ def build_report(root: Path, profile_hooks_flag: bool = False, need_budget_hooks
         "oversized_bodies": bodies,
         "reattach_over_cap": reattach_over_cap(root),
         "known_oversized_stale": stale_known_oversized(root, bodies),
-        "transitive_load": transitive,
         "hook_chain": edit_hook_chain(settings),
         "budgets": {**BUDGETS, **{k: tuple(v) for k, v in profile["budgets"].items()}},
         "budget_sources": {**{name: _repo_rel(root, root / "tools" / "load_census.py")
@@ -1794,8 +1227,6 @@ def build_report(root: Path, profile_hooks_flag: bool = False, need_budget_hooks
                            **profile["budget_sources"]},
         "source_errors": source_errors,
     }
-    if reach:
-        report["reach"] = reach_report(root, history=True)
     if profile_hooks_flag:
         report["hook_profile"] = profile_hooks(root, settings, events=["PreToolUse", "PostToolUse"])
     if profile_hooks_flag or need_budget_hooks:
@@ -1985,8 +1416,7 @@ def check_budgets(report: dict) -> list[str]:
 
 def check_listing_caps(report: dict) -> list[dict]:
     """Every listing row over its kind's LISTING_CAPS cap. Reuses listing_census()'s rows
-    (built from `description`/`when_to_use`/`workflow_meta`); always computed, but only
-    turned into a --budgets failure when --caps is passed (see main())."""
+    (built from `description`/`when_to_use`/`workflow_meta`); always computed, informational: no run fails on one."""
     over = []
     for r in (report.get("listing") or {}).get("rows", []):
         cap = LISTING_CAPS.get(r["kind"])
@@ -2036,12 +1466,6 @@ def print_report(report: dict, profile_hooks_flag: bool) -> None:
         print("  %8d  %s" % (b["chars"], b["path"]))
     if not report.get("reattach_over_cap"):
         print("  none")
-
-    print("\n== Transitive load of top entrypoints ==")
-    for e, t in report["transitive_load"].items():
-        print(f"  {e}: entry {t['entry_bytes']:,} B + {len(t['referenced'])} unconditional refs "
-              f"({t['referenced_bytes']:,} B) = {t['total_bytes']:,} B  "
-              f"[{len(t['gated_excluded'])} phase-gated refs ignored]")
 
     print("\n== Write|Edit hook chain (static, from settings.json) ==")
     hc = report["hook_chain"]
@@ -2107,7 +1531,7 @@ def print_budgets(report: dict, failed: list[str], cap_over: list[dict] | None =
     for hook, reason in skipped.items():
         print(f"  session_start skipped {hook}: {reason}")
     if cap_over:
-        print("\n== Listing caps (per-kind; informational unless --caps) ==")
+        print("\n== Listing caps (per-kind; informational) ==")
         for c in cap_over:
             print("  %-8s %-45s %4d B > %3d B" % (c["kind"], c["name"], c["bytes"], c["cap"]))
     if failed:
@@ -2126,166 +1550,24 @@ def _is_prior_report(path: Path) -> bool:
     return isinstance(data, dict) and {"root", "listing"} <= data.keys()
 
 
-def context_delta(root: Path, base: str) -> dict:
-    """Changed guidance bytes from a committed base to the working tree, including new files."""
-    repo = root.parent
-
-    def git(*args: str) -> bytes:
-        proc = git_run(args, cwd=str(repo))
-        if proc.returncode:
-            raise ValueError(proc.stderr.decode("utf-8", errors="replace").strip())
-        return proc.stdout
-
-    try:
-        revision = git("rev-parse", "--verify", f"{base}^{{commit}}").decode().strip()
-    except ValueError as exc:
-        raise ValueError(f"cannot read delta base {base}: {exc}") from exc
-    prefix = root.name + "/"
-    # Every git path form below is cwd-relative: the census root's parent need not be the git toplevel
-    # (this base's own layout puts `.claude` under `template/`). `ls-tree` already prints cwd-relative
-    # names; `--relative` makes `diff` do the same, and `rev:./path` resolves `show` from the cwd.
-    tracked = set(git("ls-tree", "-rz", "--name-only", revision, "--", root.name,
-                      "CLAUDE.md", "MEMORY.md").decode("utf-8").split("\0")) - {""}
-    changed = set(git("diff", "--relative", "--name-only", "-z", revision, "--", root.name,
-                      "CLAUDE.md", "MEMORY.md").decode("utf-8").split("\0")) - {""}
-    index = set(git("ls-files", "-z").decode("utf-8").split("\0")) - {""}
-    for family in ("rules", "commands", "skills", "output-styles"):
-        for p in (root / family).rglob("*.md"):
-            rel = prefix + p.relative_to(root).as_posix()
-            if rel not in tracked:
-                changed.add(rel)
-    cache = {}
-    home = Path.home()
-    home_sources = {}
-    # The paths the delta charges: a path here that the base tree lacks is a new file, so its before
-    # bytes are absent. Other untracked paths are unchanged context (an ignored settings.local.json, an
-    # imported file), so both snapshots read the working tree and neither side counts a phantom change.
-    subjects = set(changed)
-
-    def read(path: str, before: bool) -> bytes | None:
-        """The bytes at `path` (cwd-relative) in the snapshot, or None when it is absent."""
-        key = (path, before)
-        if key not in cache:
-            if before and path in tracked:
-                cache[key] = git("show", f"{revision}:./{path}")
-            elif before and (path in index or path in subjects):
-                cache[key] = None
-            else:
-                target = repo / path
-                cache[key] = target.read_bytes() if target.is_file() else None
-        return cache[key]
-
-    def standing(before: bool) -> set[str]:
-        seen = set()
-        queue = [prefix + "CLAUDE.md", prefix + "auto-memory/MEMORY.md", "CLAUDE.md", "MEMORY.md"]
-        while queue:
-            path = queue.pop()
-            if path in seen:
-                continue
-            seen.add(path)
-            for line in (read(path, before) or b"").decode("utf-8", errors="replace").splitlines():
-                if line.startswith("@") and line[1:].strip():
-                    target = ((repo / path).parent / line[1:].strip()).resolve()
-                    if target.is_relative_to(repo.resolve()):
-                        queue.append(target.relative_to(repo.resolve()).as_posix())
-        def style_read(path: Path):
-            if path.is_relative_to(root):
-                return read(prefix + path.relative_to(root).as_posix(), before)
-            if path not in home_sources:
-                home_sources[path] = path.read_bytes() if path.is_file() else None
-            return home_sources[path]
-
-        style, errors = _output_style_row(root, home, read=style_read)
-        if errors:
-            raise ValueError("; ".join(errors))
-        if style:
-            path = Path(style["path"])
-            if path.is_relative_to(root):
-                seen.add(prefix + path.relative_to(root).as_posix())
-        return seen
-
-    old_standing, new_standing = standing(True), standing(False)
-    changed.update(old_standing ^ new_standing)
-    totals = {"standing": 0, "conditional": 0}
-    rows = []
-    for path in sorted(changed):
-        values = []
-        for before, always in ((True, old_standing), (False, new_standing)):
-            content = read(path, before) or b""
-            if path in always:
-                kind = "standing"
-            elif path.startswith(prefix + "rules/") and path.endswith(".md"):
-                text = content.decode("utf-8", errors="replace")
-                match = FM.match(text)
-                kind = "conditional" if match and re.search(r"^paths:", match.group(1), re.M) else "standing"
-            elif path.endswith(".md") and any(path.startswith(prefix + family + "/")
-                                              for family in ("commands", "skills", "output-styles")):
-                kind = "conditional"
-            else:
-                kind = None
-            values.append((kind, len(content)))
-            if kind:
-                totals[kind] += (-1 if before else 1) * len(content)
-        if values[0] != values[1]:
-            rows.append({"path": path, "before": values[0], "after": values[1]})
-    return {**totals, "rows": rows}
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Session load census: always-loaded bytes, standing files, rule bundles, "
-                     "oversized bodies, entrypoint transitive load, and hook-chain budgets.")
+                     "oversized bodies, and hook-chain budgets.")
     parser.add_argument("--json", metavar="PATH", nargs="?", const="-",
                          help="write the full report as JSON to PATH; with no PATH, print only that JSON to stdout")
-    parser.add_argument("--rev", metavar="REV",
-                         help="measure the re-attached bodies' headroom and median growth at a past revision "
-                              "(runs alone; add --json for JSON)")
     parser.add_argument("--profile-hooks", action="store_true",
                          help="run every registered hook against synthetic payloads")
     parser.add_argument("--budgets", action="store_true",
                          help="check measured numbers against BUDGETS; exit 1 when a cap is exceeded "
                               "(a tripwire crossing prints and exits 0)")
-    parser.add_argument("--caps", action="store_true",
-                         help="with --budgets, also fail on a per-kind listing-cap violation "
-                              "(LISTING_CAPS); the over-cap report always prints with --budgets")
-    parser.add_argument("--delta", metavar="BASE", help="print changed standing and conditional bytes since BASE")
     parser.add_argument("--root", metavar="PATH", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if args.caps and not args.budgets:
-        parser.error("--caps needs --budgets")
-
     root = Path(args.root).resolve() if args.root else DEFAULT_ROOT
-    if args.rev:
-        if args.delta or args.profile_hooks or args.budgets or args.caps or args.json not in (None, "-"):
-            parser.error("--rev runs alone; add a bare --json for JSON")
-        try:
-            measured = reach_report(root, rev=args.rev)
-        except ValueError as exc:
-            print(str(exc), file=sys.stderr)
-            return 2
-        if args.json == "-":
-            print(json.dumps(measured, indent=2))
-        else:
-            print(f"re-attached bodies at {args.rev} (headroom below {SKILL_REATTACH_CHARS} chars, median growth):")
-            for r in measured["bodies"]:
-                print("  %-60s headroom %6d  median growth %s" % (r["path"], r["headroom"], r["median_growth"]))
-        return 0
     if args.json == "-" and (args.budgets or args.profile_hooks):
         parser.error("a bare --json prints only the report; name a PATH with --budgets or --profile-hooks")
-    if args.delta:
-        if args.json or args.profile_hooks or args.budgets or args.caps:
-            parser.error("--delta runs alone; census and profiling flags are separate")
-        try:
-            delta = context_delta(root, args.delta)
-        except (ValueError, OSError) as exc:
-            print(str(exc), file=sys.stderr)
-            return 2
-        print(f"context cost: standing {delta['standing']:+d} B; conditional {delta['conditional']:+d} B; "
-              "hook emission: unmeasured (runtime observation required)")
-        return 0
     report = build_report(root, profile_hooks_flag=args.profile_hooks, need_budget_hooks=args.budgets,
-                          need_session_start_hooks=args.budgets,
-                          reach=bool(args.json) and not (args.budgets or args.profile_hooks))
+                          need_session_start_hooks=args.budgets)
     if args.json == "-":
         print(json.dumps(report, indent=2))
         return 0
@@ -2303,9 +1585,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.budgets:
         failed = check_budgets(report)
         cap_over = check_listing_caps(report)
-        if args.caps:
-            failed.extend(f"listing_cap {c['kind']} {c['name']} {c['bytes']} B > {c['cap']} B"
-                           for c in cap_over)
         print_budgets(report, failed, cap_over)
         if failed:
             return 1

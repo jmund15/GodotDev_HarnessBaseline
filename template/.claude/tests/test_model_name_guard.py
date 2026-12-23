@@ -42,7 +42,7 @@ def check(label, ok, detail=""):
 
 def run(payload, env):
     r = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True,
-                       text=True, timeout=120, env=env, encoding="utf-8", errors="replace")
+                       text=True, env=env, encoding="utf-8", errors="replace")
     return r.returncode, (r.stdout or "").strip(), r.stderr or ""
 
 
@@ -82,7 +82,7 @@ def main():
     subprocess.run([sys.executable, os.path.join(CLAUDE, "hooks", "skill_load_marker.py")],
                    input=json.dumps({"tool_name": "Skill", "session_id": "mng00001",
                                      "tool_input": {"skill": "instruction_quality"}}),
-                   capture_output=True, text=True, timeout=60, env=env)
+                   capture_output=True, text=True, env=env)
 
     def expect(label, payload, want, run_env=None):
         rc, out, err = run(payload, run_env or env)

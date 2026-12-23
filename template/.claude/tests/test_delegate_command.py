@@ -20,9 +20,6 @@ REQUIRED = {
     "one-line command description": r"^---\n(?:[^\n]+\n)*description: [^\n]+\n(?:[^\n]+\n)*---$",
     "inline task form": r"(?:/delegate )?<task>`? creates one `single` job",
     "job-file form": r"(?:/delegate )?--jobs <path>`? reads",
-    "proceed preflight": r"`PROCEED`:.*scope.*inputs.*pins.*currency",
-    "hold preflight": r"`HOLD`:.*required.*missing",
-    "abort preflight": r"`ABORT`:.*authorization.*forbids",
     "route and job kind stay separate": r"route[\s\S]+single\|parallel\|chain\|review[\s\S]+kind[\s\S]+scout\|reviewer\|author\|judge",
     "native hand-off": r"[Aa] job placed on the session's own plan runs as a native `Workflow` agent through `dispatch\.js`",
     "printed call is issued": r"issue the printed `Workflow` call",
@@ -31,10 +28,6 @@ REQUIRED = {
     "specialized command refusal": r"own coverage contract[\s\S]+design grounding, plan drafting or plan review",
     "jobs defer to the orchestration owner": r"Jobs follow `orchestration` §0; a review lens is one mandate",
     "comparison defers to its orchestration owner": r"Same-task comparisons follow `orchestration` reference `model_evidence\.md`",
-    "manifest finalization": r"--manifest-seed[\s\S]+--manifest-out[\s\S]+--session",
-    "outcomes recorded before manifest": r"--rate[\s\S]+manifest",
-    "exact label count": r"seed count is the required result count",
-    "review manifest label matches workflow": r"review:<key>",
 }
 
 FORBIDDEN = {

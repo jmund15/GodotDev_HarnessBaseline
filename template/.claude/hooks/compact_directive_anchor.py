@@ -19,8 +19,9 @@ question text is shortened and the tool's trailing instruction is removed. The d
 
 The hook prints in two parts, each registered as its own SessionStart(compact) command, because Claude Code
 caps each hook's output at `HOOK_TEXT_CAP` characters on its own (past it the client swaps the text for a file path
-and a 2,000-character preview). Each part has its own byte cap, TOTAL_BYTES. `--opening` prints the first
-HEAD_WHOLE messages, which set the session's goal, whole at any length, oldest first while they fit
+and a 2,000-character preview). Each part has its own byte cap, TOTAL_BYTES. `--opening` prints the messages that
+set the session's goal: the ones its task record names (`task_record.py set <id> --goal U<n>...`), else the first
+HEAD_WHOLE, since a session often opens on other work. They print whole at any length, in that order while they fit
 (`fit_opening`; when even the first cannot, it alone prints, clipped); a line after them names each opening
 message that did not print whole and tells the session to read it with `--show` before any other step.
 The plain run prints the later messages, filled by `fit` in priority order: the newest TAIL_WHOLE (current
@@ -47,11 +48,8 @@ the assistant's, labeled apart from the owner's words, and shares each message's
 After the messages, the session's active task record (`tools/task_record.py`, written by the parent at
 phase boundaries) is re-injected as one bounded block that shares TOTAL_BYTES with the messages. A
 session with no record gets, on its first compaction only, one line naming the command that opens one
-instead; a later compaction without a record is a choice already made. When this session has unrated dispatches, one
-`[rating-debt]` line follows the record and shares its budget. That line is optional: its count reads
-the session's sidecar records and launch transcript, which grows with the drive, so it runs under
-RATING_DEADLINE_SEC measured from hook start and prints nothing when it is not done by then. A client
-that cancels the hook at its timeout discards every line, the owner messages included.
+instead; a later compaction without a record is a choice already made. A client that cancels the hook at its
+timeout discards every line, the owner messages included, so nothing optional runs here.
 
 `plan` lays both parts out and `whole_ids` names the messages either prints in full for layout
 checks. The PreCompact ledger keeps each holds line to ID, status and scope; this hook owns the
@@ -61,7 +59,7 @@ The intro names what the summary cannot replace: where the summary words or rate
 the message's own words hold. It asserts nothing about the summary's sections, which depend on whether
 the PreCompact ledger ran.
 
-Every transcript pass (owner messages, reply contexts, the rating count's launch scan) resumes from
+Every transcript pass (owner messages, reply contexts) resumes from
 its `hooks/_transcript_scan.py` cache, so a run reads only what was appended since the last one. Each
 run appends its duration, output bytes, scans and payload keys to `logs/compaction_hooks.jsonl`
 (`log_run`, shared with compact_directive_ledger.py).
@@ -80,7 +78,6 @@ import json
 import os
 import re
 import sys
-import threading
 import time
 from collections import namedtuple
 from pathlib import Path
@@ -98,7 +95,6 @@ TAIL_WHOLE = 3
 LISTED_IDS = 10
 REFERENCED_SESSIONS = 3
 PRUNE_AFTER_SEC = 30 * 86400
-RATING_DEADLINE_SEC = 20  # the registered hook timeout is 30 s; only fitting and printing follow the line
 TAG = "[owner-directives]"
 ANSWER_PREFIX = "(answer) The user answered: "
 ANSWER_TRAILER = re.compile(r"\.?\s*Read the answers carefully\b.*\Z", re.S)
@@ -325,11 +321,10 @@ def _whole(entry) -> int:
     return max(FLOOR_CHARS, len(entry[1][0]))
 
 
-def fit_opening(entries: list, budget: int) -> tuple:
-    """(printed [(message, shaped)], levels {id(message): clip}) of the first HEAD_WHOLE entries inside the
-    opening part's budget bytes: oldest first while each prints whole; when even the first cannot, it alone
-    prints, clipped to fit."""
-    opening = entries[:HEAD_WHOLE]
+def fit_opening(opening: list, budget: int) -> tuple:
+    """(printed [(message, shaped)], levels {id(message): clip}) of the `opening` entries inside the opening
+    part's budget bytes: in order while each prints whole; when even the first cannot, it alone prints,
+    clipped to fit."""
     printed, levels, cost = [], {}, 0
     for entry in opening:
         whole = size([entry], _whole(entry), FLOOR_CHARS)
@@ -388,8 +383,8 @@ def note(clipped: list, omitted: list, fetch: str) -> str:
 
 
 def opening_intro() -> str:
-    return (f"{TAG} Context was compacted. The owner's opening messages for this session, verbatim with send times. "
-            f"They set its goal; the owner's later messages follow in the other {TAG} block.")
+    return (f"{TAG} Context was compacted. The owner's messages that set this session's goal, verbatim with send times; "
+            f"the rest follow in the other {TAG} block.")
 
 
 def opening_line(messages: list, where: str) -> str:
@@ -471,6 +466,19 @@ def _first_compaction(transcript: Path) -> bool:
         return True
 
 
+def goal_ids(sid: str, project: Path) -> list:
+    """The owner message numbers the session's active task record names as its goal, in its order."""
+    try:
+        tools = str(HERE.parent / "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        import task_record
+        os.environ.setdefault("HARNESS_TASK_RECORD_DIR", str(project / ".claude" / "logs" / "tasks"))
+        return list((task_record.active(sid) or {}).get("goal_messages") or [])
+    except Exception:
+        return []
+
+
 def task_block(sid: str, project: Path, transcript: Path = None) -> str:
     """The session's active task record (tools/task_record.py) as its bounded block; '' when none.
     Read-only here: the parent writes the record, this hook only re-injects it after a compaction. A session
@@ -492,45 +500,6 @@ def task_block(sid: str, project: Path, transcript: Path = None) -> str:
                 f"then `task_record.py set <id> --next \"<the summary's next step>\" --files <docs it reads>`.")
     except Exception:
         return ""
-
-
-def _pending_count(sid: str) -> int:
-    tools = str(HERE.parent / "tools")
-    if tools not in sys.path:
-        sys.path.insert(0, tools)
-    from orchestration_metrics import pending_count
-    return pending_count(session_id=sid)
-
-
-def rating_debt_line(sid: str, budget: float = RATING_DEADLINE_SEC) -> str:
-    """One line naming this session's unrated dispatches, or '' when none, unknown or not counted
-    within `budget` seconds. Compaction is a phase boundary: the model still holds the task record,
-    so it can rate what it consumed. HARNESS_PENDING_COUNT stands in for the count in proofs."""
-    seam = os.environ.get("HARNESS_PENDING_COUNT")
-    try:
-        if seam is not None:
-            n = int(seam)
-        else:
-            if budget <= 0:
-                return ""
-            found = []
-            worker = threading.Thread(target=lambda: found.append(_pending_count(sid)), daemon=True)
-            worker.start()
-            worker.join(budget)
-            if not found:
-                return ""
-            n = found[0]
-    except Exception:
-        return ""
-    return rating_debt_text(n) if n > 0 else ""
-
-
-def rating_debt_text(n: int) -> str:
-    return (f"[rating-debt] {n} unrated dispatches — rate every consumed result you did not accept as-is "
-            f"in one --rate-batch call (python3 .claude/tools/orchestration_metrics.py --rate-batch <file|->; "
-            f"--rate <label> <outcome> --note <why> for one), then "
-            f"--accept-rest for the Workflow jobs you consumed; a sidecar job takes --rate or --rate-batch "
-            f"(/orchestration_metrics §Incremental rating).")
 
 
 def main() -> int:
@@ -599,13 +568,11 @@ Injection = namedtuple("Injection", "lines kept omitted levels clipped record_bl
                                     "opening_levels")
 
 
-def plan(transcript: Path, sid: str, project: Path, messages: list, where: str, fetch: str,
-         started: float = None, rating_line: str = None) -> Injection:
+def plan(transcript: Path, sid: str, project: Path, messages: list, where: str, fetch: str) -> Injection:
     """Everything both parts print, each laid out inside its own TOTAL_BYTES. The opening part: its intro,
     the opening messages `fit_opening` prints and the required read of the ones that did not fit whole. The
     later part: the intro lines, the kept later messages with their clip levels, the clipped and omitted
-    ones, and the record block. `rating_line` supplies a fixed debt line for callers checking the layout
-    without running the optional live count."""
+    ones, and the record block."""
     lines = [intro_line(where)]
     refs = referenced_sessions(messages, transcript, sid)
     if refs:
@@ -620,25 +587,24 @@ def plan(transcript: Path, sid: str, project: Path, messages: list, where: str, 
         contexts = reply_contexts(transcript, messages)
     except Exception:
         contexts = {}
-    if rating_line is None:
-        elapsed = time.monotonic() - started if started is not None else 0
-        rating_line = rating_debt_line(sid, RATING_DEADLINE_SEC - elapsed)
-    record_block = "\n".join(b for b in (task_block(sid, project, transcript), rating_line) if b)
+    record_block = task_block(sid, project, transcript)
     budget = (TOTAL_BYTES - sum(len(line.encode("utf-8")) + 1 for line in lines) - reserve
               - (len(record_block.encode("utf-8")) + 2 if record_block else 0))
     messages = [dict(m, context=contexts[m["index"]]) if m["index"] in contexts else m for m in messages]
     entries = [(m, shape(m["content"])) for m in messages]
+    goal = {m["index"]: (m, shaped) for m, shaped in entries}
+    goal = [goal[i] for i in goal_ids(sid, project) if i in goal] or entries[:HEAD_WHOLE]
     opening_head = [opening_intro()]
     opening_budget = TOTAL_BYTES - len(opening_head[0].encode("utf-8")) - 1
 
     def opening_cut(printed, levels):
-        return [m for m, shaped in entries[:HEAD_WHOLE]
+        return [m for m, shaped in goal
                 if id(m) not in printed or render(shaped, levels[id(m)]) != shaped[0]]
 
-    opening, opening_levels = fit_opening(entries, opening_budget)
+    opening, opening_levels = fit_opening(goal, opening_budget)
     if opening_cut({id(m) for m, _ in opening}, opening_levels):
-        worst_line = opening_line([m for m, _ in entries[:HEAD_WHOLE]], where)
-        opening, opening_levels = fit_opening(entries, opening_budget - len(worst_line.encode("utf-8")) - 1)
+        worst_line = opening_line([m for m, _ in goal], where)
+        opening, opening_levels = fit_opening(goal, opening_budget - len(worst_line.encode("utf-8")) - 1)
     printed = {id(m) for m, _ in opening}
     cut = opening_cut(printed, opening_levels)
     opening_lines = opening_head + ([opening_line(cut, where)] if cut else [])
@@ -674,7 +640,7 @@ def _compact(payload: dict, started: float, opening: bool = False) -> int:
     project = project_dir(payload)
     if opening:
         where = full_location(sid)
-        injection = plan(transcript, sid, project, messages, where, fetch_command(where), started, rating_line="")
+        injection = plan(transcript, sid, project, messages, where, fetch_command(where))
         print(injection.opening_lines[0])
         for message, shaped in injection.opening:
             level = injection.opening_levels[id(message)]
@@ -692,7 +658,7 @@ def _compact(payload: dict, started: float, opening: bool = False) -> int:
                  f"logs/session_digest_{sid[:8]}.json), then session_digest.py --digest-file "
                  f"logs/session_digest_{sid[:8]}.json --select <ID>")
 
-    injection = plan(transcript, sid, project, messages, where, fetch, started)
+    injection = plan(transcript, sid, project, messages, where, fetch)
     for line in injection.lines:
         print(line)
     for message, shaped in injection.kept:

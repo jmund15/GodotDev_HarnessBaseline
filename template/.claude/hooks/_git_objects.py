@@ -5,11 +5,10 @@ A content id a later step resolves (a review ledger blob, a fold snapshot, a fro
 it is computed. `store_blob`, `store_paths` and `store_path` pass `-w` and return the stored id. The compare-only
 calls answer a question without storing and hand back no id a caller can record as one:
 - `matches_paths` returns, per path, whether the worktree file hashes to the expected id(s);
-- `unstored` (with the caller's git runner) returns the paths whose content the object store lacks;
 - `worktree_shas` and its CLI serve `scripts/TreeDigest.ps1`'s content digest, which hashes the ids into a digest at
   once and never records a blob manifest a later reader resolves.
 
-`SUBCOMMAND` names the git subcommand for code that classifies git words (`_shell_writes`, `_commit_scope`); no
+`SUBCOMMAND` names the git subcommand for code that classifies git words (`_commit_scope`); no
 module outside this seam holds the word as a standalone string constant, so `tests/test_frozen_blob_ids.py` asserts
 the seam is the only call site with no exception table.
 
@@ -83,18 +82,6 @@ def matches_paths(root, expected, *, env=None):
         raise OSError("hash-object gave %d ids for %d files" % (len(ids), len(items)))
     return {path: (computed in {accepted} if isinstance(accepted, str) else computed in accepted)
             for (path, accepted), computed in zip(items, ids)}
-
-
-def unstored(paths, run):
-    """Compare-only: the paths in `paths` whose working-tree content the object store lacks, in order; None when
-    git cannot say. `run(args, stdin)` returns git's stdout, or None on failure."""
-    ids = run([SUBCOMMAND, "--stdin-paths"], "\n".join(paths) + "\n")
-    if ids is None or len(ids.split()) != len(paths):
-        return None
-    held = run(["cat-file", "--batch-check"], ids)
-    if held is None:
-        return None
-    return [path for path, line in zip(paths, held.splitlines()) if line.endswith(" missing")]
 
 
 def _try_git(root, args, data):

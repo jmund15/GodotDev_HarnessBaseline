@@ -56,23 +56,14 @@ def main():
         path.write_text(BAD)
         ti = {'file_path': str(path), 'old_string': 'value = 1', 'new_string': 'value = 2'}
         result = g.process({'tool_name': 'Edit', 'tool_input': ti}) or {}
-        updated = result.get('updatedInput') or {}
-        cases.append(('Edit candidate canonicalized outside fragment',
-                      updated.get('old_string') == BAD and updated.get('new_string') == CLEAN.replace('value = 1', 'value = 2')))
-        cases.append(('input is not mutated', ti['old_string'] == 'value = 1'))
-        real_read, reads = Path.read_text, []
-        def racing_read(target, *args, **kwargs):
-            if target == path:
-                reads.append(1)
-                return BAD if len(reads) == 1 else BAD.replace('value = 1', 'value = 99')
-            return real_read(target, *args, **kwargs)
-        Path.read_text = racing_read
-        try:
-            result = g.process({'tool_name': 'Edit', 'tool_input': ti}) or {}
-        finally:
-            Path.read_text = real_read
-        cases.append(('Edit binds the candidate to the same disk snapshot',
-                      result.get('updatedInput', {}).get('old_string') == BAD and len(reads) == 1))
+        cases.append(('Edit never rewrites the input', 'updatedInput' not in result))
+        cases.append(('Edit reports a missing ext uid, not load_steps',
+                      'uid://probe' in result.get('context', '') and 'load_steps' not in result.get('context', '')))
+        path.write_text(wrong_uid)
+        result = g.process({'tool_name': 'Edit', 'tool_input': ti}) or {}
+        cases.append(('Edit reports a wrong ext uid', 'uid://probe' in result.get('context', '')))
+        path.write_text(CLEAN.replace(' format=3', ' load_steps=3 format=3'))
+        cases.append(('Edit with only load_steps is silent', g.process({'tool_name': 'Edit', 'tool_input': ti}) is None))
         forward = '[gd_resource type="Resource" format=3]\n\n[sub_resource type="Resource" id="A"]\nx = SubResource("B")\n[sub_resource type="Resource" id="B"]\n[resource]\nx = ExtResource("gone")\n'
         result = g.process(payload(path, forward)) or {}
         ctx = result.get('context', '')
@@ -92,12 +83,12 @@ def main():
         cases.append(('PostToolUse is not a second writer', g.process(dict(payload(path, BAD), hook_event_name='PostToolUse')) is None))
         env = dict(os.environ, CLAUDE_PROJECT_DIR=str(root))
         proc = subprocess.run([sys.executable, str(HOOK), '--hook'], input=json.dumps(payload(path, BAD)),
-                              capture_output=True, text=True, encoding='utf-8', env=env, timeout=60)
+                              capture_output=True, text=True, encoding='utf-8', env=env)
         out = (json.loads(proc.stdout).get('hookSpecificOutput') or {}) if proc.stdout else {}
         cases.append(('standalone PreToolUse emits updatedInput only', proc.returncode == 0 and
                       out.get('hookEventName') == 'PreToolUse' and out.get('updatedInput', {}).get('content') == CLEAN
                       and 'additionalContext' not in out))
-        proc = subprocess.run([sys.executable, str(HOOK), '--hook'], input='bad json', capture_output=True, text=True, timeout=60)
+        proc = subprocess.run([sys.executable, str(HOOK), '--hook'], input='bad json', capture_output=True, text=True)
         cases.append(('malformed input does not crash', proc.returncode == 0 and proc.stdout.strip() == '{}'))
     for label, ok in cases:
         print(('PASS: ' if ok else 'FAIL: ') + label)

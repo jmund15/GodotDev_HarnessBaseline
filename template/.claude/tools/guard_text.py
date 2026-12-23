@@ -5,10 +5,10 @@
 delivers this module's assembly and none may re-implement the parse:
 
   * hooks/workflow_provider_guard.py — INLINES, as `args.__railsText`, for the Workflow job
-                                 engines (dispatch, dispatch_chains); each engine
+                                 engine (dispatch); it
                                  keeps a Read pointer only as its fallback
   * hooks/session_model_rails  — INLINES, via guard_text(), for a sidecar `claude` child
-  * scripts/lib/sidecar_common.sh — INLINES, via this module's CLI, on the -D bare/pointer
+  * tools/job_call.py — INLINES, via this module's CLI, on the -D bare/pointer
                                  tiers where no project hook fires
 
 A second implementation in awk or JS would drift and fail silently: a guard that extracts the
@@ -26,14 +26,6 @@ A higher baseline layer adds rails through an overlay, `<shape>.<layer>.md` (lay
 OVERLAY_LAYERS order). Each present overlay's tier section follows its base file's section; an
 overlay without that tier adds nothing, and a project without the layer has no overlay file.
 
-The ai-worker clause is rendered against THIS machine. `guards/common.md` names
-`mcp__ai-worker__read_files` as the bulk-copyable route, which is false on a machine where the
-server is not registered: the delegate would obey an instruction naming a tool that is not there
-and silently change search behavior. With `workstation_profile.ai_worker()` saying `"absent"` the
-clause renders as the route such a machine does have — bounded Read or a subagent — and every
-consumer above gets it for free, because this module is the one assembly they all deliver. A
-registration walk that cannot run is unknown, not absent, and keeps the authored text.
-
 CLI:  guard_text.py <kind> <tier> [model]   -> the text on stdout, exit 0; a model appends its
       registry driver notes, as the sidecar launcher's isolated tiers need (no hook fires there)
       tier `auto`                    -> the model's registry `railTier` (`model_registry.rail_tier`, which
@@ -45,38 +37,16 @@ CLI:  guard_text.py <kind> <tier> [model]   -> the text on stdout, exit 0; a mod
       bad arguments                  -> the legal set on stderr, exit 2
 """
 import os
-import re
 import sys
 
-VALID_TIERS = ("detailed", "condensed", "minimal", "none")
+VALID_TIERS = ("detailed", "condensed", "none")
+# A registry, a state file or a benchmark arm written before the `minimal` section was cut still names it.
+RETIRED_TIERS = {"minimal": "condensed"}
 OVERLAY_LAYERS = ("coding", "godot")
 
 _GUARDS = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "guards"
 )
-
-# The authored clause names a TOOL; the machine-absent rendering names a ROUTE. Both the tool name
-# and the route are single strings so the substitution cannot half-apply.
-AI_WORKER_TOOL = "mcp__ai-worker__read_files"
-AI_WORKER_ABSENT_ROUTE = "bounded Read or a subagent"
-
-
-def _ai_worker_absent() -> bool:
-    """Is ai-worker registered on this machine? `False` whenever that cannot be read.
-
-    `workstation_profile.ai_worker()` owns the walk (user, local, project and plugin scopes) and
-    returns `None` for unknown. Unknown is deliberately NOT absent: the authored rails are the safe
-    delivery, and narrowing them on a guess would drop a route that works.
-    """
-    try:
-        tools_dir = os.path.dirname(os.path.abspath(__file__))
-        if tools_dir not in sys.path:
-            sys.path.insert(0, tools_dir)
-        import workstation_profile
-        return workstation_profile.ai_worker() == "absent"
-    except Exception:
-        return False
-
 
 def driver_notes_block(model: str, data=None) -> str:
     """The registry's per-model corrections for a model as one block ("" if none), the same text on the
@@ -113,11 +83,6 @@ def _section(path: str, tier: str) -> str:
     body = "\n".join(out).strip()
     if not body:
         raise ValueError("no '## %s' section in %s" % (tier, path))
-    # A section whose whole body points at a sibling ("Read this file's `## condensed` section.")
-    # serves a delegate that opens the file; an inline delivery must carry the sibling's text.
-    redirect = re.fullmatch(r"Read this file's `## (\w+)` section\.", body)
-    if redirect and redirect.group(1) != tier:
-        return _section(path, redirect.group(1))
     return body
 
 
@@ -179,6 +144,7 @@ def guard_text(shape: str, tier: str) -> str:
     section is missing.
     """
     shape = _guard_name(shape)
+    tier = RETIRED_TIERS.get(tier, tier)
     if tier not in VALID_TIERS:
         raise ValueError("unknown tier %r (legal: %s)" % (tier, ", ".join(VALID_TIERS)))
     checks = checks_line(shape)
@@ -201,8 +167,6 @@ def guard_text(shape: str, tier: str) -> str:
             homes.append(".claude/guards/%s.%s.md" % (name, layer))
     text = "[delegate rails — shape '%s', %s tier; home: %s]\n%s" % (
         shape, tier, " + ".join(homes), "\n\n".join(parts))
-    if AI_WORKER_TOOL in text and _ai_worker_absent():
-        text = text.replace(AI_WORKER_TOOL, AI_WORKER_ABSENT_ROUTE)
     return text + ("\n\n" + checks if checks else "")
 
 
@@ -224,7 +188,7 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8", newline="\n" if section else None)
         if section:
             name = _guard_name(args[0])
-            sys.stdout.write(_section(os.path.join(_GUARDS, name + ".md"), args[1]))
+            sys.stdout.write(_section(os.path.join(_GUARDS, name + ".md"), RETIRED_TIERS.get(args[1], args[1])))
             return 0
         tier = args[1]
         if tier == "auto":

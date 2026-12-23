@@ -35,7 +35,6 @@ Fail posture: every function is best-effort and total. A read never raises — i
 that cannot be written must degrade to a missing nudge, never to a crashed hook.
 """
 
-import fnmatch
 import hashlib
 import importlib.util
 import io
@@ -52,7 +51,6 @@ __all__ = [
     "settings_files",
     "is_settings_file",
     "is_harness_code",
-    "in_harness_dirs",
     "SETUP_SURFACE_FILES",
     "read_json_salvage",
     "write_json_atomic",
@@ -64,8 +62,7 @@ __all__ = [
     "unspend",
     "mark_ladder_slice",
     "record_ladder_load",
-    "ladder_loads",
-    "ladder_text_digest",
+    "ladder_load",
     "stage_ladder_receipt",
     "consume_ladder_receipt",
     "fail_ladder_receipt",
@@ -124,12 +121,6 @@ def is_harness_code(rel):
     return is_settings_file(rel) or rel.lower().endswith(CODE_EXT)
 
 
-def in_harness_dirs(rel):
-    """True when `rel` is a `HARNESS_DIRS` entry or sits under one; an entry may be a glob, as git reads it."""
-    rel = rel.replace(os.sep, "/")
-    return any(fnmatch.fnmatchcase(rel, d) or rel.startswith(d + "/") for d in HARNESS_DIRS)
-
-
 # Files outside HARNESS_DIRS whose change must still run their bound proofs (pins, and a cloud script
 # that copies them). The list is project data, `reference/setup_surfaces.txt`, so this shared module
 # names no project file; absent file -> no surfaces. Read by `scripts/harness_tests.py` (staging and
@@ -184,17 +175,10 @@ _PARENT_PRECOMPACT_KEY = "parent_precompact"
 # PreCompact-to-SessionStart lag was 25 s and 58 s on Workflow-agent compactions, and the old context can keep
 # working for up to 99 minutes, so the window is that documented ceiling.
 SUBAGENT_PRECOMPACT_SECONDS = 99 * 60
-# The single-slot ladder record an older hook writes and reads (a full-Read flag, the sliced tiers, one digest).
-# One session can run both versions on one state file (a project not yet pulled, and a base checkout it dispatches
-# from), so `ladder_loads` reads it, `record_ladder_load` never rewrites it, and a compaction clears it. It goes, with
-# the older key of `_skill_keys` and the string branch of `_skill_digests`, once no project that shares a session with
-# this base still runs a hook from before the keyed records (`ladder_loads`, `skill_loads:<name>`).
+# The ladder load record (a full-Read flag, the sliced tiers) and the older key of `_skill_keys` keep the shape a
+# hook from before the keyed records writes and reads, since one session can run both versions on one state file.
 LADDER_SLICE_KEY = "ladder_slice_tiers"
 LADDER_READY_KEY = "model_ladder_ready"
-LADDER_DIGEST_KEY = "ladder_digest"
-LADDER_LOADS_KEY = "ladder_loads"
-# Distinct texts of one doctrine file a context may hold at once: about one per checkout it dispatches from.
-DOCTRINE_DIGEST_CAP = 8
 LADDER_RECEIPT_KEY = "ladder_receipt"
 LADDER_RECEIPT_CAP = 8
 LADDER_RECEIPT_FAILURE_KEY = "ladder_receipt_failure"
@@ -204,8 +188,8 @@ REACH_PENDING_KEY = "reach_pending"
 # next value with room. The window's once-per-window `reach_fault` mark is spent only when one is told.
 REACH_FAULT_KEY = "reach_pending_faults"
 REACH_FAULT_KEEP = 8
-_COMPACTION_CLEAR_KEYS = (_COMPACTION_KEY, LADDER_LOADS_KEY, LADDER_READY_KEY, LADDER_SLICE_KEY,
-                          LADDER_DIGEST_KEY, LADDER_RECEIPT_KEY, LADDER_RECEIPT_FAILURE_KEY, REACH_PENDING_KEY,
+_COMPACTION_CLEAR_KEYS = (_COMPACTION_KEY, LADDER_READY_KEY, LADDER_SLICE_KEY,
+                          LADDER_RECEIPT_KEY, LADDER_RECEIPT_FAILURE_KEY, REACH_PENDING_KEY,
                           REACH_FAULT_KEY, _SUBAGENT_PRECOMPACT_KEY, _PARENT_PRECOMPACT_KEY)
 _LOCK_WAIT_SECONDS = 2.0
 
@@ -310,87 +294,48 @@ def _agent_suffix(agent_id):
     return "@" + agent_id if agent_id else ""
 
 
-def _skill_digests(held):
-    """The body digests a skill record holds: a list, or the one digest a record held before the list form."""
-    if isinstance(held, str):
-        return [held]
-    return [d for d in held if isinstance(d, str)] if isinstance(held, list) else []
-
-
 def _skill_keys(name, agent_id):
     """The skill record's two keys: the list this version writes, and the single-digest key an older hook writes
-    and reads; this version reads the older key and never rewrites it (the single-slot note above LADDER_SLICE_KEY)."""
+    and reads; this version reads the older key and never rewrites it (the note above LADDER_SLICE_KEY)."""
     suffix = name + _agent_suffix(agent_id)
     return "skill_loads:" + suffix, "skill_in_context:" + suffix
 
 
-# The checkout a `Skill` call or typed command delivered its copy from: the session project the client reads.
-# It is recorded beside the load because a launcher child runs without `CLAUDE_PROJECT_DIR`, so it cannot
-# otherwise tell whether a Skill call would bring the copy its own checkout's gate compares.
-SKILL_DELIVERY_KEY = "skill_delivery_root"
-
-
-def mark_skill_in_context(session_id, name, agent_id="", digest=None, delivered_from=None):
+def mark_skill_in_context(session_id, name, agent_id=""):
     """Record that skill `name` is in this context window (the subagent's when `agent_id` is given); a
-    compaction clears it. `digest` is the body digest of the `SKILL.md` the load delivered (`_compaction_record`),
-    added to the record's digests (the newest DOCTRINE_DIGEST_CAP kept), so a session that loaded two checkouts'
-    differing copies holds both, and `skill_in_context` can tell a held copy the file has since left behind; a
-    load with no file on disk records True. `delivered_from` is the root a `Skill` call or typed command read its
-    copy from, kept for the session (not compaction-scoped: the project does not change) so a gate in a launcher
-    child can name the one load that credits its checkout (`skill_delivery_root`)."""
+    compaction clears it."""
     key, _ = _skill_keys(name, agent_id)
 
     def update(state):
         fired = state.get(_COMPACTION_KEY)
         fired = fired if isinstance(fired, dict) else {}
-        if digest:
-            held = [d for d in _skill_digests(fired.get(key)) if d != digest] + [digest]
-            fired[key] = held[-DOCTRINE_DIGEST_CAP:]
-        else:
-            fired[key] = True
+        fired[key] = True
         state[_COMPACTION_KEY] = fired
-        if delivered_from:
-            state[SKILL_DELIVERY_KEY] = str(delivered_from)
         return True
 
     update_json_locked(state_path(session_id), update)
 
 
-def skill_delivery_root(session_id):
-    """The root (native absolute path) the session's last `Skill` call or typed command delivered its copy from,
-    else "". A process with `CLAUDE_PROJECT_DIR` knows its own; a launcher child, whose cwd is the checkout it
-    launches in, reads this to judge the Skill route (`model_ladder_gate.skill_step`)."""
-    root = read_json_salvage(state_path(session_id)).get(SKILL_DELIVERY_KEY)
-    return root if isinstance(root, str) else ""
-
-
 def skill_in_context(session_id, name, agent_id="", transcript_path=None, root=None):
     """True when skill `name` was loaded since the session started or last compacted, in the subagent's own
-    context when `agent_id` is given. With the main thread's `transcript_path`, a skill the client re-attached
-    whole after the latest compaction counts too, but only while that copy's body still matches the skill's
-    `SKILL.md` under `root` (`_compaction_record.skill_file_digest`); the attachment is a session-start snapshot,
-    so a whole copy can be stale. The first such read marks every current skill of that attachment. A skill with
-    no `SKILL.md` on disk (bundled or plugin) cannot go stale, so it counts. `root` defaults to
-    `CLAUDE_PROJECT_DIR` (a Git Bash `/c/...` spelling is converted for Windows Python) else the cwd: that is the
-    copy a Skill call delivers. A caller holding the payload passes the call's own checkout instead, so a
-    worktree call is judged against the copy it read there. A root that is no readable directory is an unknown,
-    so no copy counts. An attachment not yet on disk, or an unreadable transcript, counts as not re-attached."""
+    context when `agent_id` is given; one load counts, whichever checkout's copy it read. With the main thread's
+    `transcript_path`, a skill the client re-attached whole after the latest compaction counts too, but only while
+    that copy's body matches the skill's `SKILL.md` under `root` (`_compaction_record.skill_file_digest`), since
+    the attachment is a session-start snapshot and can be stale. The first such read marks every current skill of
+    that attachment. A skill with no `SKILL.md` on disk (bundled or plugin) cannot go stale, so it counts. `root`
+    defaults to `CLAUDE_PROJECT_DIR` (a Git Bash `/c/...` spelling is converted for Windows Python) else the cwd.
+    A root that is no readable directory is an unknown, so no attached copy counts. An attachment not yet on disk,
+    or an unreadable transcript, counts as not re-attached."""
     fired = (state := read_json_salvage(state_path(session_id))).get(_COMPACTION_KEY)
-    records = [fired.get(k) for k in _skill_keys(name, agent_id)] if isinstance(fired, dict) else []
-    held = True if True in records else [d for r in records for d in _skill_digests(r)]
+    if isinstance(fired, dict) and any(fired.get(k) for k in _skill_keys(name, agent_id)):
+        return True
+    if agent_id or not transcript_path:
+        return False
     try:
         import _compaction_record
         import _win_path
         root = _win_path.native_path(root or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     except Exception:
-        return bool(held)
-    if held:
-        # A recorded load carries the bytes it delivered: a file that has changed since leaves the session
-        # holding an older copy, which counts only after it reloads (a record with no digest cannot be told stale).
-        now = _compaction_record.skill_file_digest(name, root)
-        if held is True or now is None or now in held:
-            return True
-    if agent_id or not transcript_path:
         return False
     try:
         whole = _compaction_record.reattached_whole(transcript_path, state.get(_COMPACTED_AT_KEY))
@@ -402,16 +347,9 @@ def skill_in_context(session_id, name, agent_id="", transcript_path=None, root=N
     for skill, attached in whole.items():
         on_disk = _compaction_record.skill_file_digest(skill, root)
         if on_disk in (None, attached):
-            mark_skill_in_context(session_id, skill, digest=on_disk)
+            mark_skill_in_context(session_id, skill)
             current.append(skill)
     return name in current
-
-
-def compaction_window(session_id):
-    """The session's context-window id: the time of its last SessionStart(compact) clear, 0 before the first. It is the
-    marker `fire_once_since_compaction` already keeps, so no second window marker exists."""
-    stamp = read_json_salvage(state_path(session_id)).get(_COMPACTED_AT_KEY)
-    return stamp if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) else 0
 
 
 def _doc_key(path, agent_id):
@@ -421,7 +359,11 @@ def _doc_key(path, agent_id):
 def doc_digest(path):
     """The digest of the document at the native path `path`, as `mark_doc_in_context` records it, else None when it
     cannot be read."""
-    return ladder_text_digest(path)
+    try:
+        with open(path, "rb") as fh:
+            return stdout_sha256(fh.read().decode("utf-8", errors="replace"))
+    except (OSError, TypeError, ValueError):
+        return None
 
 
 def mark_doc_in_context(session_id, path, agent_id="", digest=None):
@@ -442,7 +384,7 @@ def mark_doc_in_context(session_id, path, agent_id="", digest=None):
 
 def doc_records(session_id):
     """The window's delivery records (`mark_doc_in_context`, `claim_docs`) as one dict, read once: a caller that asks
-    about many documents (`doc_held`, `doc_was_carried`) reads the state file once, not once per document."""
+    about many documents (`doc_held`) reads the state file once, not once per document."""
     fired = read_json_salvage(state_path(session_id)).get(_COMPACTION_KEY)
     return fired if isinstance(fired, dict) else {}
 
@@ -464,11 +406,11 @@ def doc_in_context(session_id, path, agent_id="", root=None):
     return doc_held(doc_records(session_id), path, agent_id, root)
 
 
-def claim_docs(session_id, agent_id, entries, late=False):
+def claim_docs(session_id, agent_id, entries):
     """Record, in one locked update, the delivery of each `(repo-relative path, digest)` of `entries` whose record does
     not already hold that digest, and return those paths: the ones this call is first to deliver. A path another event
     of the agent recorded between this event's check and its claim is not returned, so two events never both deliver a
-    unit. `late` also marks each claimed unit as reached late (`doc_was_carried` reads the mark). The records sit with the
+    unit. The records sit with the
     compaction-scoped keys, so a compaction clears them. When the state cannot be written no claim can be proved, so
     every path is returned: a unit delivered twice is the lesser loss."""
     def update(state):
@@ -480,23 +422,12 @@ def claim_docs(session_id, agent_id, entries, late=False):
             if fired.get(key) == (digest or True):
                 continue
             fired[key] = digest or True
-            if late:
-                fired[_carried_key(path, agent_id)] = True
             won.append(path)
         state[_COMPACTION_KEY] = fired
         return won
 
     written, won = update_json_locked(state_path(session_id), update)
     return won if written else [path for path, _ in entries]
-
-
-def _carried_key(path, agent_id):
-    return "doc_carried:" + str(path).replace("\\", "/") + _agent_suffix(agent_id)
-
-
-def doc_was_carried(records, path, agent_id=""):
-    """True when `records` (`doc_records`) show the unit at `path` delivered late in this window (`claim_docs(late=True)` writes the mark)."""
-    return bool(records.get(_carried_key(path, agent_id)))
 
 
 def add_pending(session_id, agent_id, entries):
@@ -533,11 +464,6 @@ def pending_state(session_id, agent_id=""):
     lines = lines.get(suffix) if isinstance(lines, dict) else None
     return ([dict(e) for e in queue or [] if isinstance(e, dict) and e.get("path") and e.get("root")],
             [line for line in lines or [] if isinstance(line, str) and line])
-
-
-def read_pending(session_id, agent_id=""):
-    """The agent's pending reference units, in the order they were carried; reads only."""
-    return pending_state(session_id, agent_id)[0]
 
 
 def add_pending_faults(session_id, agent_id, lines):
@@ -592,57 +518,27 @@ def pop_pending(session_id, agent_id=""):
     return taken if written and taken else []
 
 
-def ladder_text_digest(path):
-    """The digest of the ladder file at `path` as a load delivers it (line endings normalized), else None when it
-    cannot be read. Every ladder load is keyed by it, and a reader compares it against the ladder it judges."""
-    try:
-        with open(path, "rb") as fh:
-            return stdout_sha256(fh.read().decode("utf-8", errors="replace"))
-    except (OSError, TypeError, ValueError):
-        return None
+def ladder_load(state):
+    """The ladder loaded in this context window: (a whole-file Read ran, the frozenset of tiers slices printed)."""
+    tiers = state.get(LADDER_SLICE_KEY)
+    tiers = frozenset(t for t in tiers if isinstance(t, str)) if isinstance(tiers, list) else frozenset()
+    return state.get(LADDER_READY_KEY) is True, tiers
 
 
-def ladder_loads(state):
-    """The ladder loads in this context window, oldest first: {digest of the text loaded: {"full": a whole-file
-    Read, "tiers": the tiers a slice printed}}. Key "" holds a load whose text had no digest, which cannot be told
-    stale. A record of the single-slot form reads as the oldest entry, under its digest."""
-    loads = {}
-    full, tiers = state.get(LADDER_READY_KEY) is True, state.get(LADDER_SLICE_KEY)
-    tiers = [t for t in tiers if isinstance(t, str)] if isinstance(tiers, list) else []
-    if full or tiers:
-        legacy = state.get(LADDER_DIGEST_KEY)
-        loads[legacy if isinstance(legacy, str) else ""] = {"full": full, "tiers": sorted(set(tiers))}
-    raw = state.get(LADDER_LOADS_KEY)
-    for digest, entry in (raw.items() if isinstance(raw, dict) else ()):
-        if isinstance(digest, str) and isinstance(entry, dict):
-            have, got = loads.pop(digest, {"full": False, "tiers": []}), entry.get("tiers")
-            got = [t for t in got if isinstance(t, str)] if isinstance(got, list) else []
-            loads[digest] = {"full": have["full"] or entry.get("full") is True,
-                             "tiers": sorted({*have["tiers"], *got})}
-    return loads
+def record_ladder_load(state, full=False, tiers=()):
+    """Inside a state update: credit a ladder load, a whole-file Read when `full`, else the `tiers` printed."""
+    was_full, had = ladder_load(state)
+    state[LADDER_READY_KEY] = was_full or bool(full)
+    state[LADDER_SLICE_KEY] = sorted(had | set(tiers))
 
 
-def record_ladder_load(state, digest, full=False, tiers=()):
-    """Inside a state update: credit a load of the ladder text whose digest is `digest` (None: none could be read),
-    as a whole-file Read when `full`, else for `tiers`. Each digest keeps its own credit and the newest
-    DOCTRINE_DIGEST_CAP stay, so loads from two checkouts both stand. The single-slot keys stay as the older hook
-    wrote them (the note above LADDER_SLICE_KEY)."""
-    loads = ladder_loads(state)
-    key = digest or ""
-    have = loads.pop(key, {"full": False, "tiers": []})
-    loads[key] = {"full": have["full"] or bool(full), "tiers": sorted({*have["tiers"], *tiers})}
-    for oldest in list(loads)[:-DOCTRINE_DIGEST_CAP]:
-        loads.pop(oldest)
-    state[LADDER_LOADS_KEY] = loads
-
-
-def mark_ladder_slice(session_id, tiers, clear_receipt_failure=False, digest=None):
+def mark_ladder_slice(session_id, tiers, clear_receipt_failure=False):
     """Record that `model_registry.py for-role` printed these tiers into this context window; a compaction
     clears them. Accumulates across runs. `clear_receipt_failure` drops the last failed-delivery note in the
-    same write, so a credit never leaves its session accusing a delivery that succeeded. `digest` is the
-    `ladder_text_digest` of the ladder the slice was cut from. True when the record was written."""
+    same write, so a credit never leaves its session accusing a delivery that succeeded. True when the record
+    was written."""
     def update(state):
-        record_ladder_load(state, digest, tiers=[t for t in tiers if isinstance(t, str)])
+        record_ladder_load(state, tiers=[t for t in tiers if isinstance(t, str)])
         if clear_receipt_failure:
             state.pop(LADDER_RECEIPT_FAILURE_KEY, None)
         return True
@@ -662,9 +558,8 @@ def stdout_sha256(text):
     return hashlib.sha256(normalize_stdout(text).encode("utf-8")).hexdigest()
 
 
-def stage_ladder_receipt(session_id, sha256, tiers, text="", ladder=None):
-    """Stage the text a `for-role` run is about to deliver, with the tiers it credits and `ladder`, the
-    `ladder_text_digest` of the ladder the run cut its slice from. The delivery hook
+def stage_ladder_receipt(session_id, sha256, tiers, text=""):
+    """Stage the text a `for-role` run is about to deliver, with the tiers it credits. The delivery hook
     (`model_ladder_gate.mark_loaded`) credits them when the run's own stdout appears whole inside the delivered
     output, so one command joined with `&&` cannot void a run that reached context; the text is what containment
     compares. Receipts are keyed by sha256: a later run stages beside an earlier one, and the earlier run's
@@ -676,7 +571,7 @@ def stage_ladder_receipt(session_id, sha256, tiers, text="", ladder=None):
         receipts = _ladder_receipts(state)
         receipts[sha256] = {"sha256": sha256, "text": normalize_stdout(text),
                             "tiers": sorted({t for t in tiers if isinstance(t, str)}),
-                            "ladder": ladder, "at": time.time()}
+                            "at": time.time()}
         for stale in _newest_first(receipts)[LADDER_RECEIPT_CAP:]:
             receipts.pop(stale)
         state[LADDER_RECEIPT_KEY] = receipts

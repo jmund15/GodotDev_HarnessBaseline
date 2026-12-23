@@ -30,8 +30,8 @@ A "`<skill>` reference `<file>.md`" citation, or a bare "reference `<file>.md`" 
 
 Registration: a shipped hook `.claude/hooks/<name>.py` must satisfy one of these, else it is `unregistered`:
 - a shipped `settings.base|coding|godot.json` of its layer or lower registers it;
-- a shipped `.claude/scripts/` file of its layer or lower arms it by invoking `hooks/<name>.py` through python
-  (a launcher's hook rows count; a bare path does not);
+- a shipped `.claude/scripts/` or `.claude/tools/` file of its layer or lower arms it: it invokes `hooks/<name>.py`
+  through python, or joins that path to run it (a launcher's hook rows count; a bare path does not);
 - a reached hook names it through a CHAIN literal, an import, an `_optional_hooks.load` argument or a bare
   string naming the sibling, the forms dispatchers load members by.
 
@@ -82,7 +82,7 @@ GENERATED = (
     "orchestration_verdicts.json", "orchestration_candidates.json", "eval_history.json",
     "self_evaluate_archive.json", "logs/*", "scratch/*", ".cache/*", "cache/*", "worktrees/*",
     "sessions/*", "state/*", "generated/*", "reference/godot_class_index.md", "plugins/*", "__*__/*",
-    "tools/*.project.json", "index_composition_baseline.json",
+    "tools/*.project.json",
     "skills/project_subsystems/reference/subsystem_details.md",
 )
 # Python sources whose string literals name a .md/.json file the source reads or hands on but tolerates absent
@@ -94,8 +94,6 @@ OPTIONAL_DATA = {
     ".claude/tools/layer_closure.py": ("*",),
     ".claude/tests/test_layer_closure.py": ("tests/fixtures/evidence/*",),
     ".claude/tests/test_verify_claims.py": ("tests/fixtures/evidence/p19*", "tests/fixtures/evidence/oracle_labels.json"),
-    ".claude/tests/test_dispatch_table_verification.py": ("tests/fixtures/evidence*", "tests/fixtures/stop_audit/review_close_native*", "tests/fixtures/stop_audit/review_fold_native*"),
-    ".claude/tests/test_restate_scan.py": ("tests/fixtures/restate_scan*",),
     ".claude/tools/lens.py": ("commands/agents/*_agents.md",),
     ".claude/tools/lens_briefs.py": ("commands/checklists/*.md",),
     ".claude/tools/mechanism_census.py": ("tools/identity_digests.json", "tools/layer_entries.json"),
@@ -104,7 +102,6 @@ OPTIONAL_DATA = {
     ".claude/tools/workstation_profile.py": ("commands/workstation_setup.md",),
     ".claude/tools/semantic_search_idle_install.py": ("package.json",),
     ".claude/scripts/sync_plan_config.py": ("user_scope/*",),
-    ".claude/tools/restate_scan.py": ("tests/fixtures/*",),
     ".claude/tools/vault_sync.py": ("tools/vault_sync.project.json",),
     ".claude/hooks/vault_mirror_start.py": ("tools/vault_sync.project.json", "rules/vault_mirror.md"),
     ".claude/tools/sidecar_fanout.py": ("tests/fixtures/*",),
@@ -226,8 +223,9 @@ class Tree:
             self._local = []
             for dirpath, dirnames, filenames in os.walk(base):
                 dirnames[:] = [d for d in dirnames if d not in SKIP_WALK]
+                folder = Path(dirpath).relative_to(self.root).as_posix()
                 for name in filenames:
-                    rel = Path(dirpath, name).relative_to(self.root).as_posix()
+                    rel = folder + "/" + name
                     if rel not in self.layers:
                         self._local.append(rel)
         return [rel for rel in self._local if rel.endswith(suffix) and not _fixture(rel)]
@@ -802,7 +800,7 @@ def _scan_script(tree: Tree, source: str, text: str):
 
 
 ADAPTATION_DEFAULTS = re.compile(r"\.claude/skills/project_subsystems/adaptation\.(?:%s)\.defaults\.json" % "|".join(LAYERS))
-PROOF_TABLES = ("proof_excluded", "proof_heavy", "proof_serial", "proof_shards", "proof_quarantine",
+PROOF_TABLES = ("proof_heavy", "proof_shards", "proof_quarantine",
                 "proof_corpus", "proof_bindings")
 _TESTS = ".claude/tests/"
 
@@ -875,7 +873,7 @@ def _scan_text(tree: Tree, source: str, text: str):
 
 SETTINGS_NAME = {"pure": "base", "coding": "coding", "godot": "godot"}
 HOOK_PATH = re.compile(r"\.claude/hooks/([A-Za-z0-9][\w-]*)\.py")
-HOOK_CALL = re.compile(r"\bpython3?\b[^\n]*?hooks/([A-Za-z0-9][\w-]*)\.py")
+HOOK_CALL = re.compile(r"""\bpython3?\b[^\n]*?hooks/([A-Za-z0-9][\w-]*)\.py|["']hooks["'],\s*["']([A-Za-z0-9][\w-]*)\.py["']""")
 
 
 def _chain_members(text: str) -> set[str]:
@@ -911,9 +909,10 @@ def registration_findings(tree: Tree, check: set[str] | None = None) -> list[Fin
             settings[layer] = (rel, set(HOOK_PATH.findall((tree.root / rel).read_text(encoding="utf-8"))))
     armed = []
     for rel in tree.layers:
-        if rel.startswith(".claude/scripts/") and tree.is_file(rel):
+        if rel.startswith((".claude/scripts/", ".claude/tools/")) and tree.is_file(rel):
             try:
-                armed.append((tree.layers[rel], set(HOOK_CALL.findall((tree.root / rel).read_text(encoding="utf-8")))))
+                calls = HOOK_CALL.findall((tree.root / rel).read_text(encoding="utf-8"))
+                armed.append((tree.layers[rel], {called or joined for called, joined in calls}))
             except (OSError, UnicodeDecodeError):
                 continue
     texts = {}
@@ -989,30 +988,34 @@ def scan(root: Path, layers: dict[str, str], check: set[str] | None = None) -> l
     return list(dict.fromkeys(findings))
 
 
-def row_dependencies(root: Path, relpath: str, layers: dict[str, str] | None = None,
-                     text: str | None = None) -> list[str]:
+def row_dependencies(root: Path, relpath: str, text: str | None = None, tree: Tree | None = None) -> list[str]:
     """Every file `relpath` imports, runs or cites, shipped or local: what `scan` resolves for it, whatever its
-    layer. `layers` defaults to the consumer view of the root's lock; `text` to the file on disk. A fixture-tree copy
-    is test data, never a citer, so it depends on nothing."""
+    layer. `text` defaults to the file on disk; `tree`, which one caller shares across its rows, to the consumer view
+    of the root's lock. A fixture-tree copy is test data, never a citer, so it depends on nothing."""
     if _fixture(relpath):
         return []
     root = Path(root)
-    if layers is None:
+    if tree is None:
         lock = json.loads((root / ".claude" / "baseline.lock.json").read_text(encoding="utf-8"))
-        layers = consumer_layers(lock, pinned_manifest(root, lock))
-        layers.setdefault(relpath, (lock.get("files", {}).get(relpath) or {}).get("layer") or LAYERS[0])
-    # A row's layer outside the order (`project`, a local row that never ships) ranks as the lowest: the rank only
-    # shapes the findings this call discards, never what the row cites.
-    own = layers.get(relpath)
-    layers = {**layers, relpath: own if own in ORDER else LAYERS[0]}
+        tree = Tree(root, consumer_layers(lock, pinned_manifest(root, lock)))
     if text is None:
         try:
             text = (root / relpath).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             return []
-    tree = Tree(root, layers)
-    for _ in _scan_text(tree, relpath, text):
-        pass
+    # The citer's own layer only ranks the findings this call discards, and a row can have none in the order
+    # (`project`, a local row that never ships), so it ranks as the lowest here.
+    kept = tree.layers.get(relpath)
+    tree.layers[relpath] = kept if kept in ORDER else LAYERS[0]
+    tree.deps = set()
+    try:
+        for _ in _scan_text(tree, relpath, text):
+            pass
+    finally:
+        if kept is None:
+            del tree.layers[relpath]
+        else:
+            tree.layers[relpath] = kept
     return sorted(tree.deps - {relpath})
 
 

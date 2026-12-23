@@ -23,7 +23,7 @@ def run(payload, sidecar=False, kind=None, entrypoint=None):
     if kind:
         env["CLAUDE_CODE_SIDECAR_KIND"] = kind
     r = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True,
-                       text=True, encoding="utf-8", timeout=30, env=env)
+                       text=True, encoding="utf-8", env=env)
     return r.returncode, r.stdout, r.stderr
 
 

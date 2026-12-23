@@ -14,8 +14,6 @@ import metrics_report as mr
 
 _ENV_ROOT = tempfile.mkdtemp(prefix="metrics_report_env_")
 om.ARCHIVE = os.path.join(_ENV_ROOT, "archive.jsonl")
-om.PENDING_VERDICTS = os.path.join(_ENV_ROOT, "orchestration_verdicts.json")
-om.LEGACY_PENDING_VERDICTS = os.path.join(_ENV_ROOT, "legacy_verdicts.json")
 mr.CANDIDATES_FILE = os.path.join(_ENV_ROOT, "candidates.json")
 
 
@@ -61,7 +59,6 @@ class MetricsReportMandates(unittest.TestCase):
                         patch.object(om, '_archive_paths', return_value=['fixture']), \
                         patch.object(om, 'archive_rows', return_value=([dict(row)], [], 0)), \
                         patch.object(om, '_archive_records', return_value=iter([])), \
-                        patch.object(om, 'load_pending_verdicts', return_value={}), \
                         patch.object(om, 'load_review_ledger', return_value=[]), \
                         patch.object(om, '_session_of_run', return_value={}), \
                         patch.object(mr, '_report_candidates'), \

@@ -1,7 +1,6 @@
 # Roadmap.md — Triggers, MVP Checkpoints, cross-roadmap deps, atlas (§6.10–§6.13)
 
-> Detail body of the brainstorming shared surface, read at the step named in [`common.md`](common.md).
-> Section numbers are stable across the split; a § cited here that is not in this file is mapped to its file by the `common.md` index.
+> Cited below from sibling files: §1 in [`existing_doc_check.md`](existing_doc_check.md), §5.1 in [`doc_conventions.md`](doc_conventions.md), §6.2–§6.8 in [`roadmap_schema.md`](roadmap_schema.md).
 > `/update_roadmap` computes this file's derived elements in its Step 3 generator run; with no generator, Step 5 computes them by hand.
 
 ---

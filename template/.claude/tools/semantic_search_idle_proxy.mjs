@@ -9,8 +9,12 @@
  *
  * One backend per index root, shared by every frontend on the machine. The first frontend to
  * search a root hosts that root's backend and listens on a named pipe derived from the root;
- * every other frontend forwards its calls for that root over the pipe. Linked worktrees use
- * their primary checkout's index root, with result paths rebased by the calling frontend.
+ * every other frontend forwards its calls for that root over the pipe.
+ *
+ * It also decides which folder may be searched, for every client (`searchRoot`): a folder in a
+ * git checkout searches the checkout's one index, narrowed to it; a linked worktree uses its
+ * primary checkout's, with result paths rebased by the calling frontend; any other folder needs
+ * an index of its own or a `doc_roots` row.
  * Reference: `.claude/reference/semantic_search_idle.md`.
  *
  * The stock backend cache stays untouched: a child-only import hook adds C# AST support.
@@ -23,7 +27,7 @@ import { createHash } from 'node:crypto'
 import { constants as osConstants, setPriority } from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { buildCsharpPatch } from './semantic_search_csharp_hook.mjs'
@@ -365,39 +369,103 @@ function within(root, target) {
 	return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)
 }
 
+/** A call this frontend will not run: the message is the whole reply. */
+class Refused extends Error {}
+
+const NAME_A_FOLDER = 'Name a git checkout or a folder inside one, a folder that already has a .search-index, or a doc_roots folder.'
+
+/** `doc_roots` of the project this frontend runs in: the nearest adaptation.json at or above its cwd. */
+function listedRoots() {
+	for (let dir = process.cwd(); ; dir = path.dirname(dir)) {
+		const file = path.join(dir, '.claude', 'skills', 'project_subsystems', 'adaptation.json')
+		try {
+			const listed = JSON.parse(readFileSync(file, 'utf8')).doc_roots
+			return Array.isArray(listed) ? listed.filter((root) => typeof root === 'string' && root !== '') : []
+		} catch (err) {
+			if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') {
+				process.stderr.write(`semantic-search-idle-proxy: no doc_roots read from ${file}: ${messageOf(err)}\n`)
+				return []
+			}
+		}
+		if (path.dirname(dir) === dir) return []
+	}
+}
+
+/**
+ * `{callerDir, indexDir, prefix}`: the caller's copy of the index root, the root the engine indexes,
+ * and the searched folder below it. No index is ever built below a checkout's top.
+ */
 async function searchRoot(searchDir) {
-	const callerDir = canonicalRoot(searchDir)
-	const unchanged = { callerDir, indexDir: callerDir }
-	if (!isDirectory(callerDir)) return unchanged
+	const dir = canonicalRoot(searchDir)
+	if (!isDirectory(dir)) throw new Refused(`Not searched: ${dir} is not a folder. ${NAME_A_FOLDER}`)
 	const env = { ...process.env }
 	for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) delete env[key]
-	const git = async (args) => (await execGit('git', ['-C', callerDir, ...args], { env, encoding: 'utf8', windowsHide: true })).stdout
+	const git = async (args) => (await execGit('git', ['-C', dir, ...args], { env, encoding: 'utf8', windowsHide: true })).stdout
 	let metadata
 	try {
 		metadata = await git(['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir'])
 	} catch (err) {
-		if (err.code === 'ENOENT' || /not a git repository/i.test(err.stderr ?? '')) return unchanged
-		throw new Error(`Cannot resolve semantic search Git root: ${messageOf(err)}`)
+		if (err.code !== 'ENOENT' && !/not a git repository/i.test(err.stderr ?? '')) {
+			throw new Error(`Cannot resolve semantic search Git root: ${messageOf(err)}`)
+		}
+		const known = existsSync(path.join(dir, '.search-index', 'search.db'))
+			|| listedRoots().some((root) => path.relative(canonical(path.resolve(root)), dir) === '')
+		if (!known) throw new Refused(`Not searched: ${dir} is in no git checkout and has no index. ${NAME_A_FOLDER}`)
+		return { callerDir: dir, indexDir: dir, prefix: '' }
 	}
 	const fields = metadata.trimEnd().split(/\r?\n/)
 	if (fields.length !== 3) throw new Error('Cannot resolve semantic search Git root: unexpected Git metadata')
 	const [top, gitDir, commonDir] = fields.map(canonical)
-	if (gitDir === commonDir) return unchanged
+	const prefix = path.relative(top, dir).replaceAll('\\', '/')
+	if (gitDir === commonDir) return { callerDir: top, indexDir: top, prefix }
 	const worktrees = (await git(['worktree', 'list', '--porcelain', '-z'])).split('\0')
 	if (worktrees[1] === 'bare') throw new Error('A bare repository has no primary checkout to share; search a standalone checkout instead.')
 	const first = worktrees[0]
 	if (!first.startsWith('worktree ')) throw new Error('Cannot resolve semantic search primary checkout')
 	const primary = canonical(first.slice('worktree '.length))
-	const indexDir = canonical(path.resolve(primary, path.relative(top, callerDir)))
-	if (!within(primary, indexDir) || !isDirectory(indexDir)) {
+	if (!isDirectory(path.join(primary, prefix))) {
 		throw new Error('The primary checkout has no matching search directory; search an existing parent and read branch-only files locally.')
 	}
 	if (RESULT_FORMAT_DRIFT) throw new Error(RESULT_FORMAT_DRIFT)
-	return { callerDir, indexDir }
+	return { callerDir: top, indexDir: primary, prefix }
 }
 
-function callerResult(result, { callerDir, indexDir }) {
-	if (callerDir === indexDir || result.isError) return result
+/**
+ * The engine matches `restrictToDir` as a plain prefix of its stored paths, so any other spelling reads
+ * as "not indexed". Returns it relative to the index root with forward slashes; '' means no narrowing.
+ */
+function indexRestrict(raw, { callerDir, indexDir, prefix }) {
+	const given = typeof raw === 'string' ? raw.replaceAll('\\', '/') : ''
+	let relative
+	if (path.isAbsolute(given)) {
+		const full = canonical(path.resolve(given))
+		const base = [callerDir, indexDir].find((root) => within(root, full))
+		relative = base === undefined ? '..' : path.relative(base, full).replaceAll('\\', '/')
+		if (relative && given.endsWith('/')) relative += '/'
+	} else {
+		relative = path.posix.join(prefix, given)
+	}
+	const clean = path.posix.normalize(relative || '.')
+	if (clean === '..' || clean.startsWith('../')) throw new Refused(`Not searched: restrictToDir ${raw} leaves ${callerDir}; name a path inside it.`)
+	return clean === '.' || clean === './' ? '' : clean
+}
+
+/** The engine's arguments for one call. */
+function engineArgs(args, mapping) {
+	const out = { ...args, searchDir: mapping.indexDir }
+	const restrict = indexRestrict(args.restrictToDir, mapping)
+	if (restrict) out.restrictToDir = restrict
+	else delete out.restrictToDir
+	return out
+}
+
+function callerResult(result, { callerDir, indexDir, prefix }) {
+	if (result.isError) return result
+	if (callerDir === indexDir) {
+		if (!prefix) return result
+		const note = `Searched the index of ${callerDir}, narrowed to ${prefix}; relative result paths start at ${callerDir}.`
+		return { ...result, content: [...(result.content ?? []), { type: 'text', text: note }] }
+	}
 	const content = (result.content ?? []).map((block) => {
 		if (block.type !== 'text') return block
 		const text = block.text.replace(/^(\d+\. )(.+)(:L\d+(?:-\d+)? \([^\r\n]*\))$/gm, (_, prefix, file, suffix) => {
@@ -830,10 +898,11 @@ server.setRequestHandler(types.CallToolRequestSchema, async (request, extra) => 
 	localCalls.add(controller)
 	try {
 		const mapping = await searchRoot(request.params.arguments?.searchDir)
-		const params = { ...request.params, arguments: { ...(request.params.arguments ?? {}), searchDir: mapping.indexDir } }
+		const params = { ...request.params, arguments: engineArgs(request.params.arguments ?? {}, mapping) }
 		const result = callerResult(await rootFor(mapping.indexDir).call(params, controller.signal, REQUEST_TIMEOUT_MS, localSink), mapping)
 		return CSHARP_OFF ? { ...result, content: [...(result.content ?? []), { type: 'text', text: CSHARP_OFF }] } : result
 	} catch (err) {
+		if (err instanceof Refused) return errorResult(err.message)
 		return errorResult(`Semantic search backend unavailable: ${messageOf(err)}`)
 	} finally {
 		localCalls.delete(controller)

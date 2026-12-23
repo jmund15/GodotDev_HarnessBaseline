@@ -10,15 +10,15 @@ Which transport a session is on is resolved ONCE, in hooks/_session_transport.py
 with workflow_provider_guard.py. Adding a provider is a registry row plus a launcher that
 exports CLAUDE_CODE_TRANSPORT -- never an edit here.
 
-Delegate vs orchestrator is decided by CLAUDE_CODE_SIDECAR, which deepseek_sidecar.sh
-and codex_proxy_sidecar.sh set on the child only — the two need opposite rails, and a
+Delegate vs orchestrator is decided by CLAUDE_CODE_SIDECAR, which tools/job_runner.py
+sets on the child only — the two need opposite rails, and a
 delegate reading "You ARE the orchestrator this session" is worse than none.
 
 A delegate's rails carry `guards/common.md` AND its shape file, assembled by
 tools/guard_text.py. `common` is concatenated rather than chained: it holds the rules
 binding every delegate, so its delivery must not depend on the child choosing to follow
 a pointer it finds inside another file. On the -D bare/pointer tiers no project hook fires,
-so lib/sidecar_common.sh calls guard_text.py directly — which is why that parse is a shared
+so tools/job_call.py calls guard_text.py directly — which is why that parse is a shared
 module rather than a function here. The child's registry driver notes are keyed to the
 child's model and printed here, after the rails.
 
@@ -76,18 +76,6 @@ except Exception:
     _session_transport = None
 
 
-def _ai_worker_absent() -> bool:
-    """Is ai-worker registered on this machine? `False` whenever that cannot be read.
-
-    `tools/workstation_profile.py` owns the walk and answers `None` for unknown; unknown is NOT
-    absent, so an unreadable config keeps the authored grant rather than narrowing it on a guess.
-    """
-    try:
-        import workstation_profile
-        return workstation_profile.ai_worker() == "absent"
-    except Exception:
-        return False
-
 # Model ids that run with the lean always-loaded surface (no rails injection).
 
 # Correction printed AFTER RAILS to a sidecar child only. RAILS (and CLAUDE.core.md §9, injected into the
@@ -96,13 +84,9 @@ def _ai_worker_absent() -> bool:
 # CONNECT, not by auth: semantic-search connects at init; ai-worker connects a turn or two later, so a short
 # dispatch can still miss it.
 #
-# Both granted bullets read the same on every route and machine: whether a child's schemas are deferred behind
-# ToolSearch is a fact the child sees in its own tool list, so each bullet says "if ToolSearch is among your tools,
-# load the schema first" and no route lookup picks its wording. Only the ai-worker bullet depends on the machine and
-# route: `tools/workstation_profile.py` reads whether the server is registered at all, and the route's `transportMcp`
-# policy (`tool_profiles.transport_policy`) lists a server it does not grant (`dropServers`). Where ai-worker is
-# absent or not granted, the bullet grants the route the child has instead: the same bounded Read it already named
-# as the tool-not-found fallback, plus a subagent. Unknown keeps the granted bullet.
+# Every bullet reads the same on every route and machine: what a child holds, and whether its schemas are deferred
+# behind ToolSearch, are facts it sees in its own tool list. ai-worker is opt-in per job (`+mcp:ai-worker`), so its
+# bullet is conditional on that list.
 DELEGATE_TOOL_GRANT_HEAD = """\
 [delegate tool grant — overrides tool routing wherever CLAUDE.core.md §9 or a rails block names an absent tool]
 """
@@ -113,37 +97,19 @@ DELEGATE_SEARCH_GRANT = (
     "Route to it exactly as CLAUDE.core.md §9 directs — do NOT substitute Grep.\n"
 )
 DELEGATE_AI_WORKER_GRANT = (
-    "- ai-worker IS available too (mcp__ai-worker__read_files / write_doc), though it can connect "
-    "a turn or two after init. If ToolSearch is among your tools, load a tool's schema with "
-    "`select:mcp__ai-worker__<name>` before the first call. "
-    "Route to it as `~/.claude/CLAUDE.md` §Local worker directs. Only if a "
-    "call fails with tool-not-found: use bounded Read (offset/limit) of the named files and say so "
-    "in your deliverable.\n"
-)
-DELEGATE_AI_WORKER_ABSENT = (
-    "- ai-worker is NOT available to this child, so nothing here routes to it: substitute "
-    "bounded Read (offset/limit) of the named files, or hand the extraction to a subagent, and "
-    "say so in your deliverable.\n"
+    "- ai-worker is yours only if `mcp__ai-worker__` tools are in your tool list (they can connect a turn or two "
+    "after init). Without them, use bounded Read (offset/limit) wherever `~/.claude/CLAUDE.md` §Local worker routes "
+    "to it.\n"
 )
 DELEGATE_TOOL_GRANT_TAIL = """\
 - Verify a tool exists before routing to it. Never report "not found" on the strength of a call that never ran.
 """
 
 
-def _mcp_policy() -> dict:
-    """The MCP policy of this child's route (`dropServers` is the key the grant reads); `{}` when it names none or cannot be read."""
-    try:
-        import tool_profiles
-        return tool_profiles.transport_policy(os.environ.get("CLAUDE_CODE_TRANSPORT"))
-    except Exception:
-        return {}
-
-
 def delegate_tool_grant() -> str:
-    """The grant block, with the ai-worker bullet rendered against THIS machine and THIS child's route."""
-    absent = _ai_worker_absent() or "ai-worker" in _mcp_policy().get("dropServers", [])
-    return (DELEGATE_TOOL_GRANT_HEAD + DELEGATE_SEARCH_GRANT
-            + (DELEGATE_AI_WORKER_ABSENT if absent else DELEGATE_AI_WORKER_GRANT) + DELEGATE_TOOL_GRANT_TAIL)
+    """The grant block a delegate is shown."""
+    return (DELEGATE_TOOL_GRANT_HEAD + DELEGATE_SEARCH_GRANT + DELEGATE_AI_WORKER_GRANT
+            + DELEGATE_TOOL_GRANT_TAIL)
 
 
 # Injected when the session runs on ANY non-Anthropic endpoint. One block, filled from the
@@ -168,8 +134,8 @@ PROVIDER_RAILS_HEAD = """\
 - Unpinned subagent spawns go to {subagent} (CLAUDE_CODE_SUBAGENT_MODEL), regardless of what drives this session.
 - PIN THIS TRANSPORT'S OWN MODEL IDS, never Anthropic role names: they are an Anthropic session's vocabulary, and workflow_provider_guard.py DENIES them here, naming the ids this endpoint serves. A proxy may map a role name onto a provider row of ITS OWN, silently choosing a model you did not select. Sibling models on this transport ARE reachable in-harness by Workflow pin — no sidecar needed.{effort_note}
 - A committed Workflow filename does not choose a provider. Reusable engines take this transport's native model and effort from caller args; measured arms may pin a literal model. Check the script's actual pins: the provider guard denies incompatible literal pins, not the whole file because it is committed. [instruction_quality §12; orchestration §5b]
-- COVERAGE LIMIT of that deny: it reads statically visible pins in args, the Agent `model`, and quoted literals in the script. A pin COMPUTED at runtime can escape that guard; use native IDs in caller args and validate them before spawning, not literal pins in reusable scripts.
-- Reaching ANOTHER transport (including Anthropic itself) goes through its own sidecar launcher — `reference/sidecar_dispatch.md`, roster above. Workflow/Agent never cross transports.
+- COVERAGE LIMIT of that deny: it reads statically visible pins in args, and quoted literals in the script. A pin COMPUTED at runtime can escape that guard; use native IDs in caller args and validate them before spawning, not literal pins in reusable scripts.
+- Reaching ANOTHER transport (including Anthropic itself) goes through its own sidecar launcher — `reference/sidecar_dispatch.md`, roster above. Workflow never cross transports.
 - You are a top-level session on this transport. Gate decisions and the ideal-design verdict still warrant an Anthropic session OR an explicit user sign-off — surface them rather than settling them alone. That floor reserves those DECISIONS, not the work shape (orchestration §5b): a SCOPED judgment, review or architecting lens goes to the ladder's row for that shape, by sidecar hop when it is off-transport.
 - ROLE -> MODEL: `python3 .claude/tools/model_registry.py for-role <orchestrator|architect|executor|fanout|scout>` prints one plan-filtered table: each surviving plan's quota left and each row fit for the tier, with its ladder cells. A plan it dropped is out. It picks no model and no effort: choose among the listed rows by rule 1's bar, and take the effort from the ladder's effort cell for the work shape.{lacked_tiers}
 - DISPATCH ROUTING: `/delegate` places each job by the ladder's selection line (orchestration §0), and a job placed on this session's plan runs as a Workflow agent. A Workflow fan-out here is NOT band-gated, so state the intended model and cost before dispatching, then check the journal's model column against it.
@@ -181,7 +147,7 @@ PROVIDER_RAILS_HEAD = """\
 UNKNOWN_RAILS = """\
 [UNIDENTIFIED ENDPOINT — rails; canon: orchestration §0 + hooks/_session_transport.py]
 - This session's ANTHROPIC_BASE_URL matches no registered transport and CLAUDE_CODE_TRANSPORT is unset or unrecognized, so the harness cannot tell which models it can serve.
-- Consequence: workflow_provider_guard.py DENIES every Workflow/Agent model pin. That is deliberate — on an unidentified endpoint a role name silently reaches whatever happens to be listening.
+- Consequence: workflow_provider_guard.py DENIES every Workflow model pin. That is deliberate — on an unidentified endpoint a role name silently reaches whatever happens to be listening.
 - Fix: export CLAUDE_CODE_TRANSPORT=<name> in the launcher or profile function that started this session; `python3 .claude/tools/model_registry.py available` lists the registered names.
 """
 
@@ -191,14 +157,14 @@ UNKNOWN_RAILS = """\
 # failure. External-model work needs a separate transport; the sidecar script is
 # the deepseek one. Canon: orchestration §0 (Workflow and Agent stay on the current endpoint).
 ANTHROPIC_RAILS = (
-    "[anthropic session] Workflow/Agent reach claude-* models only; every other model runs "
+    "[anthropic session] Workflow reach claude-* models only; every other model runs "
     "through its sidecar launcher (`reference/sidecar_dispatch.md`).\n"
 )
 
 
 def sidecar_delegate_shape() -> str | None:
     """Sidecar DELEGATE mode, distinguished from a user-launched `claude-deepseek`
-    ORCHESTRATOR session by CLAUDE_CODE_SIDECAR, which deepseek_sidecar.sh sets on
+    ORCHESTRATOR session by CLAUDE_CODE_SIDECAR, which tools/job_runner.py sets on
     the child only. Returns the requested guard shape, or None when this is not a
     sidecar child. Unrecognized shape -> `common`, matching dispatch.js: a shape the
     caller did not assert is not an error, it just means no shape applies. The launcher exports its
@@ -224,7 +190,7 @@ TIER_LINE_OPEN = "[session] Session tier: `{tier}` — skip `## detailed` sectio
 
 def tier_line(tier: str) -> str:
     """The one tier line every session gets after the effort line."""
-    if tier not in ("condensed", "minimal"):
+    if tier != "condensed":
         return TIER_LINE_STRICT
     return TIER_LINE_OPEN.format(tier=tier)
 
@@ -279,9 +245,9 @@ def provider_rails(transport: str, source: str, payload: dict) -> str:
                 gate = entry.get("gate") or {}
                 if entry.get("authTier") == "gated":
                     driver_extra = (
-                        " This is a GATED row (floor: band %s, balance $%s) - you are on it "
+                        " This is a GATED row (balance floor $%s) - you are on it "
                         "because the user launched it deliberately."
-                        % (gate.get("minBand", "?"), gate.get("minBalanceUSD", "?"))
+                        % gate.get("minBalanceUSD", "?")
                     )
                 if (entry.get("effort") or {}).get("evidence") == "unmeasured":
                     driver_extra += (
@@ -362,7 +328,7 @@ def effort_line(payload: dict, delegate: bool = False) -> str:
     Printed for EVERY session model (the rails filter applies only to RAILS).
 
     A sidecar DELEGATE gets the opposite advice: the dispatch rule that routes a job to Workflow is
-    unreachable for it (deepseek_sidecar.sh withholds Task/Agent), so telling it how
+    unreachable for it (the runner withholds Task/Agent), so telling it how
     to pin fan-outs invites it to attempt a spawn it cannot make."""
     if delegate:
         return (
@@ -387,31 +353,28 @@ def effort_line(payload: dict, delegate: bool = False) -> str:
 
 def compaction_lines(payload):
     """The SessionStart:compact state lines: the compaction ordinal and previous boundary time, which skills
-    survive, and, for a session that dispatched, the dispatch doctrine as `model_ladder_gate` applies it. The
-    client writes the re-attached skills after this hook runs, so the skill line states the rule the guards apply
-    (`_hook_state.skill_in_context`) and never names a skill as kept or cleared. An unreadable transcript prints
-    the doctrine line too, since its dispatch history is unknown."""
+    survive, and the dispatch doctrine as `model_ladder_gate` applies it. The client writes the re-attached
+    skills after this hook runs, so the skill line states the rule the guards apply
+    (`_hook_state.skill_in_context`) and never names a skill as kept or cleared."""
     lines = []
     try:
         import _compaction_record
-        ordinal, previous, dispatches = _compaction_record.position(payload.get("transcript_path") or "")
+        ordinal, previous = _compaction_record.position(payload.get("transcript_path") or "")
         lines.append("[compaction] Compaction %d of this session%s." % (
             ordinal, "; the previous one ended %s" % str(previous)[:19] + "Z" if previous else ""))
     except Exception as exc:
-        dispatches = None
         lines.append("[compaction] The transcript's compaction record could not be read (%s): this compaction's "
-                     "ordinal and the session's dispatch history are unknown." % type(exc).__name__)
+                     "ordinal is unknown." % type(exc).__name__)
     # The edit guard (harness_edit_skill_reminder.py) and the dispatch gate deny on a skill not in context; this
     # line is the earlier surface those denies back up (instruction_quality §3).
     lines.append("[compaction] A skill the client re-attached whole and unchanged on disk is still loaded; a "
                  "truncated or changed copy is not. Invoke that skill again before an action that needs it "
                  "(editing agent-facing harness text needs instruction_quality).")
-    if dispatches != 0:
-        try:
-            import model_ladder_gate
-            lines.append("[compaction] This session has dispatched. " + model_ladder_gate.doctrine_rule(payload))
-        except Exception:
-            pass
+    try:
+        import model_ladder_gate
+        lines.append("[compaction] " + model_ladder_gate.doctrine_rule(payload))
+    except Exception:
+        pass
     return lines
 
 
@@ -434,18 +397,13 @@ def interactive_text() -> str:
 PARTS = 3
 
 
-def build_text(payload: dict, write_tier: bool = True) -> str:
-    """The whole text this hook prints, the same for every part. Only part 1 caches the session tier."""
+def build_text(payload: dict) -> str:
+    """The whole text this hook prints, the same for every part."""
     out = []
     shape = sidecar_delegate_shape()
     out.append(effort_line(payload, delegate=bool(shape)))
-    if shape:
-        # The child's model row decides, as for any session (`_model_tier`) and as a native seat's rails do.
-        tier = _model_tier.tier_of(payload.get("model"))
-    elif write_tier:
-        tier = _model_tier.write_session_tier(payload.get("session_id"), payload.get("model"))
-    else:
-        tier = _model_tier.tier_of(payload.get("model"))
+    # The model's registry row decides, for a child as for any session and as a native seat's rails do.
+    tier = _model_tier.tier_of(payload.get("model"))
     out.append(tier_line(tier))
     if not shape:
         notes = driver_notes_block(payload.get("model"))
@@ -456,7 +414,7 @@ def build_text(payload: dict, write_tier: bool = True) -> str:
     if shape:
         # DELEGATE, not orchestrator: DEEPSEEK_RAILS opens "You ARE the orchestrator
         # this session", which is actively wrong for a child that cannot even spawn
-        # (deepseek_sidecar.sh disallows Task/Agent by default).
+        # (the runner disallows Task/Agent by default).
         try:
             rails = guard_text(shape, tier) if guard_text else ""
             if rails:
@@ -519,7 +477,7 @@ def main(argv=None) -> None:
         payload = json.load(sys.stdin)
     except Exception:
         payload = {}
-    text = build_text(payload, write_tier=part in (None, 1))
+    text = build_text(payload)
     sys.stdout.write(text if part is None else part_text(text, part, payload.get("model") or ""))
 
 

@@ -1,4 +1,4 @@
-"""Pins a Workflow or Agent call declares: the jobs its args enumerate and the script text it runs.
+"""Pins a Workflow call declares: the jobs its args enumerate and the script text it runs.
 
 Shared by hooks/workflow_provider_guard.py (policy) and hooks/dispatch_table.py (display). Imports no
 quota or band code. Proof: tests/test_dispatch_pins.py.
@@ -8,7 +8,6 @@ import os
 import re
 import sys
 
-import _git_run
 
 def _registry_modules():
     """(model_registry, _session_transport), or (None, None) when either cannot import."""
@@ -23,7 +22,7 @@ def _registry_modules():
 # ---------------------------------------------------------------- a transport's tier pins
 
 def native_pin(row, transport):
-    """The name a native Workflow/Agent call uses for `row`: on the host transport, the alias when
+    """The name a native Workflow call uses for `row`: on the host transport, the alias when
     it is the family name (the only kind its runtime resolves), else the id; the canonical id on a
     proxied endpoint. A versioned alias (`opus5`) or a new version the client does not yet serve
     for the family name reaches the runtime only by id."""
@@ -68,9 +67,8 @@ def _call_args(tool_input):
 
 # `args.jobsFile`: a Workflow call that carries a path instead of its jobs. A script cannot read files,
 # so the PreToolUse chain expands the path (hooks/pre_workflow_dispatch.py) and every reader of a call's
-# args sees the same expansion through `_args`. The file holds no key that only the owner's inline words lift.
+# args sees the same expansion through `_args`.
 JOBS_FILE_ROOT = ".claude/scratch/"
-_OWNER_LIFTS = ("currency", "currencyReason")
 
 
 def _jobs_file_load(args, root=None):
@@ -79,10 +77,9 @@ def _jobs_file_load(args, root=None):
     path = args.get("jobsFile")
     if not isinstance(path, str) or not path.strip():
         return None, "args.jobsFile must be a non-empty path string."
-    beside = [k for k in ("jobs", "chains") if k in args]
-    if beside:
-        return None, ("args.jobsFile sits beside args.%s: a call carries its jobs in the file or inline, never "
-                      "both. Send only {jobsFile}." % "/args.".join(beside))
+    if "jobs" in args:
+        return None, ("args.jobsFile sits beside args.jobs: a call carries its jobs in the file or inline, never "
+                      "both. Send only {jobsFile}.")
     root = os.path.realpath(root or _project_dir())
     full = os.path.realpath(path if os.path.isabs(path) else os.path.join(root, path))
     scratch = os.path.normcase(os.path.join(root, *JOBS_FILE_ROOT.strip("/").split("/"))) + os.sep
@@ -95,13 +92,11 @@ def _jobs_file_load(args, root=None):
         return None, "args.jobsFile %r could not be read as JSON (%s: %s)." % (path, type(exc).__name__, exc)
     if not isinstance(loaded, dict):
         return None, "args.jobsFile %r must hold a JSON object of Workflow args." % path
-    units = list(loaded.get("jobs") or []) + [j for c in loaded.get("chains") or []
-                                              for j in (c.get("jobs") or [] if isinstance(c, dict) else [])]
-    for holder in [loaded] + [u for u in units if isinstance(u, dict)]:
+    for holder in [loaded] + [u for u in loaded.get("jobs") or [] if isinstance(u, dict)]:
         for key in holder:
-            if key.startswith("__") or key in _OWNER_LIFTS:
-                return None, ("args.jobsFile %r holds %r. Injected keys and the currency lifts stay inline "
-                              "and are the owner's to give (workflow_provider_guard)." % (path, key))
+            if key.startswith("__"):
+                return None, ("args.jobsFile %r holds %r. Injected keys stay inline "
+                              "(workflow_provider_guard)." % (path, key))
     expanded = {k: v for k, v in args.items() if k != "jobsFile"}
     # `__jobsFile` keeps the path the jobs came from, so a launch reader after the expansion still names the file
     return {**loaded, **expanded, "__jobsFile": path}, None
@@ -137,89 +132,6 @@ def _project_dir(payload=None):
     return _checkout_root.call_root_or_env(payload) or os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
 
 
-def _tools_on_path():
-    tools = os.path.join(os.path.dirname(os.path.dirname(__file__)), "tools")
-    if tools not in sys.path:
-        sys.path.insert(0, tools)
-
-
-def _writes_tracked(prompt_path, root=None):
-    """Whether an author job can change tracked files: False only when every path in its brief's `task`
-    block writeSet is git-ignored or outside the checkout (scratch output or a vault doc cannot change the
-    commits close proves). A brief that is absent, unreadable or declares no writeSet is unknown, so it
-    counts as a writer. `root` is the call's checkout; the environment's when not given."""
-    if not prompt_path or not isinstance(prompt_path, str):
-        return True
-    root = root or _project_dir()
-    path = prompt_path if os.path.isabs(prompt_path) else os.path.join(root, prompt_path)
-    _tools_on_path()
-    try:
-        import dispatch_result
-        with open(path, encoding="utf-8") as fh:
-            task = dispatch_result.task_block(fh.read()) or {}
-    except (OSError, ValueError, ImportError):
-        return True
-    write_set = [p for p in task.get("writeSet") or [] if p.strip()]
-    if not write_set:
-        return True
-    top = os.path.normcase(os.path.realpath(root))
-    write_set = [p for p in write_set
-                 if (os.path.normcase(os.path.realpath(os.path.join(root, p))) + os.sep).startswith(top + os.sep)]
-    if not write_set:
-        return False
-    out = _git_run.soft_text(["check-ignore", "--", *write_set], prefix=("-C", root), timeout=10)
-    if out is None:
-        return True
-    ignored = {line.strip() for line in out.splitlines() if line.strip()}
-    return not all(p in ignored for p in write_set)
-
-
-def author_writes(job, root=None):
-    """Whether one declared job is an author that can change tracked files."""
-    job = job or {}
-    return job.get("kind") == "author" and _writes_tracked(
-        job.get("promptPath") or job.get("promptFile"), root)
-
-
-def writes(tool_name, tool_input, root=None):
-    """Whether a dispatch declares an author or fold that can change tracked files, for close's writer wait.
-    `root` is the call's checkout; the environment's when not given."""
-    ti = tool_input or {}
-    root = root or _project_dir()
-    if tool_name == "Workflow":
-        name = os.path.basename(str(ti.get("scriptPath") or ti.get("name") or "")).replace("-", "_")
-        if name in ("dispatch.js", "dispatch_chains.js", "dispatch", "dispatch_chains"):
-            return any(author_writes(j, root) for j in dispatch_jobs(
-                {"tool_name": tool_name, "tool_input": ti, "cwd": root}))
-    if tool_name == "Bash":
-        _tools_on_path()
-        import sidecar_argv
-        import orchestration_metrics
-        command = str(ti.get("command") or "")
-        for inv in sidecar_argv.launcher_invocations(command):
-            flags = sidecar_argv.sidecar_flags(inv.args) if inv.kind == "sidecar" else {}
-            if flags.get("G") == "author" and _writes_tracked(flags.get("f"), root):
-                return True
-            if inv.kind == "fanout" and any(a == "--fold" or a.startswith("--fold=") for a in inv.args):
-                return True
-        cwd, calls = orchestration_metrics._resolved_launcher_calls(command, root)
-        for kind, _script, args in calls:
-            if kind != "fanout":
-                continue
-            parsed = orchestration_metrics._parse_fanout_args(args, cwd)
-            if not parsed:
-                continue
-            path, _out_dir = parsed
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    jobs = orchestration_metrics.fanout_spec_jobs(json.load(fh), path)
-                if any(author_writes(j, root) for j in jobs or []):
-                    return True
-            except (OSError, ValueError):
-                pass
-    return False
-
-
 # A native job names its tool inventory by `kind` alone (`guards/tool_profiles.json`); each retired key
 # names its replacement, and the engines and the hook refuse a job that still carries one.
 RETIRED_JOB_KEYS = {
@@ -234,12 +146,7 @@ def dispatch_jobs(payload):
     `model`/`effort` (None when omitted). No engine fills an omitted pin: each refuses the call. `retired`
     lists the job keys a kind replaced (`RETIRED_JOB_KEYS`) that the entry still carries. `runs` and `writes` ride
     as written, and only when the entry carries them (`tool_profiles.declared_operations`)."""
-    tool = payload.get("tool_name")
-    ti = payload.get("tool_input") or {}
-    if tool == "Agent":
-        return [{"label": str(ti.get("description") or "agent"), "model": ti.get("model") or None,
-                 "effort": None, "agentType": str(ti.get("subagent_type") or "general-purpose")}]
-    a = _args(ti, _project_dir(payload))
+    a = _args(payload.get("tool_input") or {}, _project_dir(payload))
     out = []
 
     def job(j, label_key, default_label):
@@ -254,9 +161,6 @@ def dispatch_jobs(payload):
 
     for j in a.get("jobs") or []:
         out.append(job(j or {}, "label", "job"))
-    for c in a.get("chains") or []:
-        for j in (c or {}).get("jobs") or []:
-            out.append(job(j or {}, "label", "job"))
     for lens in a.get("lenses") or []:
         out.append(job(lens or {}, "key", "lens"))
     return out
@@ -345,11 +249,11 @@ def script_jobs(payload):
     return out
 
 # ------------------------------------------------------------------- tool profiles
-# A native Workflow or Agent child inherits the session's MCP set: the runtime offers no per-child
+# A native Workflow child inherits the session's MCP set: the runtime offers no per-child
 # MCP restriction, and the engines invent no `agent()` option for one. So a profile resolved here is
 # recorded `inherited`, with its effective MCP unknown -- the CALLER's requested set, never a claim
 # of enforcement. A profile-sensitive job belongs on the strict sidecar path
-# (scripts/lib/sidecar_common.sh), which passes --tools/--strict-mcp-config/--mcp-config and records
+# (tools/job_runner.py), which passes --tools/--strict-mcp-config/--mcp-config and records
 # `enforcement: strict`. A Workflow engine that launches a job as its row's generated agent type
 # (`agentType`, `.claude/agents/<name>.md`) stamps `agent-type` on that job's recorded profile itself;
 # nothing here predicts the swap. Proof: tests/test_workflow_tool_profiles.py.
@@ -358,7 +262,6 @@ AGENT_TYPE = "agent-type"
 STRICT = "strict"          # the sidecar path passes every flag that bounds the child's inventory
 ENFORCEMENT_LABELS = (INHERITED, AGENT_TYPE, STRICT)
 EFFECTIVE_MCP_UNKNOWN = "unknown/inherited"
-TOOL_PROFILE_HEADER = re.compile(r"^[ \t]*TOOL-PROFILE:[ \t]*(\{.*\})[ \t]*$", re.M)
 
 
 def _tp():
@@ -402,32 +305,6 @@ def profile_request(job):
     return {"kind": kind, "add": add, "remove": remove, "baseBuiltins": base or None}
 
 
-def agent_profile_request(tool_input):
-    """`{kind, add, remove}` from a standalone Agent prompt header, or None when absent.
-
-    Raises ValueError on a header that is present but unusable: a malformed profile the caller
-    wrote must not be read as "no profile". A header that carries a delta but no `kind` is refused
-    by `resolve_request`.
-    """
-    prompt = str((tool_input or {}).get("prompt") or "")
-    match = TOOL_PROFILE_HEADER.search(prompt)
-    if not match:
-        return None
-    raw = match.group(1)
-    try:
-        body = json.loads(raw)
-    except ValueError as exc:
-        raise ValueError("TOOL-PROFILE header is not JSON (%s): %s" % (exc, raw[:120]))
-    if not isinstance(body, dict):
-        raise ValueError("TOOL-PROFILE header must be an object: %s" % raw[:120])
-    kind = str(body.get("kind") or "").strip() or None
-    add, remove = _delta({k: v for k, v in body.items() if k != "kind"})
-    base = _tool_list(body.get("base"))
-    if not kind and not add and not remove and not base:
-        raise ValueError("TOOL-PROFILE header names no kind and no delta: %s" % raw[:120])
-    return {"kind": kind, "add": add, "remove": remove, "baseBuiltins": base or None}
-
-
 def resolve_request(request, table=None, enforcement=None, candidates=None, route="engine"):
     """The resolved profile for a declared request, or a ValueError naming what is wrong.
 
@@ -445,7 +322,7 @@ def resolve_request(request, table=None, enforcement=None, candidates=None, rout
         kind, add=request.get("add") or [], remove=request.get("remove") or [], route=route, table=table,
         base_builtins=request.get("baseBuiltins") or None, candidates=candidates,
         tools_csv=request.get("toolsCsv") or "")
-    if route in ("engine", "agent") and profile.get("agentType"):
+    if route == "engine" and profile.get("agentType"):
         profile["agentType"] = tp.native_agent_type(profile, table)
     profile["enforcement"] = enforcement or INHERITED
     if profile["enforcement"] not in ENFORCEMENT_LABELS:
@@ -456,32 +333,3 @@ def resolve_request(request, table=None, enforcement=None, candidates=None, rout
     else:
         profile["effectiveMcp"] = ", ".join(profile.get("mcpServers") or [])
     return profile
-
-
-def profile_line(label, profile):
-    """One launch-table line for a resolved profile, or "" when the job declared none."""
-    if not profile:
-        return ""
-    add = profile.get("add") or []
-    remove = profile.get("remove") or []
-    delta = " ".join(["+%s" % a for a in add] + ["-%s" % r for r in remove])
-    mcp = ",".join(profile.get("mcpServers") or []) or "none"
-    enforcement = profile.get("enforcement")
-    if enforcement == INHERITED:
-        note = "inherited (MCP not restricted)"
-    elif enforcement == AGENT_TYPE:
-        note = "agent-type (%s)" % (profile.get("agentType") or "generated type")
-    else:
-        note = STRICT
-    mode = profile.get("overrideMode") or ""
-    mode = "" if mode in ("shape-default", "delta") else " (%s)" % mode
-    return "  tools %s: %s %s %s · %s%s%s" % (
-        label, profile.get("kind"), note, ",".join(profile.get("builtins") or []), mcp,
-        (" " + delta) if delta else "", mode)
-
-
-def undeclared_profile(label):
-    """The line for a recorded dispatch whose profile nobody declared: `unknown`, never a default."""
-    return "  tools %s: unknown (no profile declared)" % label
-
-

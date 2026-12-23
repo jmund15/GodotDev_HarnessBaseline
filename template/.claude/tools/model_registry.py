@@ -11,20 +11,13 @@ Consumers differ in failure posture, deliberately (instruction_quality section 1
   advisory hooks  fail OPEN  — fall back to a flash-only constant, but ALWAYS emit
                                the degradation in hookSpecificOutput.additionalContext
                                (stdout, exit 0). Never stderr: dead channel on PreToolUse.
-  spending gates  fail CLOSED — deepseek_sidecar.sh exits 2 on an unreadable registry
+  spending gates  fail CLOSED — a launch exits 2 on an unreadable registry
                                rather than dispatching at a tier nobody chose.
   shared tooling  fail SILENT — validate_commands.py skips when the file is absent;
                                it is baseline-tracked and ships to projects with no
                                registry.
 
-`gate.minBand` is validated and rank-compared against quota_bands.BANDS by IMPORT. A local
-copy of the band list would drift from the thresholds it gates on, which is the whole failure
-this registry removes.
-
-`gate.minBand` is a FLOOR on THIS session's own pressure: a paid transport declares `On pace`
-so it refuses to spend dollars at Surplus, where prepaid quota is expiring unused. A row on a
-`free` transport spends no dollars, so it declares none. There is no
-per-row CEILING on the provider's own pressure. A plan-quota window refuses exactly where the
+There is no per-row CEILING on the provider's own pressure. A plan-quota window refuses exactly where the
 native route does — exhausted, or a band it cannot read — because a per-row ceiling (`Ahead` on
 every codex row) refused at pressure the provider was nowhere near while the native Anthropic
 route kept taking work. Which plan-quota window takes a job is the `orchestration` §5b
@@ -46,17 +39,13 @@ CLI:
     model_registry.py context-window <model> [--max]  print the effective default or max window
     model_registry.py max-output <model> [--max]    print the child's output cap: the row's maxOutputTokens,
                                                     at most a quarter of its effective window
-    model_registry.py rail-tier <model>             print detailed|condensed|minimal; detailed when unknown
+    model_registry.py rail-tier <model>             print detailed|condensed; detailed when unknown
     model_registry.py price <id> <fresh> <cache_read> <output> [cache_write] [cache_write_1h]   (list price at the current window)
     model_registry.py price-window <model> [--fields]  billing window now (SC_PRICE_AT overrides), rates;
                                                     --fields prints the gate's six facts as shell assignments
     model_registry.py effort-values <model>         effort rungs the row may request; [] = undeclared
-    model_registry.py launch-fields [<model>] [--plan P] [--effort E] [--long] [--client anthropic] [--seat P]
-                                      [--launcher <path>]
+    model_registry.py launch-fields <model> [--plan P]   [--effort E] [--long] [--client anthropic] [--seat P]
                                                     every fact ONE launcher's gates read, as shell assignments;
-                                                    --launcher names the launcher path and emits the plan's facts
-                                                    (plan, configDir, default flag, credential source, SC_SEAT_PLAN);
-                                                    exit 1 if no single plan owns the path
     model_registry.py review-state <alias> <tier>   probation basis or none
 
 A retired command (see `_RETIRED`) exits 2 and names the command that replaced it.
@@ -156,7 +145,7 @@ _LEGAL_API_MODES = {"messages", "chat", "responses"}
 # Rail tiers are the guards/*.md section names. A row without `railTier` reads `detailed`: a tier
 # above it is earned by evidence that the model follows the shorter rails, never by capability; the
 # row's `_railTierComment` names that basis and the observation that reverts it.
-_LEGAL_RAIL_TIERS = ("detailed", "condensed", "minimal")
+_LEGAL_RAIL_TIERS = ("detailed", "condensed")
 
 # `contextSuffix` is the request modifier every native dispatch of the row must carry to be served
 # with the larger context window. Its only legal value is the host client's 1M-window modifier.
@@ -206,50 +195,6 @@ class RegistryError(LoginSourceError):
 
 class UnknownModel(RegistryError):
     """Name matched no alias and no id."""
-
-
-# --------------------------------------------------------------------------- bands
-
-def _quota_bands():
-    """The band SSOT module. Never re-implement a band comparison in this file."""
-    tools = Path(__file__).resolve().parent
-    if str(tools) not in sys.path:
-        sys.path.insert(0, str(tools))
-    try:
-        import quota_bands  # noqa: WPS433 - deliberate late import
-    except Exception as exc:  # pragma: no cover - environment breakage
-        raise RegistryError(f"cannot import quota_bands (band SSOT): {exc}")
-    return quota_bands
-
-
-def _bands():
-    """Import BANDS from the module that owns them. Never copy the list."""
-    return [name for _bound, name, _desc in _quota_bands().BANDS]
-
-
-def band_rank(name):
-    """Index into the ascending-pressure band order. Raises on an unknown name.
-
-    `Exhausted` deliberately has NO rank (quota_bands.EXHAUSTED_BAND): it is a quantity, not a
-    rung, so asking for its rank is an error here and a refusal in both comparators below.
-    """
-    try:
-        return _quota_bands().band_rank(name)
-    except ValueError as exc:
-        raise RegistryError(str(exc))
-
-
-def band_satisfies(current, required):
-    """FLOOR: true when `current` is at or above `required` burn rate. See module docstring.
-
-    Delegates to the SSOT rather than comparing ranks locally. A locally-computed rank would
-    raise on `Exhausted`, and the launcher's gate reads that failure as SKIPPED, i.e. a PASS --
-    so a spent allowance would sail through the very gate meant to stop it (2026-09-18).
-    """
-    try:
-        return _quota_bands().band_satisfies(current, required)
-    except ValueError as exc:
-        raise RegistryError(str(exc))
 
 
 # ------------------------------------------------------------------------ discovery
@@ -371,13 +316,12 @@ def load(path=None, start=None):
 
 
 def _owner_evidence_valid(value):
+    """An ISO date and what the owner ruled, in the author's words: this file ships to a public repo, which holds no
+    owner quote."""
     if not isinstance(value, str):
         return False
-    dates = re.findall(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", value)
-    if not any(_iso_date_valid(day) for day in dates):
-        return False
-    return bool(re.search(r'["“][^"”]+["”]|\b(?:transcript|decision-ledger)[:/#][\w./-]+',
-                          value, re.I))
+    day = r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)"
+    return any(map(_iso_date_valid, re.findall(day, value))) and bool(re.search(r"\w", re.sub(day, "", value)))
 
 
 def _iso_date_valid(day):
@@ -475,6 +419,12 @@ def _validate(data, target):
         cap = tcfg.get("childOutputCap")
         if cap is not None and (type(cap) is not int or cap <= 0):
             raise RegistryError(f"{target}: transport {tname} childOutputCap must be a positive integer")
+        if tcfg.get("apiMode") is not None and tcfg["apiMode"] not in _LEGAL_API_MODES:
+            raise RegistryError(f"{target}: transport {tname} apiMode {tcfg['apiMode']!r} must be one of "
+                                f"{', '.join(sorted(_LEGAL_API_MODES))}")
+        child_env = tcfg.get("childEnv", {})
+        if not isinstance(child_env, dict) or not all(isinstance(v, str) for v in child_env.values()):
+            raise RegistryError(f"{target}: transport {tname} childEnv must map variable names to strings")
         if "longContextTier" in tcfg:
             _validate_long_context_tier(tcfg["longContextTier"], f"{target}: transport {tname}")
         cost = tcfg.get("costModel")
@@ -515,7 +465,7 @@ def _validate(data, target):
                 f"{target}: transport {tname} capacityUnsupported needs a non-empty reason")
         _validate_schedule(tname, tcfg, cost, target)
         if "maxChildren" in tcfg:
-            _validate_max_children(tcfg["maxChildren"], f"{target}: transport {tname}")
+            _validate_max_children(tcfg["maxChildren"], f"{target}: transport {tname}", data.get("transports"))
         status = tcfg.get("status")
         if status is None:
             continue
@@ -600,7 +550,8 @@ def _validate(data, target):
         effort = entry.get("effort") or {}
         if effort.get("evidence") == "unmeasured" and roles:
             raise RegistryError(
-                f"{target}: model {mid} has effort.evidence 'unmeasured' but claims roles {roles!r}")
+                f"{target}: model {mid} has effort.evidence 'unmeasured' but claims roles {roles!r}; "
+                "a row its ladder cell covers takes 'see-ladder', whichever source the cell rests on")
         supplementary = entry.get("supplementary", [])
         if not isinstance(supplementary, list) or any(r not in TIER_ORDER for r in supplementary):
             raise RegistryError(
@@ -610,7 +561,7 @@ def _validate(data, target):
         if effort.get("evidence") == "unmeasured" and supplementary:
             raise RegistryError(
                 f"{target}: model {mid} has effort.evidence 'unmeasured' but lists supplementary "
-                f"{supplementary!r}")
+                f"{supplementary!r}; a row its ladder cell covers takes 'see-ladder', whichever source the cell rests on")
 
         # `pool` names the ladder pool a row belongs to (a `<pool> pool` cell covers each row carrying it).
         # `pubScore` is the published score a new member is ingested with; both are hand-set, never inferred.
@@ -720,18 +671,9 @@ def _validate(data, target):
         auth = entry.get("authTier")
         if auth not in ("open", "gated"):
             raise RegistryError(f"{target}: model {mid} authTier must be 'open' or 'gated'")
-        gate = entry.get("gate")
+        gate = entry.get("gate", {})
         if not isinstance(gate, dict):
-            raise RegistryError(f"{target}: model {mid} missing 'gate' object")
-        min_band = gate.get("minBand")
-        if transports[transport].get("costModel") == "free":
-            if min_band:
-                raise RegistryError(f"{target}: model {mid} declares gate.minBand on free transport {transport}; the "
-                                    f"floor saves dollars while plan quota expires, and a free row spends none")
-        elif not min_band:
-            raise RegistryError(f"{target}: model {mid} gate missing 'minBand'")
-        else:
-            band_rank(min_band)  # raises naming the legal set
+            raise RegistryError(f"{target}: model {mid} 'gate' must be an object")
         if auth == "gated" and not isinstance(gate.get("minBalanceUSD"), (int, float)):
             raise RegistryError(f"{target}: gated model {mid} needs a numeric gate.minBalanceUSD")
         if (transports[transport].get("capacityUnsupported") is not None
@@ -769,8 +711,8 @@ def _validate(data, target):
                 f"{target}: model {mid} effort.evidence must be measured|unmeasured|owner|see-ladder")
         if effort["evidence"] == "owner" and not _owner_evidence_valid(effort.get("evidenceRef")):
             raise RegistryError(
-                f"{target}: model {mid} effort.evidenceRef needs an ISO date and quoted owner words "
-                "or a transcript/decision-ledger citation")
+                f"{target}: model {mid} effort.evidenceRef needs an ISO date and what the owner "
+                "ruled, paraphrased")
         # No row holds a rung: the ladder cell owns the rung of every row it covers, and a row it
         # does not cover is `unmeasured`. `see-ladder` is legal on every transport.
         rival = [k for k in ("converged", "open") if effort.get(k)]
@@ -908,18 +850,47 @@ def refresh_pin_problems(data):
     return problems
 
 
-def _validate_max_children(cap, where):
+def _validate_max_children(cap, where, transports=None):
+    """A cap is its own `count`, or `sharedWith` another transport whose own count it shares (one login several
+    buckets bill), never both; either way with a `basis`."""
     count = cap.get("count") if isinstance(cap, dict) else None
     basis = cap.get("basis") if isinstance(cap, dict) else None
+    if isinstance(cap, dict) and "sharedWith" in cap:
+        owner = cap["sharedWith"]
+        owned = ((transports or {}).get(owner) or {}).get("maxChildren") if isinstance(owner, str) else None
+        if "count" in cap or not isinstance(owned, dict) or "sharedWith" in owned \
+                or not isinstance(basis, str) or not basis.strip():
+            raise RegistryError(f"{where} maxChildren sharedWith needs another transport with its own count, no "
+                                f"count of its own, and a non-empty basis")
+        return
     if isinstance(count, bool) or not isinstance(count, int) or count < 1 \
             or not isinstance(basis, str) or not basis.strip():
         raise RegistryError(f"{where} maxChildren needs a positive integer count and a non-empty basis")
 
 
-def child_cap(name, data=None):
-    """(count, basis) of the concurrent child CLIs transport `name` holds, or None when it has no cap."""
+def child_cap_owner(name, data=None):
+    """The transport whose `maxChildren` count binds `name`: its `sharedWith`, else `name` itself, else None (no cap)."""
     cap = (transport_meta(name, data) or {}).get("maxChildren")
-    return (cap["count"], cap["basis"]) if cap else None
+    return (cap.get("sharedWith") or name) if cap else None
+
+
+def child_cap(name, data=None):
+    """(count, basis) of the concurrent child CLIs transport `name` holds, or None when it has no cap. A transport
+    sharing another's cap (`sharedWith`) takes that count, held across `child_cap_members`, and keeps its own basis."""
+    data = data or load()
+    owner = child_cap_owner(name, data)
+    if owner is None:
+        return None
+    return transport_meta(owner, data)["maxChildren"]["count"], transport_meta(name, data)["maxChildren"]["basis"]
+
+
+def child_cap_members(name, data=None):
+    """Every transport, in registry order, whose children count against the same cap as `name`; [] with no cap."""
+    data = data or load()
+    owner = child_cap_owner(name, data)
+    if owner is None:
+        return []
+    return [other for other in data.get("transports") or {} if child_cap_owner(other, data) == owner]
 
 
 def _validate_plans(transports, target):
@@ -1285,7 +1256,7 @@ def image_route(entry, data=None):
 
 
 def rail_tier(model, data=None):
-    """`detailed|condensed|minimal` for a model string; `detailed` for anything unknown or unreadable."""
+    """`detailed|condensed` for a model string; `detailed` for anything unknown or unreadable."""
     try:
         row = row_for_model(model, data)
     except Exception:
@@ -1631,15 +1602,6 @@ def route_of(name, data=None):
     return (cfg.get("planOf") if isinstance(cfg, dict) else None) or name
 
 
-def missing_launcher(name, data=None):
-    """Plan `name`'s registered launcher when that script is not on disk, else None. A plan whose launcher is
-    absent cannot run a job on this machine, whatever its quota reads."""
-    launcher = (transport_meta(name, data) or {}).get("launcher")
-    if launcher and not (_THIS_FILE.parents[2] / launcher).is_file():
-        return launcher
-    return None
-
-
 def _plan_live(name, data):
     cfg = (data.get("transports") or {}).get(name)
     return isinstance(cfg, dict) and (cfg.get("status") or {}).get("state") != "unavailable"
@@ -1653,32 +1615,10 @@ def plans_of(transport, data=None):
     return [transport] + siblings
 
 
-def plan_for_launcher(path, data=None):
-    """The one transport whose `launcher` is `path` (repo-relative, absolute, Windows or Git Bash
-    form), else None -- also when two transports share the script, since it then names no plan."""
-    found = transports_for_launcher(path, data)
-    return found[0] if len(found) == 1 else None
-
-
-def transports_for_launcher(path, data=None):
-    """Every transport whose `launcher` is `path`, in registry order."""
+def other_plans(row, seat_plan, data=None):
+    """Every live plan of `row`'s transport except `seat_plan`, which runs natively."""
     data = data if data is not None else load()
-    norm = str(path or "").replace(chr(92), "/")
-    return [name for name, cfg in (data.get("transports") or {}).items()
-            if isinstance(cfg, dict) and cfg.get("launcher")
-            and (norm == cfg["launcher"] or norm.endswith("/" + cfg["launcher"]))]
-
-
-def plan_launchers(row, seat_plan, data=None):
-    """[(plan, launcher)] for every live plan of `row`'s transport except `seat_plan`, which runs natively."""
-    data = data if data is not None else load()
-    transports_cfg = data.get("transports") or {}
-    out = []
-    for plan in plans_of(row["transport"], data):
-        launcher = (transports_cfg.get(plan) or {}).get("launcher")
-        if plan != seat_plan and launcher and _plan_live(plan, data):
-            out.append((plan, launcher))
-    return out
+    return [plan for plan in plans_of(row["transport"], data) if plan != seat_plan and _plan_live(plan, data)]
 
 
 LADDER_RELPATH = Path(".claude") / "reference" / "model_ladder_evidence.md"
@@ -1695,8 +1635,6 @@ _LADDER_HEADING = "## Role guidance"
 _LADDER_DEFINITIONS_HEADING = "## Role definitions"
 _LADDER_AXES_HEADING = "## Axis definitions"
 _LADDER_COMPACTION_HEADING = "## Compaction"
-# The line in `## Role definitions` that opens the Terms table; the term glossary the slice drops starts here.
-LADDER_TERMS_MARKER = "Terms the cells use"
 LADDER_EVIDENCE_COLUMN = "evidence"
 _LADDER_COLUMNS = ("model", "strengths", LADDER_EVIDENCE_COLUMN)
 EVIDENCE_TAGS = ("pub", "bench", "use")
@@ -1930,14 +1868,12 @@ def ladder_slice(tiers, path=None, data=None, only=None, doctrine=True):
         keep &= set(only)
     if not cells or not keep:
         raise RegistryError(f"{path} has no Role guidance row claiming: {', '.join(sorted(tiers))}")
-    out, section, in_terms = [], None, False
+    out, section = [], None
     for raw in lines:
         if raw.startswith("## "):
             section = raw.strip()
         if section is None or (not out and section != _LADDER_DEFINITIONS_HEADING):
             continue
-        if section == _LADDER_DEFINITIONS_HEADING and raw.startswith(LADDER_TERMS_MARKER):
-            in_terms = True             # before the lean cut below skips this line, or the table's rows would print
         if section in (_LADDER_AXES_HEADING, _LADDER_COMPACTION_HEADING):
             continue
         if not doctrine and out and raw.strip() and not raw.startswith(("## ", "|", "`validation` is not a tier")):
@@ -1950,8 +1886,6 @@ def ladder_slice(tiers, path=None, data=None, only=None, doctrine=True):
             elif raw.startswith("`validation` is not a tier"):
                 if "fanout" not in tiers:
                     continue
-            if in_terms:
-                continue
         if section == _LADDER_HEADING and raw.startswith("| "):
             first = raw.strip().strip("|").split("|")[0].strip()
             if first in cells and first not in keep:
@@ -2342,13 +2276,10 @@ def supplementary_rows(tier, data=None, seat=None):
     return [m for m in pool if tier in supplementary_tiers(m)]
 
 
-def _sidecar_line(m, data, launcher=None):
-    """Hop recipe; placeholders leave model judgment and effort with the ladder and caller. `launcher`
-    names the paying plan's script; the default is the row's own transport's."""
-    launcher = launcher or (data["transports"].get(m["transport"]) or {}).get("launcher")
-    if not launcher:
-        return f"(no launcher registered for transport {m['transport']} -- cannot hop)"
-    return (f"bash {launcher} -m {m['alias']} -e <effort-from-ladder> "
+def _sidecar_line(m, data, plan=None):
+    """Hop recipe; placeholders leave model judgment and effort with the ladder and caller. `plan` names the paying
+    plan; the default is the row's own transport."""
+    return (f"python3 .claude/tools/job_runner.py {plan or m['transport']} -m {m['alias']} -e <effort-from-ladder> "
             "-D <disclosure> -G <shape> -f <prompt-file> -R <record.json> "
             "-P <progress.jsonl> -l <label> -d <repo-root>")
 
@@ -2360,8 +2291,8 @@ def route_rows(role, seat_plan, data=None):
     text is `for-role` over `provider_bands.tier_table`.
 
     `seat_plan` is the plan paying for this session; its route's rows are in-transport. `otherPlans`
-    holds (row, plan, launcher) for each other live plan that can pay a serving row, except a
-    cross-transport row's own transport, whose launcher that row's hop line already names.
+    holds (row, plan) for each other live plan that can pay a serving row, except a
+    cross-transport row's own transport, which that row's hop line already names.
 
     Deliberately never collapses to one row. A single sorted answer reads as 'the' model and lets a
     seat quietly downgrade itself to stay in-transport, which is the exact failure this exists to
@@ -2374,9 +2305,8 @@ def route_rows(role, seat_plan, data=None):
     serving = rows_for_tier(tier, data, seat=transport)
     inside = [m for m in serving if m["transport"] == transport]
     outside = [m for m in serving if m["transport"] != transport]
-    other_plans = [(m, plan, launcher) for m in serving
-                   for plan, launcher in plan_launchers(m, seat_plan, data)
-                   if m["transport"] == transport or plan != m["transport"]]
+    elsewhere = [(m, plan) for m in serving for plan in other_plans(m, seat_plan, data)
+                 if m["transport"] == transport or plan != m["transport"]]
 
     nearest = []
     if not inside:
@@ -2401,7 +2331,7 @@ def route_rows(role, seat_plan, data=None):
         note = (f"`{role}` is not a row -- it is the `{tier}` row at a LOWER effort pin "
                 f"(orchestration section 5). Pin the same model, drop the rung.")
     return {"tier": tier, "seat": seat_plan, "inTransport": inside, "crossTransport": outside,
-            "otherPlans": other_plans, "nearest": nearest, "note": note,
+            "otherPlans": elsewhere, "nearest": nearest, "note": note,
             "supplementary": supplementary_rows(tier, data, seat=transport)}
 
 
@@ -2857,9 +2787,9 @@ def usage_unmeasured(record, data=None):
     model = record.get('servedModel') or record.get('requestedModel')
     if not transport or not isinstance(model, str):
         return None
-    launcher = ((data.get('transports') or {}).get(transport) or {}).get('launcher') or ''
+    proxy = ((data.get('transports') or {}).get(route_of(transport, data)) or {}).get('proxy')
     row = row_by_id(model, data, transport=route_of(transport, data))
-    if not launcher.endswith('opencode_sidecar.sh') or not row or row.get('apiMode') != 'chat':
+    if proxy != 'litellm' or not row or row.get('apiMode') != 'chat':
         return None
     have, need = _version_tuple(record.get('proxyVersion')), _version_tuple(LITELLM_CHAT_USAGE_FLOOR)
     if have is not None and have >= need:
@@ -3115,10 +3045,9 @@ def claimed_tiers(data=None):
     return [tier for tier in TIER_ORDER if tier in claimed]
 
 
-def _doctrine_in_context(ladder=None, session_id=None):
+def _doctrine_in_context(session_id=None):
     """True when `session_id`'s context window already holds the ladder doctrine: a `for-role` print the gate
-    credited, or a full Read of the ladder, judged against the ladder this run cuts from (`ladder`, default: this
-    module's checkout's), the same root the gate judges. `session_id` is the session whose context is asked
+    credited, or a full Read of the ladder. `session_id` is the session whose context is asked
     (default: this process's `CLAUDE_CODE_SESSION_ID`): the CLI runs in the session's own shell, while the gate
     embeds a slice for the payload's session from a process whose environment can name another (a child, a
     sidecar). Both clear on compaction, so the next print carries it again. False with no session id or unreadable
@@ -3129,9 +3058,8 @@ def _doctrine_in_context(ladder=None, session_id=None):
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
         import model_ladder_gate
-        root = Path(ladder).resolve().parents[2] if ladder else ladder_path().parents[2]
-        credit = model_ladder_gate.ladder_credit(session_id, root=root)
-        return credit.status == model_ladder_gate.CURRENT
+        credit = model_ladder_gate.ladder_credit(session_id)
+        return bool(credit.full or credit.tiers)
     except (ImportError, OSError, ValueError):
         return False
 
@@ -3164,7 +3092,7 @@ def for_role_text(tiers, data=None, seat=None, pay=False, path=None, session_id=
     table = provider_bands.render_tier_table(got) + "\n"
     try:
         ladder = ladder_slice(tiers, path=path, data=data,
-                              doctrine=not _doctrine_in_context(path, session_id),
+                              doctrine=not _doctrine_in_context(session_id),
                               only=None if got["plansLow"] or got.get("payOptions") else listed)
     except RegistryError as err:
         return table, str(err)
@@ -3233,7 +3161,7 @@ ROUTE_HINT_EXAMPLE = "python3 .claude/tools/model_registry.py route-hint flash -
 
 def _cmd_route_hint(argv):
     """The plan routes serving a pay-per-token row's ladder row (`provider_bands.route_hint`), one line each; no
-    output when there are none. A launcher's host-band refusal prints this beside the floor it failed."""
+    output when there are none. A launcher prints this beside its refusal of a pay-per-token row."""
     argv = list(argv)
     seat = None
     if "--from" in argv:
@@ -3293,19 +3221,13 @@ def _cmd_price(argv):
     return 0
 
 
-def launcher_plan_facts(launcher, data=None):
-    """The plan a launcher path names, as launch facts (shell assignments `launch-fields` prints): the paying
-    plan, its expanded configDir, the default-login flag (`1` when it is `~/.claude`, else `0`), the credential
-    SOURCE (`credentialVar` and `credentialFile`, both empty for a login plan, whose credential is
-    `<configDir>/.credentials.json`, which the launcher already knows how to find) and the calling session's
-    plan (`SC_SEAT_PLAN`), resolved in this process before a launcher drops CLAUDE_CONFIG_DIR.
-
-    The credential variable and file stay the registry's to declare: the launcher reads the variable out of
-    the file the way deepseek_sidecar.sh reads a provider key. None when no single plan owns the path."""
+def plan_login_facts(plan, data=None):
+    """A plan's login, as the launch facts the runner reads: its expanded configDir, the default-login flag (`1` when
+    it is `~/.claude`, else `0`), the credential SOURCE (`credentialVar` and `credentialFile`, both empty for a login
+    plan, whose credential is `<configDir>/.credentials.json`) and the calling session's plan (`SC_SEAT_PLAN`),
+    resolved before a launch drops CLAUDE_CONFIG_DIR. The credential variable and file stay the registry's to
+    declare."""
     data = data if data is not None else load()
-    plan = plan_for_launcher(launcher, data)
-    if plan is None:
-        return None
     cfg = transport_meta(plan, data) or {}
     config_dir = cfg.get("configDir") or DEFAULT_LOGIN_DIR
     var = cfg.get("credentialVar")
@@ -3349,7 +3271,7 @@ def launch_facts(model, plan=None, effort=None, long_context=False, client=None,
     """
     data = load()
     entry = resolve(model, data)
-    gate = entry["gate"]
+    gate = entry.get("gate") or {}
     chosen = plan or entry["transport"]
     if chosen not in data["transports"] or route_of(chosen, data) != entry["transport"]:
         raise RegistryError(f"plan {chosen!r} does not pay for {entry['id']} on route {entry['transport']}")
@@ -3365,7 +3287,6 @@ def launch_facts(model, plan=None, effort=None, long_context=False, client=None,
         "SC_SEAT_PLAN": seat if seat is not None else _session_plan(),
         "SC_ALIAS": entry["alias"],
         "SC_AUTH_TIER": entry["authTier"],
-        "SC_MIN_BAND": gate.get("minBand", ""),  # a free route declares no floor
         "SC_MIN_BALANCE": gate.get("minBalanceUSD", ""),
         "SC_FRESH_RATE": (entry.get("price") or {}).get("cacheMissPer1M", ""),
         "SC_TRANSPORT_STATE": "available" if usable else "unavailable",
@@ -3433,32 +3354,17 @@ def print_launch_facts(facts):
 
 def _cmd_launch_fields(argv):
     ap = ShapeParser(prog="model_registry.py launch-fields", add_help=False)
-    ap.accepts = ("[<model>] [--plan <plan>] [--effort <rung>] [--long] [--client anthropic] [--seat <plan>] "
-                  "[--launcher <path>]")
+    ap.accepts = "<model> [--plan <plan>] [--effort <rung>] [--long] [--client anthropic] [--seat <plan>]"
     ap.example = "model_registry.py launch-fields sonnet --effort high --client anthropic"
-    ap.add_argument("model", nargs="?")
+    ap.add_argument("model")
     ap.add_argument("--plan")
     ap.add_argument("--effort")
     ap.add_argument("--long", action="store_true")
     ap.add_argument("--client", choices=("anthropic",))
     ap.add_argument("--seat")
-    ap.add_argument("--launcher")
     args = ap.parse_args(argv)
-    if args.model is None and args.launcher is None:
-        ap.error("a model or --launcher <path> is required")
-    facts = {}
-    plan = args.plan
-    if args.launcher is not None:
-        plan_facts = launcher_plan_facts(args.launcher)
-        if plan_facts is None:
-            return 1
-        if args.plan is not None and args.plan != plan_facts["SC_PLAN"]:
-            raise RegistryError(f"--plan {args.plan} conflicts with the launcher's plan {plan_facts['SC_PLAN']}")
-        facts.update(plan_facts)
-        plan = plan_facts["SC_PLAN"]
-    if args.model is not None:
-        facts.update(launch_facts(args.model, plan=plan, effort=args.effort, long_context=args.long,
-                                  client=args.client, seat=args.seat))
+    facts = launch_facts(args.model, plan=args.plan, effort=args.effort, long_context=args.long,
+                         client=args.client, seat=args.seat)
     print_launch_facts(facts)
     return 0
 
@@ -3507,11 +3413,11 @@ def _cmd_available(argv):
         supp = ",".join(supplementary_tiers(m))
         print(f"  {m['alias']:8s} {m['id']:20s} roles={','.join(m.get('roles') or [])}"
               + (f" supplementary={supp}" if supp else ""))
-        hops = "; ".join(f"{plan} {launcher}" for plan, launcher in plan_launchers(m, None, data))
+        paying = ", ".join(other_plans(m, None, data))
         tier = tier_phrase(long_context_tier(m, data), m)
         print(f"  {'':8s} effort {rungs} ({evid})" + (f"; avoid {avoid}" if avoid else "")
               + money + (f"; long context: {tier}" if tier else "") + f"; {cost}" + cap
-              + (f"; launchers: {hops}" if hops else ""))
+              + (f"; plans: {paying}" if paying else ""))
     gone = unavailable_reasons(data)
     if gone:
         print("excluded from selection (do not substitute by rule — re-select under the ladder):")
@@ -3695,7 +3601,7 @@ def _cmd_context_window(argv):
 
 # The client reserve below a window is `client_reserve`'s, on every transport; `output_cap` only chooses the cap.
 # Bound the cap at a quarter of its window so it cannot compact before 75%, the measured
-# floor below which compaction read as a defect (codex_proxy_sidecar.sh: 70% on luna).
+# floor below which compaction read as a defect (the codex route: 70% on luna).
 OUTPUT_WINDOW_DIVISOR = 4
 
 
@@ -3724,7 +3630,7 @@ def compaction_point(entry, job=None, data=None):
     output cap the launcher passes (`output_cap`, or the transport's `child_output_cap`). That window is
     `anthropic_window`'s `autoCompactWindow` (source `auto-compact`: the login's cap, or a Claude row's operating
     point), else the window the launcher declares (source `declared-window`), which a transport with a
-    `child_output_cap` declares that cap below the row's window, as `sc_declared_context_window` does. `job`
+    `child_output_cap` declares that cap below the row's window, as `job_call.declared_window` does. `job`
     selects the larger window (`longContext`, `-M`) only where the row has one: a row with no window past its
     default is sized at the default, as its launcher refuses `-M` there.
     `(None, "unknown")` when the row states no window."""
@@ -3775,7 +3681,7 @@ def _cmd_child_output_cap(argv):
 
 
 def _cmd_rail_tier(argv):
-    """Print the rail tier (`detailed|condensed|minimal`) a model string reads at."""
+    """Print the rail tier (`detailed|condensed`) a model string reads at."""
     if len(argv) != 1:
         print("usage: model_registry.py rail-tier <model>", file=sys.stderr)
         return 2
@@ -3866,17 +3772,15 @@ def _cmd_review_state(argv):
 
 
 def _stage_ladder_receipt(text, tiers):
-    """Stage the stdout this run is about to deliver, with the tiers it prints and the digest of the ladder it cut
-    them from. The Bash PostToolUse entry (`model_ladder_gate.mark_loaded`) credits them, for that ladder's text,
-    when that text appears whole inside the delivered output; an output cut by a pipe, `head`, a filter or a
+    """Stage the stdout this run is about to deliver, with the tiers it prints. The Bash PostToolUse entry
+    (`model_ladder_gate.mark_loaded`) credits them when that text appears whole inside the delivered output; an output cut by a pipe, `head`, a filter or a
     redirect leaves the tiers uncredited. True when staged."""
     session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
     if not session_id:
         return False
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
     import _hook_state
-    return _hook_state.stage_ladder_receipt(session_id, _hook_state.stdout_sha256(text), tiers, text,
-                                            ladder=_hook_state.ladder_text_digest(ladder_path()))
+    return _hook_state.stage_ladder_receipt(session_id, _hook_state.stdout_sha256(text), tiers, text)
 
 
 # Retired commands, each mapped to the command that does the same job. A caller that still names one
@@ -3887,10 +3791,8 @@ _RETIRED = {
                     "those tiers)",
     "sidecar-fields": "python3 .claude/tools/model_registry.py launch-fields <model> [--plan <plan>]",
     "transport-status": "python3 .claude/tools/model_registry.py available",
-    "band-satisfies": "python3 .claude/tools/provider_capacity.py host-band <plan> --min-band <band>",
     "effort-avoid": "python3 .claude/tools/model_registry.py launch-fields <model> --effort <rung> "
                     "(its SC_EFFORT_AVOIDED fact)",
-    "plan-for-launcher": "python3 .claude/tools/model_registry.py launch-fields --launcher <path>",
 }
 
 

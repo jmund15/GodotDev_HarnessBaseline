@@ -12,7 +12,7 @@ retire_when:
 
 **Verify current behavior:** a renewed prompt is not proof the retired shell-shape regression returned. Record the actual tool result and distinguish a hook denial from a classifier verdict.
 
-**Current hook status:** `bash_shape_guard.py` is deleted; `hooks/pre_bash_dispatch.py` lists the Bash guards that remain. For current denials, use `/sync_permissions` §Identify the denial layer before changing permissions; a renewed prompt alone does not justify adding or reactivating a guard.
+**Current hook status:** `bash_shape_guard.py` is deleted; `hooks/pre_bash_dispatch.py` lists the Bash guards that remain. For current denials, read `/permissions` → Recently denied, `claude auto-mode config` and https://code.claude.com/docs/en/auto-mode-config#review-denials before changing permissions; a renewed prompt alone does not justify adding or reactivating a guard.
 
 **Shapes whose behavior is still unmeasured:** an engine binary named through an env var, such as `"$ENGINE_BIN" <args>` (allow rules match EXPANDED text, so an env-var form matches no rule; run the engine through the project's launcher script), backslash-escaped whitespace in paths, and `< file` input redirection.
 

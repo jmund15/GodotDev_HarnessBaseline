@@ -46,7 +46,7 @@ try:
     check(out.returncode == 0 and float(out.stdout) >= second, 'the CLI prints the tree total', (out.returncode, out.stdout))
 finally:
     stop.write_text('')
-    parent.wait(timeout=30)
+    parent.wait()
 
 gone = subprocess.run([sys.executable, str(TOOL), str(parent.pid)], capture_output=True, text=True)
 check(gone.returncode == 1 and gone.stdout == '', 'a gone root prints nothing and exits 1', (gone.returncode, gone.stdout))

@@ -1,8 +1,7 @@
-"""Re-runnable proof for tools/sidecar_argv.py, the one reader of sidecar launch argv.
+"""Re-runnable proof for tools/sidecar_argv.py, the one reader of a fan-out call.
 
-It splits a shell command into executed segments, finds the `*_sidecar.sh` and `sidecar_fanout.py`
-calls those segments run (never a quoted mention), keeps the invoked path as written, and reads a
-launcher's flags the way getopts reads SC_OPTSTRING. A `<launcher> --check` probe is not a dispatch.
+It splits a shell command into executed segments, finds the `sidecar_fanout.py` and `review_panel.py`
+calls those segments run (never a quoted mention) with their arguments, and reads a fan-out's own argv.
 
     python3 .claude/tests/test_sidecar_argv.py
 """
@@ -16,7 +15,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CLAUDE = os.path.abspath(os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(CLAUDE, "tools"))
 
-import orchestration_metrics as om  # noqa: E402
 
 try:
     import sidecar_argv  # noqa: E402
@@ -35,191 +33,96 @@ def _call(name, *args):
 
 def _reset_derived():
     """Drop the derived option and flag sets, so the next read sees the current parser and shell line."""
-    for name in ("_fanout_options", "_sidecar_value_letters"):
+    for name in ("_fanout_options",):
         reset = getattr(sidecar_argv, name, None)
         if reset is not None:
             reset.cache_clear()
 
 
-def _plain(invocations):
-    if not isinstance(invocations, list):
-        return invocations
-    return [(i.kind, i.script, i.path, list(i.args)) for i in invocations]
-
-
-def _shipped_launcher():
-    scripts = os.path.join(CLAUDE, "scripts")
-    return next((n for n in sorted(os.listdir(scripts)) if n.endswith("_sidecar.sh")), None)
+def _calls(command, *args):
+    found = _call("fanout_calls", command, *args)
+    return [(script, list(argv)) for script, argv in found] if isinstance(found, list) else found
 
 
 def main():
     cases = []
 
-    for command, runs in (("cd x && python3 .claude/tools/lens_briefs.py prepare --spec s.json --out o", True),
-                          ("python3 t/lens_briefs.py pre\"\"pare --spec s.json", True),
-                          ("python3 t/lens_brief''s.py 'prepare'", True),
-                          ("echo $(python3 t/lens_briefs.py prepare)", True),
-                          ("bash -c 'python3 t/lens_briefs.py prepare'", True),
-                          ("echo 'python3 t/lens_briefs.py prepare'", False),
-                          ("grep prepare t/lens_briefs.py", False),
-                          ("python3 t/lens_briefs.py compose prepare", False)):
-        cases.append(("runs_prepare reads the resolved words: %s" % command,
-                      _call("runs_prepare", command) is runs))
-
     cases.append(("segments split on ; && | and newlines",
                   _call("shell_segments", "a 1; b && c | d\ne")
                   == [["a", "1"], ["b"], ["c"], ["d"], ["e"]]))
-    heredoc_then_launch = ("cat >> brief.md <<'EOF'\nStep 1 built it's `x` \"quoted\".\nEOF\n"
-                           "bash a/x_sidecar.sh -m f -l run")
-    cases.append(("a launch after a heredoc whose body does not tokenize is still an invocation",
-                  [c[:2] for c in _call("launcher_calls", heredoc_then_launch) or []] == [("sidecar", "x_sidecar.sh")]))
-    launch_in_heredoc = "cat > run.sh <<-EOF\n\tbash a/x_sidecar.sh -m f\n\tEOF\necho done"
-    cases.append(("a launch line inside a heredoc body is file content, not an invocation",
-                  _call("launcher_calls", launch_in_heredoc) == []))
-    quoted_body_backticks = ("cat > x.py <<'PYEOF'\nwhere = \"`.claude/tools/sidecar_fanout.py`\"\nPYEOF\n"
-                             "python3 x.py")
+    run = "python3 t/sidecar_fanout.py j.json"
+    one = [("sidecar_fanout.py", ["j.json"])]
+    cases.append(("a launch after a heredoc whose body does not tokenize is still a call",
+                  _calls("cat >> brief.md <<'EOF'\nStep 1 built it's `x` \"quoted\".\nEOF\n" + run) == one))
+    cases.append(("a launch line inside a heredoc body is file content, not a call",
+                  _calls("cat > run.sh <<-EOF\n\t%s\n\tEOF\necho done" % run) == []))
     cases.append(("backticks inside a quoted-delimiter heredoc body are text, not a substitution",
-                  _plain(_call("launcher_invocations", quoted_body_backticks)) == []))
-    unquoted_body_substitution = "cat > x.txt <<EOF\n$(bash a/x_sidecar.sh -m f)\nEOF"
+                  _calls("cat > x.py <<'PYEOF'\nwhere = \"`.claude/tools/sidecar_fanout.py`\"\nPYEOF\n"
+                         "python3 x.py") == []))
     cases.append(("a substitution inside an unquoted heredoc body still runs",
-                  [c[:2] for c in _plain(_call("launcher_invocations", unquoted_body_substitution)) or []]
-                  == [("sidecar", "x_sidecar.sh")]))
+                  _calls("cat > x.txt <<EOF\n$(%s)\nEOF" % run) == one))
     cases.append(("a here-string is not a heredoc: the next line still runs",
-                  [c[:2] for c in _call("launcher_calls", "grep x <<< 'a'\nbash a/x_sidecar.sh -m f") or []]
-                  == [("sidecar", "x_sidecar.sh")]))
+                  _calls("grep x <<< 'a'\n" + run) == one))
     cases.append(("redirections are stripped from a segment",
                   _call("strip_redirections", ["x", ">", "log", "2>/dev/null", "y"]) == ["x", "y"]))
 
-    cases.append(("a launch line quoted inside echo is not an invocation",
-                  _plain(_call("launcher_invocations", "echo 'bash a/x_sidecar.sh -m f'")) == []))
-    cases.append(("a launch line inside python -c is not an invocation",
-                  _plain(_call("launcher_invocations",
-                               "python3 -c \"print('bash a/x_sidecar.sh -m f')\"")) == []))
-    cases.append(("a launcher named as another program's argument is not an invocation",
-                  _plain(_call("launcher_invocations",
-                               "python3 bench.py --launcher a/x_sidecar.sh")) == []))
-    cases.append(("an env-prefixed launch after && is an invocation",
-                  _plain(_call("launcher_invocations",
-                               "cd /tmp && FOO=1 bash a/x_sidecar.sh -m flash"))
-                  == [("sidecar", "x_sidecar.sh", "a/x_sidecar.sh", ["-m", "flash"])]))
-    cases.append(("bash -x before the launcher is skipped",
-                  _plain(_call("launcher_invocations", "bash -x a/x_sidecar.sh -e high"))
-                  == [("sidecar", "x_sidecar.sh", "a/x_sidecar.sh", ["-e", "high"])]))
+    for label, command in (
+        ("a launch line quoted inside echo", "echo '%s'" % run),
+        ("a launch line inside python -c", "python3 -c \"print('%s')\"" % run),
+        ("a tool named as another program's argument", "python3 bench.py --launcher t/sidecar_fanout.py"),
+        ("a single launcher typed by hand", "bash a/x_sidecar.sh -m f"),
+    ):
+        cases.append(("%s is no fan-out call" % label, _calls(command) == []))
+    cases.append(("a call keeps the script's lowercase basename and its own arguments",
+                  _calls("cd /tmp && FOO=1 python3 -u ./.claude/tools/Sidecar_Fanout.py j.json --out-dir r > log")
+                  == [("sidecar_fanout.py", ["j.json", "--out-dir", "r"])]))
+    # Wrapper commands, `bash -c` carriers and compound shapes still EXECUTE the call (observed 2026-09-23 and
+    # S40, 2026-09-24: a gate keyed on this reader failed open for every shape it did not recognize).
+    for label, command in (
+        ("nohup", "nohup " + run),
+        ("timeout with a duration", "timeout 600 " + run),
+        ("timeout with options", "timeout -k 5 --signal=TERM 600 " + run),
+        ("env with options and assignments", "env -u HOME FOO=1 " + run),
+        ("time", "time " + run),
+        ("nice -n", "nice -n 5 " + run),
+        ("command and exec", "command exec " + run),
+        ("bash -c", "bash -c '%s'" % run),
+        ("sh -lc after cd", "cd x && sh -lc 'cd y && %s'" % run),
+        ("subshell", "(%s)" % run),
+        ("cd-prefixed subshell", "(cd wt && %s)" % run),
+        ("brace group", "{ %s; }" % run),
+        ("if/then body", "if true; then %s; fi" % run),
+        ("if condition", "if %s; then :; fi" % run),
+        ("for/do body", "for i in 1; do %s; done" % run),
+        ("negated", "! " + run),
+        ("eval string", "eval '%s'" % run),
+        ("unquoted $() substitution", "echo $(%s)" % run),
+        ("double-quoted $() substitution", "echo \"$(%s)\"" % run),
+        ("backtick substitution", "x=`%s`" % run),
+        ("process substitution", "cat <(%s)" % run),
+        ("bash -o pipefail -c", "bash -o pipefail -c '%s'" % run),
+        ("a heredoc a shell reads", "bash <<'EOF'\n%s\nEOF" % run),
+    ):
+        cases.append(("%s: the launch is a call" % label, _calls(command) == one))
     # 2026-09-24: `bash -n <launcher>` (syntax check) was denied as a dispatch needing the ladder read.
-    cases.append(("bash -n (parse only) executes nothing: not an invocation",
-                  _plain(_call("launcher_invocations", "bash -n a/x_sidecar.sh")) == []))
-    cases.append(("... also inside a combined flag cluster (-xn)",
-                  _plain(_call("launcher_invocations", "bash -xn a/x_sidecar.sh")) == []))
-    cases.append(("Invocation.path is the invoked token as written; script is its lowercase basename",
-                  _plain(_call("launcher_invocations", "./.claude/scripts/Ok_Sidecar.sh -A"))
-                  == [("sidecar", "ok_sidecar.sh", "./.claude/scripts/Ok_Sidecar.sh", ["-A"])]))
-    cases.append(("a fan-out call is a fanout invocation",
-                  _plain(_call("launcher_invocations",
-                               "python3 .claude/tools/sidecar_fanout.py j.json --out-dir r > log"))
-                  == [("fanout", "sidecar_fanout.py", ".claude/tools/sidecar_fanout.py",
-                       ["j.json", "--out-dir", "r"])]))
-    # Wrapper commands and `bash -c` carriers still EXECUTE the launcher (observed 2026-09-23: a
-    # gate keyed on this reader failed open for every shape it did not recognize).
-    x_launch = [("sidecar", "x_sidecar.sh", "a/x_sidecar.sh", ["-m", "f"])]
     for label, command in (
-        ("nohup", "nohup bash a/x_sidecar.sh -m f"),
-        ("timeout with a duration", "timeout 600 bash a/x_sidecar.sh -m f"),
-        ("timeout with options", "timeout -k 5 --signal=TERM 600 bash a/x_sidecar.sh -m f"),
-        ("env with options and assignments", "env -u HOME FOO=1 bash a/x_sidecar.sh -m f"),
-        ("time", "time bash a/x_sidecar.sh -m f"),
-        ("nice -n", "nice -n 5 bash a/x_sidecar.sh -m f"),
-        ("command and exec", "command exec bash a/x_sidecar.sh -m f"),
-        ("bash -c", "bash -c 'bash a/x_sidecar.sh -m f'"),
-        ("sh -lc after cd", "cd x && sh -lc 'cd y && bash a/x_sidecar.sh -m f'"),
-    ):
-        cases.append(("a %s-wrapped launch is an invocation" % label,
-                      _plain(_call("launcher_invocations", command)) == x_launch))
-    # Compound shapes and carriers the shell still executes (S40, 2026-09-24: each returned [] and
-    # the ladder gate exited before judging it).
-    for label, command in (
-        ("subshell", "(bash a/x_sidecar.sh -m f)"),
-        ("cd-prefixed subshell", "(cd wt && bash a/x_sidecar.sh -m f)"),
-        ("brace group", "{ bash a/x_sidecar.sh -m f; }"),
-        ("if/then body", "if true; then bash a/x_sidecar.sh -m f; fi"),
-        ("if condition", "if bash a/x_sidecar.sh -m f; then :; fi"),
-        ("negated", "! bash a/x_sidecar.sh -m f"),
-        ("eval string", "eval 'bash a/x_sidecar.sh -m f'"),
-        ("unquoted $() substitution", "echo $(bash a/x_sidecar.sh -m f)"),
-        ("double-quoted $() substitution", "echo \"$(bash a/x_sidecar.sh -m f)\""),
-        ("backtick substitution", "x=`bash a/x_sidecar.sh -m f`"),
-        ("process substitution", "cat <(bash a/x_sidecar.sh -m f)"),
-        ("bash -o pipefail -c", "bash -o pipefail -c 'bash a/x_sidecar.sh -m f'"),
-    ):
-        cases.append(("%s: the launch is an invocation" % label,
-                      _plain(_call("launcher_invocations", command)) == x_launch))
-    # The launches are read from the one production of the code a command holds (`hooks/_shell_code.py`): every body
-    # it runs, each word as bash passes it.
-    for label, command in (
-        ("a script the command wrote and runs", "printf 'bash a/x_sidecar.sh -m f\\n' > s.sh; bash s.sh"),
-        ("a heredoc a shell reads", "bash <<'EOF'\nbash a/x_sidecar.sh -m f\nEOF"),
-        ("what a shell reads on stdin", "echo 'bash a/x_sidecar.sh -m f' | bash"),
-        ("a launcher path the call holds", "L=a/x_sidecar.sh; bash $L -m f"),
-        ("a program word the call holds", "B=bash; $B a/x_sidecar.sh -m f"),
-        ("a Python launch", "python3 -c \"import os; os.system('bash a/x_sidecar.sh -m f')\""),
-    ):
-        cases.append(("%s: the launch is an invocation" % label,
-                      _plain(_call("launcher_invocations", command)) == x_launch))
-        cases.append(("%s: the launch is counted once" % label, _call("launch_count", command, "sidecar") == 1))
-    cases.append(("a launch line a heredoc holds as data is not counted",
-                  _call("launch_count", "cat > run.sh <<'EOF'\nbash a/x_sidecar.sh -m f\nEOF", "sidecar") == 0))
-    cases.append(("a for/do-body fan-out is a fanout invocation",
-                  _plain(_call("launcher_invocations",
-                               "for i in 1; do python3 t/sidecar_fanout.py j.json; done"))
-                  == [("fanout", "sidecar_fanout.py", "t/sidecar_fanout.py", ["j.json"])]))
-    for label, command in (
-        ("a single-quoted $() mention", "echo '$(bash a/x_sidecar.sh -m f)'"),
-        ("a quoted mention inside a subshell", "(echo 'bash a/x_sidecar.sh -m f')"),
-        ("an eval of an echo", "eval 'echo bash a/x_sidecar.sh -m f'"),
-        ("bash -o pipefail -n (parse only)", "bash -o pipefail -n a/x_sidecar.sh"),
-        ("bash -n inside a brace group", "{ bash -n a/x_sidecar.sh; }"),
-    ):
-        cases.append(("%s is not an invocation" % label,
-                      _plain(_call("launcher_invocations", command)) == []))
-    cases.append(("a bash -c carried fan-out is a fanout invocation",
-                  _plain(_call("launcher_invocations",
-                               "bash -c 'python3 t/sidecar_fanout.py j.json'"))
-                  == [("fanout", "sidecar_fanout.py", "t/sidecar_fanout.py", ["j.json"])]))
-    for label, command in (
-        ("a wrapped grep naming the launcher", "timeout 5 grep -n m a/x_sidecar.sh"),
-        ("a bash -c echo of a launch line", "bash -c 'echo bash a/x_sidecar.sh -m f'"),
-        ("a bare env listing piped to grep", "env | grep x_sidecar.sh"),
-        ("a launcher path after a process substitution",
+        ("bash -n (parse only)", "bash -n t/sidecar_fanout.py"),
+        ("... also inside a combined flag cluster (-xn)", "bash -xn t/sidecar_fanout.py"),
+        ("a heredoc holding the line as data", "cat > run.sh <<'EOF'\n%s\nEOF" % run),
+        ("a single-quoted $() mention", "echo '$(%s)'" % run),
+        ("a quoted mention inside a subshell", "(echo '%s')" % run),
+        ("an eval of an echo", "eval 'echo %s'" % run),
+        ("bash -o pipefail -n (parse only)", "bash -o pipefail -n t/sidecar_fanout.py"),
+        ("bash -n inside a brace group", "{ bash -n t/sidecar_fanout.py; }"),
+        ("a wrapped grep naming the tool", "timeout 5 grep -n m t/sidecar_fanout.py"),
+        ("a bash -c echo of a launch line", "bash -c 'echo %s'" % run),
+        ("a bare env listing piped to grep", "env | grep sidecar_fanout.py"),
+        ("a tool path after a process substitution",
          "diff <(git show HEAD:t/sidecar_fanout.py) t/sidecar_fanout.py"),
-        ("a launcher path after an output process substitution", "tee >(cat) a/x_sidecar.sh"),
+        ("a tool path after an output process substitution", "tee >(cat) t/sidecar_fanout.py"),
         ("a double-quoted <( mention", "echo \"<(x) t/sidecar_fanout.py\""),
     ):
-        cases.append(("%s is not an invocation" % label,
-                      _plain(_call("launcher_invocations", command)) == []))
-    cases.append(("launcher_calls projects (kind, script, args)",
-                  _call("launcher_calls", "bash a/x_sidecar.sh -m f")
-                  == [("sidecar", "x_sidecar.sh", ["-m", "f"])]))
-
-    cases.append(("clustered flags, glued and separate values",
-                  _call("sidecar_flags", ["-AW", "-mflash", "-e", "high", "-R", "r.json"])
-                  == {"A": True, "W": True, "m": "flash", "e": "high", "R": "r.json"}))
-    cases.append(("-X is a bare flag",
-                  _call("sidecar_flags", ["-X", "-m", "f"]) == {"X": True, "m": "f"}))
-    # S9: -Y carries the launch's pin basis, `<pick>,<spec>`; it consumes the next token like -m.
-    cases.append(("-Y is a value flag",
-                  _call("sidecar_flags", ["-Y", "cell,tight", "-m", "f"]) == {"Y": "cell,tight", "m": "f"}
-                  and _call("sidecar_flags", ["-Ycell,tight"]) == {"Y": "cell,tight"}
-                  and "Y" in (getattr(sidecar_argv, "SIDECAR_VALUE_FLAGS", None) or ())))
-    cases.append(("sidecar_flag_pairs keeps repeated -C and -a values in order",
-                  _call("sidecar_flag_pairs", ["-C", "one", "-a", "two", "-C", "three", "-a", "four"])
-                  == ([ ("C", "one"), ("a", "two"), ("C", "three"), ("a", "four") ], 8)))
-    cases.append(("sidecar_flag_pairs retains bare -X and reports the first operand",
-                  _call("sidecar_flag_pairs", ["-X", "-m", "f", "operand", "-a", "later"])
-                  == ([ ("X", True), ("m", "f") ], 3)))
-    cases.append(("a --long option ends flag parsing (no spurious effort from --check)",
-                  _call("sidecar_flags", ["--check", "-m", "f"]) == {}))
-    cases.append(("-- and the first operand end flag parsing",
-                  _call("sidecar_flags", ["-m", "f", "--", "-e", "x"]) == {"m": "f"}
-                  and _call("sidecar_flags", ["-m", "f", "op", "-e", "x"]) == {"m": "f"}))
+        cases.append(("%s is no call" % label, _calls(command) == []))
 
     cases.append(("fan-out args return the unresolved jobs and out-dir values",
                   _call("parse_fanout_args", ["--max-parallel", "2", "j.json", "--out-dir", "r"])
@@ -231,16 +134,12 @@ def main():
                   _call("parse_fanout_args", ["j.json", "--review", "--fold", "t.md", "--fold-alias", "arm-a",
                                               "--fold-effort", "medium", "--plan", "a.md", "--plan=b.md",
                                               "--max-parallel", "7"]) == ("j.json", None)))
-    cases.append(("a --fold-plan launch still names its jobs file",
-                  _call("parse_fanout_args", ["j.json", "--review", "--fold", "t.md", "--fold-plan", "max"])
-                  == ("j.json", None)
-                  and _call("parse_fanout_args", ["j.json", "--fold-plan=max"]) == ("j.json", None)))
     cases.append(("an empty token from an unquoted variable that expanded to nothing is no argument",
                   _call("parse_fanout_args", ["j.json", "--review", "--out-dir", "o", "", "--detach"])
                   == ("j.json", "o")))
     cases.append(("a fan-out mode that launches nothing is not a launch",
                   _call("parse_fanout_args", ["--status", "o"]) is None
-                  and _call("parse_fanout_args", ["--review-artifact", "r.json", "--select", "F1"]) is None))
+                  and _call("parse_fanout_args", ["--wait-on", "o"]) is None))
     cases.append(("an unknown fan-out option or a second positional is refused",
                   _call("parse_fanout_args", ["-x", "j.json"]) is None
                   and _call("parse_fanout_args", ["a.json", "b.json"]) is None
@@ -255,21 +154,23 @@ def main():
                   and _call("parse_fanout_args", ["j.json", "--det", "--dry"]) == ("j.json", None)
                   and _call("parse_fanout_args", ["j.json", "--fold-a", "arm-a"]) == ("j.json", None)))
     cases.append(("an ambiguous prefix, a prefix of a non-launch mode and an unknown prefix are no launch",
-                  _call("parse_fanout_args", ["j.json", "--re"]) is None
+                  _call("parse_fanout_args", ["j.json", "--fold-"]) is None
                   and _call("parse_fanout_args", ["--stat", "o"]) is None
-                  and _call("parse_fanout_args", ["--select", "F1", "j.json"]) is None
+                  and _call("parse_fanout_args", ["--wai", "o", "j.json"]) is None
                   and _call("parse_fanout_args", ["j.json", "--outx", "r"]) is None))
     cases.append(("an exact option wins over longer options it prefixes",
                   _call("parse_fanout_args", ["j.json", "--fold", "t.md", "--out-dir", "r"]) == ("j.json", "r")))
 
-    for flag in ('--root', '--ledger-head', '--ledger-blobs', '--ledger-inputs'):
+    for flag in ('--root', '--ledger-head', '--ledger-blobs', '--ledger-task'):
         for option in ([flag, 'fixture'], [flag + '=fixture']):
             cases.append((flag + ' keeps the jobs path with ' + repr(option),
                           _call('parse_fanout_args', option + ['jobs.json']) == ('jobs.json', None)))
 
     try:
+        import review_panel  # noqa: E402
         import sidecar_fanout  # noqa: E402
-        parser_options = {opt for action in sidecar_fanout.build_parser()._actions for opt in action.option_strings}
+        parser_options = {opt for tool in (sidecar_fanout, review_panel)
+                          for action in tool.build_parser()._actions for opt in action.option_strings}
         non_launch = set(sidecar_fanout.NON_LAUNCH_OPTIONS)
         values, flags, every = (set(group) for group in sidecar_argv._fanout_options())
         derived = (non_launch <= parser_options and every == parser_options
@@ -299,66 +200,7 @@ def main():
     cases.append(("an option added to sidecar_fanout's parser is read as a launch option",
                   planted_parse == ("j.json", None)))
 
-    # An unreadable SC_OPTSTRING line raises; an empty flag set would parse every launch as flagless.
-    real_lib = getattr(sidecar_argv, "_SHELL_LIB", None)
-    raised = False
-    if real_lib is not None:
-        sidecar_argv._SHELL_LIB = os.path.join(HERE, "no-such-sidecar_common.sh")
-        _reset_derived()
-        try:
-            _ = sidecar_argv.SIDECAR_VALUE_FLAGS
-        except OSError:
-            raised = True
-        finally:
-            sidecar_argv._SHELL_LIB = real_lib
-            _reset_derived()
-    cases.append(("an unreadable SC_OPTSTRING raises instead of returning an empty flag set", raised))
-
-    launcher = _shipped_launcher()
-    check_rows =om.sidecar_launches("bash .claude/scripts/%s --check -m flash" % launcher) if launcher else None
-    cases.append(("sidecar_launches returns [] for a <launcher> --check probe", check_rows == []))
-    launch_rows = om.sidecar_launches("bash .claude/scripts/%s -m flash -e high" % launcher) if launcher else None
-    cases.append(("sidecar_launches still reads a real launch",
-                  isinstance(launch_rows, list) and len(launch_rows) == 1
-                  and launch_rows[0]["model"] == "flash" and launch_rows[0]["effort"] == "high"))
-
-    # 2026-10-09, session ffd4976e: `T=$(mktemp -d) && <launcher> -R "$T/x.record.json"` registered
-    # `<cwd>/$/x.record.json`, a record no run writes, so the Stop hook waited on it every turn. A value known
-    # only at run time leaves `$T` as written, where the tracker's shell-variable check refuses it.
-    runtime = [om.sidecar_launches('%s && bash .claude/scripts/%s -l x -R "$T/x.record.json" -- hi' % (assign, launcher))
-               if launcher else None for assign in ("T=$(mktemp -d)", "T=`mktemp -d`", "T=$OTHER/sub")]
-    cases.append(("a run-time assignment leaves $T in the record path",
-                  all(rows and len(rows) == 1 and "$T" in (rows[0]["record"] or "") for rows in runtime)))
-    literal = om.sidecar_launches('T=/tmp/x && bash .claude/scripts/%s -l x -R "$T/x.record.json" -- hi'
-                                  % launcher) if launcher else None
-    cases.append(("a literal assignment still resolves the record path",
-                  bool(literal) and literal[0]["record"].replace("\\", "/").endswith("/tmp/x/x.record.json")))
-
-    # 2026-10-19, session 00000000: `--ledger-head $(git rev-parse HEAD)` lost its value to the substitution
-    # strip, so `--ledger-blobs` became that option's value, the fan-out read as no launch, and the session
-    # watcher printed NONE until the launcher registered its own seat.
-    substituted = ("S=r5; python3 .claude/tools/sidecar_fanout.py $S/jobs.json --out $S/out --review "
-                   "--ledger-head $(git rev-parse HEAD) --ledger-blobs $S/blobs.json --detach 2>&1 | tail -1")
-    calls = _call("launcher_calls", substituted) or []
-    parsed = _call("parse_fanout_args", calls[0][2]) if calls else None
-    cases.append(("a command substitution in a fan-out option value keeps the argv parseable",
-                  bool(parsed) and parsed[0] == "r5/jobs.json" and parsed[1] == "r5/out"))
-    inner = _call("launcher_calls", "echo $(bash a/x_sidecar.sh -m f)") or []
-    cases.append(("a launcher inside a substitution body is still read",
-                  [c[:2] for c in inner] == [("sidecar", "x_sidecar.sh")]))
-
-    # 2026-11-21, a live session: a panel's `--review-close` call consolidates seats an earlier call launched,
-    # yet each seat registered as a launch of it, and the Stop hook reported all six "never started".
     import tempfile
-    panel = tempfile.mkdtemp()
-    jobs_file = os.path.join(panel, "jobs.json").replace("\\", "/")
-    with open(jobs_file, "w", encoding="utf-8") as fh:
-        json.dump([{"label": "pc-seat", "model": "planted-row", "effort": "high", "promptFile": "b.md", "kind": "reviewer"}], fh)
-    close = "python3 .claude/tools/sidecar_fanout.py %s --review --out %s --review-close" % (jobs_file, panel)
-    cases.append(("a --review-close call launches no job of its jobs file", om.sidecar_launches(close) == []))
-    cases.append(("the same call without --review-close still reads its jobs as launches",
-                  len(om.sidecar_launches(close.replace(" --review-close", ""))) == 1))
-
     # A `lens_briefs.py prepare` call launches the panel it prepares, so every reader of a fan-out call (the gates,
     # the dispatch table, the kill guard) reads it as that fan-out call: the jobs file it writes, nothing it does not launch.
     prep_dir = tempfile.mkdtemp().replace("\\", "/")
@@ -368,21 +210,21 @@ def main():
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(spec, fh)
         cmd = "python3 .claude/tools/lens_briefs.py prepare --spec %s --out %s/out%s" % (path, prep_dir, tail)
-        return [c for c in sidecar_argv.launcher_invocations(cmd) if c.kind == "fanout"]
+        return sidecar_argv.fanout_calls(cmd)
 
     review = prep({"mode": "plan-check", "prefix": "pc"})
     cases.append(("a launching prepare call reads as a --review fan-out over its jobs file",
-                  len(review) == 1 and review[0].args[0] == prep_dir + "/out/jobs_pc.json"
-                  and "--review" in review[0].args and "--detach" in review[0].args))
+                  len(review) == 1 and review[0][1][0] == prep_dir + "/out/jobs_pc.json"
+                  and review[0][0] == "review_panel.py" and "--wait" in review[0][1]))
     cases.append(("the jobs file defaults to the mode's name, as prepare writes it",
-                  [c.args[0] for c in prep({"mode": "session-audit"})] == [prep_dir + "/out/jobs_session-audit.json"]))
+                  [args[0] for _script, args in prep({"mode": "session-audit"})] == [prep_dir + "/out/jobs_session-audit.json"]))
     explore = prep({"mode": "explore", "prefix": "ex", "target": "native"})
     cases.append(("an explore prepare is the detached fan-out whatever its target says",
-                  len(explore) == 1 and "--review" not in explore[0].args and "--detach" in explore[0].args))
+                  len(explore) == 1 and explore[0][0] == "sidecar_fanout.py" and "--wait" in explore[0][1]))
     delegate = prep({"mode": "delegate"})
     cases.append(("a delegate prepare launches the detached fan-out over the jobs.json it writes",
-                  len(delegate) == 1 and delegate[0].args[0] == prep_dir + "/out/jobs.json"
-                  and "--review" not in delegate[0].args and "--detach" in delegate[0].args))
+                  len(delegate) == 1 and delegate[0][1][0] == prep_dir + "/out/jobs.json"
+                  and delegate[0][0] == "sidecar_fanout.py" and "--wait" in delegate[0][1]))
     cases.append(("--no-launch and the native target launch no fan-out",
                   not prep({"mode": "plan-check"}, " --no-launch")
                   and not prep({"mode": "plan-check", "target": "native"})))
@@ -391,27 +233,15 @@ def main():
         json.dump({"mode": "plan-check", "prefix": "pc"}, fh)
     cd_cmd = ("cd %s && python3 .claude/tools/lens_briefs.py prepare --spec spec.json --out out"
               % after_cd)
-    cd_calls = [c for c in sidecar_argv.launcher_invocations(cd_cmd, cwd=after_cd)
-                if c.kind == "fanout"]
+    cd_calls = sidecar_argv.fanout_calls(cd_cmd, cwd=after_cd)
     cases.append(("a prepare after a cd reads its relative --spec and --out from the hook's cwd",
-                  len(cd_calls) == 1 and cd_calls[0].args[0] == after_cd + "/out/jobs_pc.json"))
+                  len(cd_calls) == 1 and cd_calls[0][1][0] == after_cd + "/out/jobs_pc.json"))
     cases.append(("a prepare whose spec cannot be read is no recognised launch",
-                  not [c for c in sidecar_argv.launcher_invocations(
-                      "python3 .claude/tools/lens_briefs.py prepare --spec %s/absent.json --out %s/out" % (prep_dir, prep_dir))]))
+                  not sidecar_argv.fanout_calls(
+                      "python3 .claude/tools/lens_briefs.py prepare --spec %s/absent.json --out %s/out" % (prep_dir, prep_dir))))
     cases.append(("a quoted mention of the prepare call launches nothing",
-                  not [c for c in sidecar_argv.launcher_invocations(
-                      "echo 'python3 .claude/tools/lens_briefs.py prepare --spec %s/spec.json --out %s/out'" % (prep_dir, prep_dir))]))
-    prep({"mode": "plan-check", "prefix": "pc"})
-    cases.append(("the dispatch table's launch reader tracks the prepare call's panel, deferred until the jobs file exists",
-                  [(s.get("kind"), s.get("missing")) for s in om.sidecar_launches(
-                      "python3 .claude/tools/lens_briefs.py prepare --spec %s/spec.json --out %s/out" % (prep_dir, prep_dir), prep_dir)]
-                  == [("fanout", True)]))
-
-    with open(os.path.join(CLAUDE, "scripts", "lib", "sidecar_common.sh"), encoding="utf-8") as fh:
-        optstring = re.search(r'^SC_OPTSTRING="([^"]*)"', fh.read(), re.M).group(1)
-    value_letters = set(re.findall(r"([A-Za-z]):", optstring))
-    cases.append(("SIDECAR_VALUE_FLAGS equals SC_OPTSTRING's value-taking letters",
-                  getattr(sidecar_argv, "SIDECAR_VALUE_FLAGS", None) == value_letters))
+                  not sidecar_argv.fanout_calls(
+                      "echo 'python3 .claude/tools/lens_briefs.py prepare --spec %s/spec.json --out %s/out'" % (prep_dir, prep_dir))))
 
     # A jobs file inside another checkout (a linked worktree the launch reads briefs from) keeps its run's records
     # in the launching checkout: records beside the jobs file die when that worktree retires. A jobs file in the

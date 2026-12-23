@@ -39,7 +39,7 @@ SPEC_NOTE = 'audit the spec, not the model'
 PICK_KINDS = ('cell', 'room', 'owner', 'default')
 SPEC_KINDS = ('tight', 'judged')
 SPEC_BUCKETS = SPEC_KINDS + ('unrecorded',)
-BUCKETS = ('unrated', 'sampled_out', 'no_outcome', 'outcome_unparseable', 'tier_absent', 'tier_unparseable',
+BUCKETS = ('unrated', 'no_outcome', 'outcome_unparseable', 'tier_absent', 'tier_unparseable',
            'requested_only', 'mixed', 'measurement_off_role', 'members')
 FOOTER = (('unrated', 'unrated'), ('no_outcome', 'no outcome'), ('outcome_unparseable', 'outcome unparseable'),
           ('tier_absent', 'tier absent'), ('tier_unparseable', 'tier unparseable'),
@@ -215,9 +215,8 @@ def cells(rows, *, run_sessions, registry=None, outcome_of=None):
     table = {}
     for row in rows:
         outcome = read(row)
-        if row.get('sampled_out') or outcome == 'unrated':
+        if outcome == 'unrated':
             buckets['unrated'] += 1
-            buckets['sampled_out'] += 1 if row.get('sampled_out') else 0
             continue
         if outcome == '?':
             buckets['no_outcome'] += 1
@@ -298,10 +297,7 @@ def report(rows, *, run_sessions, registry=None, outcome_of=None, write=print):
     b = result['buckets']
     parts = []
     for key, name in FOOTER:
-        text = f'{name} {b[key]}'
-        if key == 'unrated':
-            text += f" (of which sampled-out {b['sampled_out']})"
-        parts.append(text)
+        parts.append(f'{name} {b[key]}')
     write('buckets: ' + ', '.join(parts) + f"; total {result['total']}")
     write('verdict constants: ' + ', '.join(f'{k} {v}' for k, v in result['constants'].items()))
     for c in table:

@@ -22,7 +22,6 @@ sys.path.insert(0, os.path.join(CLAUDE, "tools"))
 
 import _hook_state  # noqa: E402
 import harness_edit_skill_reminder as hesr  # noqa: E402
-import skill_load_marker  # noqa: E402
 
 REFS = {
     "reference/skills_and_commands.md": ["7", "8", "9", "10", "11"],
@@ -121,14 +120,6 @@ def main():
                   LOAD in reason
                   and "Read in full each `skills/instruction_quality/reference/` file" in reason
                   and sorted(named) == sorted(every), (named, reason[-300:]))
-
-    session = "iqs-loaded"
-    skill_load_marker.process({"tool_name": "Skill", "session_id": session,
-                               "tool_input": {"skill": "instruction_quality"}})
-    out = hesr.process({"tool_name": "Edit", "session_id": session,
-                        "tool_input": {"file_path": "C:/repo/.claude/rules/some_rule.md"}}) or {}
-    check("the once-per-compaction reminder names the class files after the skill loads",
-          all("`%s`" % n in out.get("context", "") for n in every), out)
 
     print("\n%d failed" % len(FAILURES) if FAILURES else "\nall passed")
     for f in FAILURES:

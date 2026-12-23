@@ -2,7 +2,7 @@
 """A fan-out returns a capacity refusal it can already see in the launch call itself.
 
 `sidecar_fanout.admission_refusal` decides, from the capacity readers `pick_plan` uses, whether each job of
-a jobs file can be admitted now. `plan_job` and the PreToolUse hook call that one function: a named plan
+a jobs file can be admitted now. `plan_job` and `main` call that one function: a named plan
 without room refuses (a pinned plan never falls back), an unpinned job refuses only when no plan of its
 route has room, and an unreadable or stale reading decides nothing (the launcher's own gate still runs).
 """
@@ -10,7 +10,6 @@ import contextlib
 import io
 import json
 import os
-import shlex
 import sys
 import tempfile
 import time
@@ -26,7 +25,6 @@ import model_registry
 import provider_bands
 import provider_capacity
 import sidecar_fanout as sf
-import sidecar_dispatch_context as hook
 
 TMP = Path(tempfile.mkdtemp(prefix='sf_admission_'))
 PROMPT = TMP / 'p.md'
@@ -79,7 +77,7 @@ def plan(entry, table):
     with patch.object(provider_bands, 'read_capacity', planted(table)), \
             patch.object(sf, 'plan_load', lambda data: {}), \
             contextlib.redirect_stderr(io.StringIO()):
-        return sf.plan_job(dict(entry), DATA, TMP, False)
+        return sf.plan_job(dict(entry), DATA, TMP)
 
 
 class Admission(unittest.TestCase):
@@ -117,8 +115,7 @@ class Admission(unittest.TestCase):
     def test_an_unpinned_job_moves_to_the_plan_with_room(self):
         table = {PAID: FLOOR, OTHER: dict(ROOMY, transport=OTHER)}
         _label, argv, _out = plan(job(), table)
-        launcher = os.path.basename(model_registry.transport_meta(OTHER, DATA)['launcher'])
-        self.assertTrue(any(str(part).endswith(launcher) for part in argv), argv)
+        self.assertEqual(sf.plan_of(argv), OTHER, argv)
 
     def test_an_unpinned_job_with_no_plan_in_room_is_refused_naming_each_plan(self):
         with self.assertRaises(sf.JobError) as caught:
@@ -137,7 +134,7 @@ class Admission(unittest.TestCase):
         err = io.StringIO()
         with patch.object(provider_bands, 'read_capacity', planted({name: None for name in PLANS})), \
                 patch.object(sf, 'plan_load', lambda data: {}), contextlib.redirect_stderr(err):
-            label, argv, _out = sf.plan_job(job(), DATA, TMP, False)
+            label, argv, _out = sf.plan_job(job(), DATA, TMP)
         self.assertEqual(label, 'fix-r3')
         self.assertTrue(any(PAID in str(arg) or OTHER in str(arg) for arg in argv), argv)
         self.assertIn('can be read', err.getvalue())
@@ -186,127 +183,45 @@ class Admission(unittest.TestCase):
         self.assertIn('99% dispatch floor', err.getvalue())
 
 
-class HookAdmission(unittest.TestCase):
-    def call(self, table, jobs, flags='', background=False, confirmed=None, run=None):
-        self.confirmations = []
-        confirmed = table if confirmed is None else confirmed
+class NoRoomAdmission(unittest.TestCase):
+    """`sidecar_fanout.py` refuses a no-room job in its own call; `provider_capacity.reading` re-reads a blocking
+    cached reading live, so a plan the owner reset by hand is not refused on the old one."""
 
-        def confirm(argv, timeout, **kwargs):
-            self.confirmations.append((argv, timeout))
-            self.assertEqual(Path(argv[1]).name, 'provider_capacity.py')
-            self.assertEqual(argv[0], sys.executable)
-            self.assertGreater(timeout, 0)
-            self.assertLessEqual(timeout, hook.PREFLIGHT_TIMEOUT)
-            if run is not None:
-                return run(argv, timeout, **kwargs)
-            value = planted(confirmed)(argv[-1])
-            return types.SimpleNamespace(returncode=0, stdout=json.dumps(value), stderr='')
-
-        path = TMP / 'hook_jobs.json'
+    def call(self, table, jobs, flags=()):
+        path = TMP / 'admit_jobs.json'
         path.write_text(json.dumps(jobs), encoding='utf-8')
-        command = shlex.join(['python3', '.claude/tools/sidecar_fanout.py', str(path).replace('\\', '/'),
-                              '--out-dir', str(TMP / 'hook_out').replace('\\', '/')]) + flags
-        payload = {'tool_name': 'Bash', 'session_id': 'adm00001', 'cwd': str(ROOT),
-                   'tool_input': {'command': command, **({'run_in_background': True} if background else {})}}
-        out = io.StringIO()
-        with patch.object(provider_capacity, 'cached', lambda t, data=None, **k: planted(table)(t)), \
-                patch.object(provider_capacity, 'reading') as live, \
-                patch.object(hook, 'run_bounded', side_effect=confirm), \
-                patch.dict(os.environ, {'CLAUDE_PROJECT_DIR': str(ROOT), 'HARNESS_SIDECAR_PREFLIGHT': '1'}), \
-                patch.object(hook.sys, 'stdin', io.StringIO(json.dumps(payload))), \
-                patch.object(hook.sys, 'stdout', out), \
-                patch.object(hook.model_ladder_gate, 'doctrine_check', return_value=(None, None)), \
-                patch.object(hook, 'dispatch_checks', return_value=None), \
-                patch.object(hook, 'remember_checks'), \
-                patch.object(hook, 'fanout_allowed', return_value=False):
-            hook.main()
-        live.assert_not_called()
-        return json.loads(out.getvalue() or '{}').get('hookSpecificOutput') or {}
+        err = io.StringIO()
+        admitted = AssertionError('admitted')
+        with patch.object(provider_bands, 'read_capacity', lambda t, d=None, **k: planted(table)(t)), \
+                patch.object(sf, 'plan_job', side_effect=admitted), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                code = sf.main([str(path), '--out-dir', str(TMP / 'admit_out'), *flags])
+            except AssertionError as exc:
+                if exc is not admitted:
+                    raise
+                return ''
+        self.assertEqual(code, 2, err.getvalue())
+        return err.getvalue()
 
-    def test_a_backgrounded_fanout_with_a_named_no_room_plan_is_denied(self):
-        got = self.call({PAID: FLOOR}, [job(plan=PAID)], background=True)
-        self.assertEqual(got.get('permissionDecision'), 'deny')
-        reason = got['permissionDecisionReason']
-        for bit in ('fix-r3', '99% dispatch floor', 'resets'):
-            self.assertIn(bit, reason)
-
-    def test_a_foreground_detach_call_is_denied_the_same_way(self):
-        got = self.call({PAID: FLOOR}, [job(plan=PAID)], flags=' --detach')
-        self.assertEqual(got.get('permissionDecision'), 'deny')
-        self.assertIn('fix-r3', got['permissionDecisionReason'])
+    def test_a_fanout_with_a_named_no_room_plan_is_refused(self):
+        for flags in ((), ('--detach',)):
+            reason = self.call({PAID: FLOOR}, [job(plan=PAID)], flags)
+            for bit in ('fix-r3', '99% dispatch floor', 'resets'):
+                self.assertIn(bit, reason)
 
     def test_an_unpinned_job_with_another_plan_in_room_is_allowed(self):
-        table = {PAID: FLOOR, OTHER: dict(ROOMY, transport=OTHER)}
-        self.assertNotEqual(self.call(table, [job()]).get('permissionDecision'), 'deny')
+        self.assertEqual(self.call({PAID: FLOOR, OTHER: dict(ROOMY, transport=OTHER)}, [job()]), '')
 
-    def test_an_unpinned_job_with_every_plan_refused_is_denied(self):
-        got = self.call(everyone(FLOOR), [job()])
-        self.assertEqual(got.get('permissionDecision'), 'deny')
+    def test_every_job_on_a_refused_plan_is_named(self):
+        self.assertIn('fix-r3', self.call(everyone(FLOOR), [job()]))
+        self.assertIn('fix-r3, b', self.call({PAID: FLOOR}, [job(plan=PAID), job('b', plan=PAID)]))
 
-    def test_dry_run_and_status_get_no_decision(self):
-        for flags in (' --dry-run', ' --status'):
-            self.assertEqual(self.call({PAID: FLOOR}, [job(plan=PAID)], flags=flags), {}, flags)
-
-    def test_an_unreadable_or_stale_capacity_gives_no_decision(self):
-        for value in (None, RuntimeError('unreadable')):
-            got = self.call({PAID: value}, [job(plan=PAID)])
-            self.assertNotEqual(got.get('permissionDecision'), 'deny', value)
-
-    def test_a_missing_cached_reading_starts_no_confirmation(self):
-        self.call({PAID: None}, [job(plan=PAID), job('b')])
-        self.assertEqual(self.confirmations, [])
-
-    def test_a_blocking_reading_is_confirmed_once_per_plan_for_the_whole_call(self):
-        got = self.call({PAID: FLOOR}, [job(plan=PAID), job('b', plan=PAID)])
-        self.assertEqual(got.get('permissionDecision'), 'deny')
-        self.assertEqual([argv[-1] for argv, _timeout in self.confirmations], [PAID])
-        self.assertIn('fix-r3, b', got['permissionDecisionReason'])
-
-    def test_a_manual_reset_drops_the_cached_refusal(self):
-        got = self.call({PAID: FLOOR}, [job(plan=PAID)], confirmed={PAID: ROOMY})
-        self.assertNotEqual(got.get('permissionDecision'), 'deny')
-        self.assertEqual(len(self.confirmations), 1)
-
-    def test_a_confirmed_exhausted_plan_is_refused(self):
-        got = self.call({PAID: SPENT}, [job(plan=PAID)], background=True)
-        self.assertEqual(got.get('permissionDecision'), 'deny')
-        self.assertIn('Exhausted', got['permissionDecisionReason'])
-        self.assertEqual(len(self.confirmations), 1)
-
-    def test_a_failed_confirmation_never_reuses_the_cached_refusal(self):
-        for result in (types.SimpleNamespace(returncode=None, stdout='', stderr=''),
-                       types.SimpleNamespace(returncode=2, stdout='', stderr='failed'),
-                       types.SimpleNamespace(returncode=0, stdout='broken JSON', stderr=''),
-                       types.SimpleNamespace(returncode=0, stdout=json.dumps(dict(FLOOR, transport=OTHER)), stderr='')):
-            got = self.call({PAID: FLOOR}, [job(plan=PAID)], run=lambda *a, **k: result)
-            self.assertNotEqual(got.get('permissionDecision'), 'deny')
-            self.assertEqual(len(self.confirmations), 1)
-
-    def test_confirmations_share_the_hooks_remaining_deadline(self):
-        clock = [100.0]
-
-        def expired(argv, timeout, **kwargs):
-            self.assertLessEqual(timeout, 3.5)
-            clock[0] += timeout
-            return types.SimpleNamespace(returncode=None, stdout='', stderr='')
-
-        with patch.object(hook, 'HOOK_BUDGET_SECONDS', 3.5), \
-                patch.object(hook.time, 'monotonic', side_effect=lambda: clock[0]):
-            got = self.call(everyone(FLOOR), [job()], run=expired)
-        self.assertNotEqual(got.get('permissionDecision'), 'deny')
-        self.assertEqual(len(self.confirmations), 1)
+    def test_an_exhausted_plan_is_refused(self):
+        self.assertIn('Exhausted', self.call({PAID: SPENT}, [job(plan=PAID)]))
 
     def test_confirmation_uses_the_real_reader_and_obeys_its_cooldown(self):
-        real_reading = provider_capacity.reading
         cache = TMP / 'confirmation_cache.json'
-
-        def run(argv, timeout, **kwargs):
-            out = io.StringIO()
-            with patch.object(provider_capacity, 'reading', real_reading), \
-                    contextlib.redirect_stdout(out):
-                code = provider_capacity.main([argv[-1]])
-            return types.SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr='')
-
         for status in ('full', 'reset', 'cooldown'):
             now = time.time()
             old = reading(PAID, seven=99, now=now - 10)
@@ -317,15 +232,11 @@ class HookAdmission(unittest.TestCase):
             cache.write_text(json.dumps(blob), encoding='utf-8')
             answer = reading(PAID, seven=99 if status == 'full' else 10)
             with patch.dict(os.environ, {'PROVIDER_CAPACITY_CACHE': str(cache)}), \
-                    patch.object(provider_capacity, '_run_probe', return_value=answer) as probe_call:
-                got = self.call({PAID: old}, [job(plan=PAID)], background=True, run=run)
-            self.assertEqual(got.get('permissionDecision') == 'deny', status == 'full', status)
+                    patch.object(provider_capacity, '_run_probe', return_value=answer) as probe_call, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                refusal = sf.admission_refusal([job(plan=PAID)], DATA)
+            self.assertEqual(bool(refusal), status == 'full', (status, refusal))
             self.assertEqual(probe_call.call_count, 0 if status == 'cooldown' else 1, status)
-            self.assertEqual(len(self.confirmations), 1, status)
-
-    def test_a_refold_launches_no_seat_and_is_left_alone(self):
-        got = self.call({PAID: FLOOR}, [job(plan=PAID)], flags=' --refold')
-        self.assertNotEqual(got.get('permissionDecision'), 'deny')
 
 
 class WinnerWithNoReadableRoom(unittest.TestCase):

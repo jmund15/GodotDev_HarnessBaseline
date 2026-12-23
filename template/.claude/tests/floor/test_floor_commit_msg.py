@@ -1,5 +1,5 @@
 """The commit-time entry: `pre_bash_dispatch.py --commit-msg <file>` (`commit_time`), called by
-`.claude/githooks/commit-msg`; its first check is `dangerous_shell_guard.commit_msg_check`, then every commit judge.
+`.claude/githooks/commit-msg`; its first check is `_commit_scope.commit_msg_check`, then every commit judge.
 
 Rows of the commit-msg proof; the floor's second entry. Decision rows call `commit_msg_check` or `commit_time` in process (the judges run in the dispatcher's
 process) with the environment git gives the hook, on a real repository's index; the rows whose subject is the githook
@@ -7,6 +7,7 @@ script itself (a refusal git must honour, a missing guard, a crash, no python3, 
 passing) run real git through the installed hook, once each: a spawned hook costs a process start and the dispatcher's
 imports, which a decision row never needs.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ import pytest
 
 import _msys
 from _hook_call import copy_repo
-import dangerous_shell_guard as dsg
+import _commit_scope
 import pre_bash_dispatch
 from case import bash
 from conftest import CLAUDE
@@ -98,7 +99,7 @@ def stale_index(repo, tmp):
 def observe(repo, message, tmp, env=None):
     path = tmp / "direct-msg"
     path.write_text(message, encoding="utf-8", newline="\n")
-    return dsg.commit_msg_check(str(path), dict(env or {}), str(repo))
+    return _commit_scope.commit_msg_check(str(path), dict(env or {}), str(repo))
 
 
 def judged(repo, message, tmp, env=None):
@@ -132,7 +133,7 @@ def test_a_failed_repository_root_lookup_refuses(tmp_path):
 
 @pytest.mark.usefixtures("install_hook")
 def test_a_guard_that_crashes_refuses_the_commit_and_names_the_repair(repo):
-    guard = repo / ".claude" / "hooks" / "dangerous_shell_guard.py"
+    guard = repo / ".claude" / "hooks" / "_commit_scope.py"
     body = guard.read_text(encoding="utf-8")
     anchor = "def commit_msg_check(message_path, environ=None, cwd=None):\n"
     assert anchor in body
@@ -251,13 +252,42 @@ def test_the_commit_that_closes_a_merge_passes_the_commit_judges(repo, tmp_path)
     assert judged(repo, "merge side", tmp_path) is None
 
 
+@lane_lacks("prototype_containment_guard")
+def test_a_cherry_pick_meets_only_the_lock_judge(repo, tmp_path):
+    """Its content was judged where it was first committed; a lock row it drops is lost here all the same."""
+    stage_judged(repo, "prototype_containment_guard")
+    head = Path(repo, ".git", "CHERRY_PICK_HEAD")
+    head.write_text(g(repo, "rev-parse", "HEAD").stdout, encoding="utf-8")
+    assert judged(repo, "picked\n\n" + MINE, tmp_path) is None
+    head.unlink()
+    assert judged(repo, "mine\n\n" + MINE, tmp_path)
+    g(repo, "reset", "-q")
+    stage_judged(repo, "baseline_classification_guard")
+    head.write_text(g(repo, "rev-parse", "HEAD").stdout, encoding="utf-8")
+    assert judged(repo, "picked\n\n" + MINE, tmp_path)
+
+
+@lane_lacks("prototype_containment_guard")
+def test_a_fault_refuses_from_the_lock_judge_and_is_a_note_from_any_other(repo, tmp_path, monkeypatch, capsys):
+    def boom(_cwd, _env):
+        raise RuntimeError("planted fault")
+    write(repo, "g.txt", "x\n")
+    g(repo, "add", "g.txt")
+    monkeypatch.setattr(pre_bash_dispatch.prototype_containment_guard, "judge", boom)
+    assert judged(repo, "mine\n\n" + MINE, tmp_path) is None
+    noted = capsys.readouterr().err
+    assert "prototype_containment_guard" in noted and "planted fault" in noted
+    monkeypatch.setattr(pre_bash_dispatch.baseline_classification_guard, "judge", boom)
+    why = judged(repo, "mine\n\n" + MINE, tmp_path)
+    assert "baseline_classification_guard" in why and "planted fault" in why
+
 @pytest.mark.usefixtures("install_hook")
 def test_a_missing_guard_refuses_the_commit_and_names_the_file(repo):
-    os.remove(repo / ".claude" / "hooks" / "dangerous_shell_guard.py")
+    os.remove(repo / ".claude" / "hooks" / "_commit_scope.py")
     write(repo, "g.txt", "noguard\n")
     g(repo, "add", "g.txt")
     r = g(repo, "commit", "-q", "-m", "noguard\n\n" + MINE, check=False)
-    assert r.returncode != 0 and "dangerous_shell_guard.py" in r.stderr and head_file(repo, "g.txt") == "base\n"
+    assert r.returncode != 0 and "_commit_scope" in r.stderr and head_file(repo, "g.txt") == "base\n"
 
 
 @pytest.mark.usefixtures("install_hook")
@@ -278,6 +308,60 @@ def test_a_hook_that_cannot_find_python3_refuses(repo, tmp_path):
     g(repo, "add", "g.txt")
     r = g(repo, "commit", "-q", "-m", "nopython\n\n" + MINE, env={"PATH": path}, check=False)
     assert r.returncode != 0 and "python3" in r.stderr and head_file(repo, "g.txt") == "base\n"
+
+
+def declare_main_check(claude, value="main_check.yml"):
+    path = claude / "skills" / "project_subsystems" / "adaptation.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"main_check": value}), encoding="utf-8")
+
+
+def trailers(repo):
+    return g(repo, "log", "-1", "--format=%(trailers:key=Claude-Session,valueonly)").stdout.split()
+
+
+@pytest.mark.usefixtures("install_hook")
+def test_a_delegates_commit_names_the_dispatchers_session(repo):
+    declare_main_check(repo / ".claude")
+    write(repo, "g.txt", "delegate\n")
+    g(repo, "add", "g.txt")
+    g(repo, "commit", "-q", "-m", "a delegate's work", env={"SIDECAR_PARENT_BRIDGE_ID": "session_dispatcher"})
+    assert trailers(repo) == ["https://claude.ai/code/session_dispatcher"]
+
+
+@pytest.mark.usefixtures("install_hook")
+def test_a_delegates_commit_that_reverts_its_dispatchers_work_is_refused(repo, tmp_path):
+    """The revert check reads the message as its author wrote it: a trailer the hook adds claims no commit as its own."""
+    declare_main_check(repo / ".claude")
+    index = stale_index(repo, tmp_path)
+    write(repo, "f.txt", "base\n")  # the file on disk is the old copy too, so only the replaced blob tells
+    r = g(repo, "commit", "-q", "-m", "a delegate's work", check=False,
+          env={"GIT_INDEX_FILE": str(index), "SIDECAR_PARENT_BRIDGE_ID": PEER.rsplit("/", 1)[1]})
+    assert r.returncode == 1 and "f.txt" in r.stderr and "Traceback" not in r.stderr, r.stderr
+
+
+@pytest.mark.parametrize("message, env, main_check, stamped", [
+    ("work\n", {"CLAUDE_CODE_BRIDGE_SESSION_ID": "session_own"}, "m.yml", "session_own"),
+    ("work\n", {"CLAUDE_CODE_BRIDGE_SESSION_ID": "session_own", "SIDECAR_PARENT_BRIDGE_ID": "session_dispatcher"},
+     "m.yml", "session_dispatcher"),
+    ("work\n\n" + PEER + "\n", {"CLAUDE_CODE_BRIDGE_SESSION_ID": "session_own"}, "m.yml", None),
+    ("work\n", {"CLAUDE_CODE_BRIDGE_SESSION_ID": "session_own"}, "", None),
+    ("work\n", {}, "m.yml", None),
+    ("\n# Please enter the commit message\n", {"CLAUDE_CODE_BRIDGE_SESSION_ID": "session_own"}, "m.yml", None),
+], ids=["own session", "the dispatcher outranks", "a named session stays", "no main check", "no session",
+        "an empty message stays empty"])
+def test_which_commits_gain_a_session_trailer(tmp_path, message, env, main_check, stamped):
+    claude = tmp_path / ".claude"
+    shutil.copytree(CLAUDE / "tools", claude / "tools", ignore=lambda d, names: [n for n in names if n != "adaptation.py"])
+    declare_main_check(claude, main_check)
+    path = tmp_path / "m"
+    path.write_bytes(message.encode())
+    pre_bash_dispatch.stamp_session(str(path), env, str(claude))
+    after = path.read_text(encoding="utf-8")
+    if stamped is None:
+        assert after == message
+    else:
+        assert after.splitlines()[-1] == "Claude-Session: https://claude.ai/code/" + stamped, after
 
 
 # --- decisions (in process, the environment git hands the hook) -----------------------------------------------
@@ -366,11 +450,37 @@ def test_an_ordinary_commit_with_no_trailer_allows(repo, tmp_path):
 
 
 def test_commit_msg_refuses_a_commit_that_reverts_a_peers_newer_blob(repo, tmp_path):
-    """Check: `--commit-msg` refuses a commit that reverts a peer's newer blob (the CLI, in process)."""
+    """Check: the commit-time entry (`pre_bash_dispatch.py --commit-msg`) refuses a commit that reverts a peer's newer
+    blob."""
     index = stale_index(repo, tmp_path)
     message = tmp_path / "m"
     message.write_text("mine\n\n" + MINE, encoding="utf-8")
     env = dict(os.environ, GIT_INDEX_FILE=str(index))
-    r = subprocess.run([sys.executable, str(CLAUDE / "hooks" / "dangerous_shell_guard.py"), "--commit-msg",
+    r = subprocess.run([sys.executable, str(CLAUDE / "hooks" / "pre_bash_dispatch.py"), "--commit-msg",
                         str(message)], cwd=str(repo), env=env, capture_output=True, text=True)
     assert r.returncode == 1 and "f.txt" in r.stderr
+
+
+# --- the .tres judges run only when the commit holds a scene or resource -----------------------------------------
+SCRIPTED = '[gd_resource type="Resource" format=3]\n\n[resource]\nscript = ExtResource("1")\nx = 1\n'
+
+
+@pytest.mark.parametrize("name", ["a.tres", "é.tres"])
+def test_a_stripped_resource_is_still_refused(repo, tmp_path, name):
+    write(repo, name, SCRIPTED)
+    g(repo, "add", name)
+    g(repo, "commit", "-q", "--no-verify", "-m", "res")
+    write(repo, name, SCRIPTED.replace('script = ExtResource("1")\n', ""))
+    g(repo, "add", name)
+    why = judged(repo, "strip\n", tmp_path, env={"GIT_INDEX_FILE": str(repo / ".git" / "index")})
+    assert why and name.split(".")[0] in why.replace("\\303\\251", "é"), why
+
+
+def test_a_commit_with_no_scene_runs_no_resource_judge(repo, tmp_path, monkeypatch):
+    ran = []
+    for module in pre_bash_dispatch.COMMIT_JUDGES:
+        monkeypatch.setattr(module, "judge", lambda cwd, env, name=module.__name__: ran.append(name))
+    write(repo, "f.txt", "mine\n")
+    g(repo, "add", "f.txt")
+    assert judged(repo, "plain\n", tmp_path, env={"GIT_INDEX_FILE": str(repo / ".git" / "index")}) is None
+    assert "baseline_classification_guard" in ran and not [name for name in ran if name.startswith("tres_")], ran

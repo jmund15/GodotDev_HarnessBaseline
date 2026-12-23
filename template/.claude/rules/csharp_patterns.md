@@ -28,7 +28,7 @@ Mechanical patterns for writing or editing `.cs`: lifecycle ordering, nullabilit
 
 **Node lookups:** Does this lookup run each frame on a stable path? If so, resolve it once in `_Ready()` (`NodeExts`) and cache the result to avoid a repeated scene-tree walk.
 
-**Rule (production code only — `Tests/` waits follow `test_authoring.md` rule 9):** A frame delay is owned by a Node: a field naming the pending work, consumed in that node's `_PhysicsProcess` (physics-dependent, e.g. a probe against bodies added this frame) or `_Process`. Never `GetTree().Connect(PhysicsFrame, lambda, OneShot)`, `await ToSignal(tree, PhysicsFrame)`, or a static helper scheduling its own retry: the continuation is invisible, uncancellable, outlives its caller and hides the caller's timing defect. `CallDeferred` is end-of-idle-frame work, not a proven physics wait. A mechanism shared by 2+ consumers gets ONE owning node (`DeferredWorkQueue`), never a per-consumer copy (`design_litmus` #1).
+**Rule (production code only — `Tests/` waits follow `test_authoring.md` rule 9):** A frame delay is owned by a Node: a field naming the pending work, consumed in that node's `_PhysicsProcess` (physics-dependent, e.g. a probe against bodies added this frame) or `_Process`. Never `GetTree().Connect(PhysicsFrame, lambda, OneShot)`, `await ToSignal(tree, PhysicsFrame)`, or a static helper scheduling its own retry: the continuation is invisible, uncancellable, outlives its caller and hides the caller's timing defect. `CallDeferred` is end-of-idle-frame work, not a proven physics wait. A mechanism shared by 2+ consumers gets ONE owning node, never a per-consumer copy (`design_litmus` #1).
 
 **Rule (engine API traps):** `Object.Set`/`Get` ignore undeclared properties; during tree entry, defer `AddChild` with `CallDeferred`; call `TileSet.AddSource` before `TileData.SetCustomData` on that source's tiles.
 <!-- retire-when: review-by: 2027-03-15 -->
@@ -96,7 +96,7 @@ public override void _Ready()
 
 ## Test Helper Setters
 
-**Rule:** every `internal` member added for test access sits inside `#region Test Helpers` and `#if TOOLS` / `#endif`. **Never `#if DEBUG`** — `dotnet test` defines `TOOLS`, not `DEBUG`. A production site invoking a test-hook event takes the same `#if TOOLS` guard.
+**Rule:** every `internal` member added for test access sits inside `#region Test Helpers` and `#if TOOLS` / `#endif`. **Never `#if DEBUG`** — an exported debug build defines `DEBUG` but not `TOOLS`, so the member would ship in it. A production site invoking a test-hook event takes the same `#if TOOLS` guard.
 
 - A test sets a production export through a `#if TOOLS` test helper. Reflection is the fallback, for a third-party type the project cannot modify.
 - A setter that production code calls is not a test helper; it belongs in the regular API.

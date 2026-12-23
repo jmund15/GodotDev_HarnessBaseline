@@ -40,7 +40,7 @@ class KfmMaterializeTests(unittest.TestCase):
 
     def call(self, *args):
         return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=ROOT,
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True)
 
     def test_materialized_index_selects_one_body(self):
         proc = self.call("materialize", "--out", str(self.output))

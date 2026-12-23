@@ -43,7 +43,6 @@ When the godot layer is installed, the companion of this file (same name plus `_
 ## Semantics (S)
 
 - [ ] **Misleading names**: Fields named as counts that are actually budgets (or vice versa). Methods whose behavior doesn't match their name
-- [ ] **Missing XML docs**: Public API methods without XML doc comments explaining behavior, parameters, or return values
 - [ ] **Inconsistent terminology**: Same concept referred to by different names across related files
 - [ ] **Unit ambiguity**: Numeric parameters named "speed", "duration", "force" without documenting units (seconds, units/sec, degrees/sec) or valid range in name, XML doc, or a range attribute
 - [ ] **Bool parameter traps**: Public methods with `bool` parameters that don't communicate purpose at call site — prefer enum, named constants, or method overloads

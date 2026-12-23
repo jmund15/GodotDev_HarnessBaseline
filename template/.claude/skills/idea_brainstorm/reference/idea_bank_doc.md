@@ -6,7 +6,7 @@ reach:
 
 # Step 5: Save the idea-bank doc
 
-**[Shared]** Path tiebreaker, folder-per-topic, frontmatter — [`common.md §5`](../../_brainstorm_shared/common.md); spawn-placement for arch sessions — §5.1.
+**[Shared]** Path tiebreaker, folder-per-topic, frontmatter — [`doc_conventions.md §5`](../../_brainstorm_shared/doc_conventions.md); spawn-placement for arch sessions — §5.1.
 
 **Map the placement to a path; never default to the parent folder for a sub-topic:**
 - **Fresh topic** (default): `YYYY-MM-DD-<kebab-case-topic>/ideas.md` (folder per topic, flat filename inside)

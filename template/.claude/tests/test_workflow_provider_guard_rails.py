@@ -39,7 +39,7 @@ DATA = {
     "models": [
         {"transport": "host", "id": "host-arch-1", "alias": "h-arch", "railTier": "condensed",
          "roles": ["architect", "executor"]},
-        {"transport": "host", "id": "host-orch-1", "alias": "h-orch", "railTier": "minimal",
+        {"transport": "host", "id": "host-orch-1", "alias": "h-orch", "railTier": "condensed",
          "roles": ["orchestrator"]},
         {"transport": "host", "id": "host-fan-1", "alias": "h-fan", "roles": ["fanout", "scout"]},
         {"transport": "off", "id": "off-fan-1", "alias": "o-fan", "roles": ["fanout"]},
@@ -69,7 +69,7 @@ host = wpg.transport_injection(wf(dict(JOBS)), "host", DATA)
 host_args = (host or {}).get("args") or {}
 check("host Workflow call gets __rails keyed by id and alias",
       host_args.get("__rails") == {"host-arch-1": "condensed", "h-arch": "condensed",
-                                   "host-orch-1": "minimal", "h-orch": "minimal",
+                                   "host-orch-1": "condensed", "h-orch": "condensed",
                                    "host-fan-1": "detailed", "h-fan": "detailed"},
       repr(host_args.get("__rails")))
 check("host Workflow call gets __transport too, with no default pin: the engines hold no model vocabulary of their own",
@@ -87,8 +87,6 @@ string_args = (string_update or {}).get("args")
 check("JSON-string args stay a string and carry __rails",
       isinstance(string_args, str) and json.loads(string_args).get("__rails", {}).get("h-arch") == "condensed")
 
-check("an Agent call is not rewritten",
-      wpg.transport_injection({"tool_name": "Agent", "tool_input": {"prompt": "x"}}, "host", DATA) is None)
 check("an unknown transport is not rewritten",
       wpg.transport_injection(wf(dict(JOBS)), wpg._session_transport.UNKNOWN, DATA) is None)
 # Two hooks' updatedInput never merge (one replaces the other), so a session whose Workflow args another hook
@@ -101,21 +99,21 @@ finally:
     os.environ.pop("HARNESS_WORKFLOW_ARGS_OWNER", None)
 
 # Through the real output channel on the host transport, in the Surplus band.
-real = (wpg._session_transport.resolve, wpg.band_and_pressure, wpg.provider_capacity_guard.provider_capacity.reading,
+real = (wpg._session_transport.resolve, wpg.band_and_pressure, wpg.provider_bands.provider_capacity.reading,
         wpg._session_transport._registry, wpg.model_registry.load)
 capture = io.StringIO()
 real_stdin = sys.stdin
 try:
     wpg._session_transport.resolve = lambda **_k: ("host", "test")
     wpg.band_and_pressure = lambda *_a, **_k: ("Surplus", None)
-    wpg.provider_capacity_guard.provider_capacity.reading = lambda _t, data=None: {"status": "available", "sourceKind": "live"}
+    wpg.provider_bands.provider_capacity.reading = lambda _t, data=None: {"status": "available", "sourceKind": "live"}
     wpg._session_transport._registry = lambda: DATA
     wpg.model_registry.load = lambda *_a, **_k: DATA
     sys.stdin = io.StringIO(json.dumps(wf(dict(JOBS))))
     with contextlib.redirect_stdout(capture):
         wpg.main()
 finally:
-    (wpg._session_transport.resolve, wpg.band_and_pressure, wpg.provider_capacity_guard.provider_capacity.reading,
+    (wpg._session_transport.resolve, wpg.band_and_pressure, wpg.provider_bands.provider_capacity.reading,
      wpg._session_transport._registry, wpg.model_registry.load) = real
     sys.stdin = real_stdin
 out = capture.getvalue().strip()
@@ -150,16 +148,14 @@ txt, _ = rails_text("dispatch", {"jobs": [
 check("dispatch: exactly the pairs its jobs use, each the guard_text assembly",
       txt == {"review/condensed": _gt.guard_text("review", "condensed"), "common/detailed": _gt.guard_text("common", "detailed")},
       sorted((txt or {}).keys()))
-txt, _ = rails_text("dispatch", {"jobs": [{"label": "a", "model": "h-fan", "railTier": "minimal", "promptPath": "x",
+txt, _ = rails_text("dispatch", {"jobs": [{"label": "a", "model": "h-fan", "railTier": "condensed", "promptPath": "x",
                                            "effort": "low", "kind": "judge"}]})
-check("dispatch: a job railTier override picks its pair", sorted((txt or {}).keys()) == ["common/minimal"], txt and list(txt))
-txt, _ = rails_text("explore-fanout", {"lenses": [{"key": "k", "kind": "scout", "model": "h-orch", "promptPath": "x"}]})
-check("explore-fanout: survey shape", sorted((txt or {}).keys()) == ["survey/minimal"], txt and sorted(txt))
-txt, _ = rails_text("dispatch-chains", {"chains": [{"name": "c", "jobs": [{"label": "a", "model": "h-arch", "kind": "author",
-                                                                         "promptPath": "x", "effort": "low"}]}]})
-check("dispatch-chains: job shape", sorted((txt or {}).keys()) == ["author/condensed"], txt and sorted(txt))
-txt, _ = rails_text("C:/x/.claude/workflows/dispatch_chains.js",
-                    {"chains": [{"name": "c", "jobs": [{"label": "a", "model": "h-arch", "kind": "judge", "promptPath": "x"}]}]}, key="scriptPath")
+check("dispatch: a job railTier override picks its pair", sorted((txt or {}).keys()) == ["common/condensed"], txt and list(txt))
+txt, _ = rails_text("dispatch", {"jobs": [{"label": "a", "model": "h-arch", "kind": "author",
+                                          "promptPath": "x", "effort": "low"}]})
+check("dispatch: job shape", sorted((txt or {}).keys()) == ["author/condensed"], txt and sorted(txt))
+txt, _ = rails_text("C:/x/.claude/workflows/dispatch.js",
+                    {"jobs": [{"label": "a", "model": "h-arch", "kind": "judge", "promptPath": "x"}]}, key="scriptPath")
 check("a scriptPath resume is identified by its basename", sorted((txt or {}).keys()) == ["common/condensed"], txt and sorted(txt))
 txt, a = rails_text("harness-review-panel", {"jobs": [{"label": "a", "model": "h-arch"}]})
 check("an unknown workflow gets __rails but no __railsText", txt is None and "__rails" in a, sorted(a))
@@ -200,11 +196,6 @@ check("dispatch: a job whose model row has driverNotes gets the sidecar-format b
 got, a = notes_of("dispatch", {"jobs": [{"label": "b", "model": "h-fan", "promptPath": "x", "effort": "low",
                                          "kind": "judge"}]})
 check("dispatch: no model with notes means no __driverNotes key", "__driverNotes" not in a, got)
-got, _ = notes_of("explore-fanout", {"lenses": [{"key": "k", "kind": "scout", "model": "h-arch", "promptPath": "x"}]})
-check("explore-fanout: lens models resolve notes", got == {"h-arch": block}, got)
-got, _ = notes_of("dispatch-chains", {"chains": [{"name": "c", "jobs": [{"label": "a", "model": "h-arch", "promptPath": "x",
-                                                                      "effort": "low", "kind": "judge"}]}]})
-check("dispatch-chains: chain job models resolve notes", got == {"h-arch": block}, got)
 got, _ = notes_of("dispatch", {"jobs": [{"label": "a", "model": "h-arch", "promptPath": "x", "effort": "low",
                                          "kind": "judge"}]}, key="name")
 check("the block is guard_text's own rendering with the same data (one format for every delivery)",

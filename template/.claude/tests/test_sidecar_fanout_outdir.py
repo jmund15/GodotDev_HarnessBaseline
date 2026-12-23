@@ -37,7 +37,7 @@ def cross_transport_alias():
 def detach_cases(cwd):
     """--detach validates in the caller, then hands the run to a detached copy of itself and returns, so a
     capped or killed caller shell (the Bash tool's background limit) stops neither queued jobs nor the
-    `<label>.md` writes. Popen and run_jobs are planted: nothing launches."""
+    `<label>.md` writes. The detached start and run_jobs are planted: nothing launches."""
     import importlib.util
     import io
     import contextlib
@@ -46,23 +46,25 @@ def detach_cases(cwd):
     spec.loader.exec_module(sf)
     spawned = []
 
-    class FakePopen:
-        def __init__(self, argv, **kw):
-            spawned.append((list(argv), kw))
-            self.pid = 4242
+    class Driver:
+        pid = 4242
 
         def poll(self):
             return 0   # the planted driver is already gone, so await_admission never waits
 
+    def start(argv, _log, _env=None):
+        spawned.append(list(argv))
+        return Driver()
+
     def no_run(*_a, **_k):
         raise AssertionError("run_jobs ran in the caller")
-    sf.subprocess.Popen, sf.run_jobs = FakePopen, no_run
+    sys.path.insert(0, str(TOOL.parents[1] / "hooks"))
+    import _bounded_run
+    real_start, _bounded_run.start_outside_tree, sf.run_jobs = _bounded_run.start_outside_tree, start, no_run
     sf.duplicate_launches = lambda planned: ""
-    # The dispatch-doctrine gate is not under test here (test_sidecar_fanout_detach.py owns it), and it cannot run
-    # over the planted Popen, which replaces the whole process's.
+    # The dispatch-doctrine gate is not under test here (test_sidecar_fanout_detach.py owns it).
     sf.doctrine_refusal = lambda argv: None
-    # The project's launch refusal is not under test here (test_launch_refusal.py drives it for real): its command
-    # would otherwise spawn through the planted Popen.
+    # The project's launch refusal is not under test here (test_launch_refusal.py drives it for real).
     import dispatch_size
     real_refusal, dispatch_size.launch_refusal = dispatch_size.launch_refusal, lambda jobs, root=None: (None, None)
     out = io.StringIO()
@@ -72,7 +74,7 @@ def detach_cases(cwd):
     saved = {k: os.environ.get(k) for k in ("HARNESS_HOOK_STATE_DIR", "CLAUDE_CODE_SESSION_ID",
                                             "SIDECAR_DISPATCH_OWNER", "PROVIDER_CAPACITY_CACHE")}
     os.environ["HARNESS_HOOK_STATE_DIR"], os.environ["CLAUDE_CODE_SESSION_ID"] = state_dir, sid
-    # A checkout with no fresh capacity cache would run the live balance probe through the planted Popen.
+    # A checkout with no fresh capacity cache would run the live balance probe.
     import _transport_fixture
     os.environ["PROVIDER_CAPACITY_CACHE"] = _transport_fixture._available_capacity_cache()
     os.environ.pop("SIDECAR_DISPATCH_OWNER", None)
@@ -85,27 +87,22 @@ def detach_cases(cwd):
         rc, bad_rc = "raised: %s" % err, None
     finally:
         os.chdir(old)
-        dispatch_size.launch_refusal = real_refusal
+        dispatch_size.launch_refusal, _bounded_run.start_outside_tree = real_refusal, real_start
         for key, value in saved.items():
             if value is None:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
     text = out.getvalue()
-    # Patching the subprocess module's Popen also captures the tool's own git calls (task-record and
-    # checkout resolution); only the argv that reruns this tool is the driver under test.
-    drivers = [(a, k) for a, k in spawned if a[:2] == [sys.executable, str(TOOL)]]
-    argv, kw = drivers[0] if drivers else ([], {})
-    check(rc == 0 and len(drivers) == 1, "--detach returns 0 after spawning one detached driver (rc=%r) %s"
+    argv = spawned[0] if spawned else []
+    check(rc == 0 and len(spawned) == 1, "--detach returns 0 after starting one detached driver (rc=%r) %s"
           % (rc, text[-300:]))
     check(argv[:2] == [sys.executable, str(TOOL)] and "--detach" not in argv and "--max-parallel" in argv
           and "jobs.json" not in argv and any(a.endswith("jobs.json") and os.path.isabs(a) for a in argv),
           "the driver reruns the fan-out without --detach, with an absolute jobs path (%r)" % argv)
-    check(bool(kw.get("creationflags") or kw.get("start_new_session")) and kw.get("stdin") == subprocess.DEVNULL,
-          "the driver is spawned detached from the caller (%r)" % sorted(kw))
     check("pid 4242" in text and "watch_records.py --session --wake" in text and "fanout-driver.log" in text,
           "the caller prints the driver pid, its log and the watcher command (%s)" % text[-300:])
-    check(bad_rc == 2 and len(drivers) == 1, "a bad flag still fails in the caller, before any spawn (rc=%r)" % bad_rc)
+    check(bad_rc == 2 and len(spawned) == 1, "a bad flag still fails in the caller, before any spawn (rc=%r)" % bad_rc)
 
 
 def main():
@@ -120,8 +117,10 @@ def main():
         jobs = {"jobs": [{"label": "j1", "alias": alias, "effort": "high", "kind": "reviewer", "tier": "architect",
                           "promptFile": "p.md"}]}
         (cwd / "jobs.json").write_text(json.dumps(jobs), encoding="utf-8")
+        import _transport_fixture
         r = subprocess.run([sys.executable, str(TOOL), "jobs.json", "--out-dir", "rel/out", "--dry-run"],
-                           cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace")
+                           cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           env=dict(os.environ, PROVIDER_CAPACITY_CACHE=_transport_fixture._available_capacity_cache()))
         out = r.stdout + r.stderr
         check(r.returncode == 0, "dry run exits 0 (rc=%r) %s" % (r.returncode, out[-300:] if r.returncode else ""))
         def has(flag, path):

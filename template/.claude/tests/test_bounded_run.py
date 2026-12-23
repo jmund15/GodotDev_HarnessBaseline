@@ -43,7 +43,7 @@ def _reap(pid):
     if _alive(pid):
         if os.name == "nt":
             import subprocess
-            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=10)
+            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
         else:
             os.kill(pid, 9)
 

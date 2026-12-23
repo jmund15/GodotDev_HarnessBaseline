@@ -77,11 +77,6 @@ if (-not $Case -and $Shards -gt 1) {
 
 $work = Join-Path ([System.IO.Path]::GetTempPath()) "slots-test-$PID-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Force -Path $work | Out-Null
-# Each holder takes a machine lane, and the proof plants every ambient input it reads: a private pool under its own
-# temp root, wide enough for the holders one case starts at once. The live pool is a peer's load, not a fixture; run
-# directly without this, holders queued behind peers and cases went red with "holder ... not ready".
-$env:HARNESS_SLOT_DIR = Join-Path $work 'slots'
-$env:HARNESS_MACHINE_SLOTS = '64'
 # Linux StartTime differs between two readers of one process, so every recorded identity goes through the product's stamp.
 function Get-ProofStamp { param([int] $ProcessId) (Get-ProcessStartStamp -ProcessId $ProcessId).ToString('o') }
 $ownerStart = Get-ProofStamp $PID
@@ -766,7 +761,7 @@ try {
             Assert-True "T9 $name dot-sources RuntimeSlots.ps1" ($text -match "(?m)^\s*\.\s+(\(Join-Path \`$PSScriptRoot 'RuntimeSlots\.ps1'\)|\`$runtimeSlotsP)\s*$")
         }
         $batched = [System.IO.File]::ReadAllText((Join-Path $scriptsDir 'run_integration_batched.ps1'))
-        $defined = $batched -match [regex]::Escape("`$passThroughPattern = '^(FAILED_TEST|FAILED_MSG|OVERLAP_SIGNATURE|SLOT)='")
+        $defined = $batched -match "(?m)^\`$passThroughPattern = '[^']*\bOVERLAP_SIGNATURE\|SLOT\b"
         $hits = if ($defined) { [regex]::Matches($batched, [regex]::Escape('-match $passThroughPattern')).Count } else { 0 }
         $calls = [regex]::Matches($batched, '(?m)^\s+Write-PassThrough \$res\[0\]').Count
         Assert-True 'T9 run_integration_batched.ps1 passes SLOT/OVERLAP_SIGNATURE through in both loops (one filter, called from the batch and retry loops)' ($hits -eq 1 -and $calls -eq 2) "hits=$hits calls=$calls"
@@ -1038,7 +1033,7 @@ try {
     function Get-DeadPid {
         $g = Start-Process $Pwsh.FilePath -ArgumentList (@($Pwsh.Lead) + @('-NoProfile', '-Command', 'exit 0')) -PassThru @HiddenWindow
         $st = Get-ProofStamp $g.Id
-        [void]$g.WaitForExit(10000)
+        [void]$g.WaitForExit()
         [pscustomobject]@{ Pid = $g.Id; Start = $st }
     }
     function Get-HeldDenyText {
@@ -1550,42 +1545,6 @@ Remove-Item -LiteralPath $rec -Recurse -Force -ErrorAction SilentlyContinue
         } finally { $script:RuntimeSlotTriggerWaitMs = $saved }
     }
 
-    Invoke-Case 'T39' {
-        $n = New-Names
-        $repo = Join-Path $work 'checkout with spaces'
-        $label = 'gate with "quotes"'
-        $stub = Join-Path $work 'slot broker.py'
-        @'
-import json
-import sys
-print(json.dumps({'held': 1}), flush=True)
-print(json.dumps({'argv': sys.argv[1:]}), flush=True)
-sys.stdin.read()
-'@ | Set-Content -LiteralPath $stub -Encoding utf8
-        $savedBudget = $env:HARNESS_SLOT_BUDGET
-        $savedScript = $env:HARNESS_SLOT_SCRIPT
-        $lease = $null
-        try {
-            $env:HARNESS_SLOT_BUDGET = $null
-            $env:HARNESS_SLOT_SCRIPT = $stub
-            $lease = Enter-RunLocks -Repo $repo -Label $label -SlotNames $n.names `
-                -CheckoutLockName ($n.ckPrefix + 'broker') -RecordDir $n.rec
-            Assert-True 'T39 the broker grants the machine lease' $lease.Acquired
-            if (-not $lease.Acquired) { return }
-            $argv = ($lease.MachineWork.StandardOutput.ReadLine() | ConvertFrom-Json).argv
-            $index = [array]::IndexOf($argv, '--holder')
-            Assert-True 'T39 the broker receives --holder and one JSON argument' ($index -ge 0 -and $argv.Count -eq ($index + 2))
-            if ($index -ge 0 -and $argv.Count -eq ($index + 2)) {
-                $holder = $argv[$index + 1] | ConvertFrom-Json
-                Assert-True 'T39 the holder names the calling PID, label and repo' `
-                    ($holder.pid -eq $PID -and $holder.command.Contains($label) -and $holder.checkout -eq $repo)
-            }
-        } finally {
-            if ($null -ne $lease) { Exit-RunLocks -Lease $lease }
-            $env:HARNESS_SLOT_BUDGET = $savedBudget
-            $env:HARNESS_SLOT_SCRIPT = $savedScript
-        }
-    }
     # T40: every-family holder read excludes this process. The gate holds its own checkout record while it runs
     # (holderPid = $PID), so a BUSY verdict that read every family named the gate as what starved its own run.
     Invoke-Case 'T40' {

@@ -211,14 +211,23 @@ def drift_root(tmp, edits):
     return root
 
 
+def _live(key, pattern):
+    """The pin's current text, so a plant replaces whatever version this checkout pins."""
+    match = re.search(pattern, (REPO / COPIES[key]).read_text(encoding="utf-8"))
+    return match.group(0) if match else pattern
+
+
 DRIFT = {
-    "godot_script": {"cloud-setup.sh": ('GODOT_VERSION="4.7.1"', 'GODOT_VERSION="4.6.0"')},
-    "godot_loader": {"session_context_loader_godot.py": ('GODOT_VERSION = "4.7.1-stable"',
-                                                   'GODOT_VERSION = "4.6.0-stable"')},
-    "dotnet": {"cloud-setup.sh": ('DOTNET_CHANNEL="9.0"', 'DOTNET_CHANNEL="10.0"')},
-    "pwsh_script": {"cloud-setup.sh": ('POWERSHELL_VERSION="7.5.12"', 'POWERSHELL_VERSION="7.4.0"')},
-    "mcp_script": {"cloud-setup.sh": ('GODOT_MCP_VERSION="4.0.1"', 'GODOT_MCP_VERSION="3.7.0"')},
-    "mcp_json": {".mcp.json": ('"godot-mcp-runtime@4.0.1"', '"godot-mcp-runtime@3.7.0"')},
+    "godot_script": {"cloud-setup.sh": (_live("cloud-setup.sh", r'GODOT_VERSION="[^"]*"'),
+                                        'GODOT_VERSION="0.0.0"')},
+    "godot_loader": {"session_context_loader_godot.py": (
+        _live("session_context_loader_godot.py", r'GODOT_VERSION = "[^"]*"'), 'GODOT_VERSION = "0.0.0-stable"')},
+    "dotnet": {"cloud-setup.sh": (_live("cloud-setup.sh", r'DOTNET_CHANNEL="[^"]*"'), 'DOTNET_CHANNEL="0.0"')},
+    "pwsh_script": {"cloud-setup.sh": (_live("cloud-setup.sh", r'POWERSHELL_VERSION="[^"]*"'),
+                                       'POWERSHELL_VERSION="0.0.0"')},
+    "mcp_script": {"cloud-setup.sh": (_live("cloud-setup.sh", r'GODOT_MCP_VERSION="[^"]*"'),
+                                      'GODOT_MCP_VERSION="0.0.0"')},
+    "mcp_json": {".mcp.json": (_live(".mcp.json", r'"godot-mcp-runtime@[^"]*"'), '"godot-mcp-runtime@0.0.0"')},
     "extra_server": {".mcp.json": ('"godot": {', '"godot": {}, "extraServer": {')},
     "unstored_fingerprint": {"cloud-setup.sh": ("set -u", "set -u\n# drifted\n")},
 }

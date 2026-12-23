@@ -1,6 +1,5 @@
 ---
 description: Audit the test suite for duplication and structural debt; propose compaction.
-disable-model-invocation: true
 ---
 
 Audit the test suite for duplication and structural debt; propose targeted compaction.
@@ -26,7 +25,7 @@ Record the three counts and note any pre-existing failures; **do NOT fix them he
 **Reuse a gate run from earlier in this session if the tree hasn't changed since** — the counts are the same.
 
 ### 2. SCAN — Identify compaction candidates
-Search the `Tests/` directory for these categories, in priority order:
+Search the `Tests/` directory for these categories, in priority order. Also run `python3 .claude/tools/test_profile.py <TRX_DIR> --top 20` on the Step-1 run (the gate prints `TRX_DIR=`). A slow case is a candidate: make it cheaper, or cut it if it earns no run.
 
 **Category A — Dead Weight (Safe to Remove)**
 - `DoSkip = true` tests without an active reason or linked issue
@@ -107,10 +106,10 @@ After user reviews and approves (may approve per-category):
 ### 5. VERIFY — Final comparison
 
 ```bash
-pwsh -NoProfile -File .claude/scripts/regression_gate.ps1 -NoBaselineUpdate
+pwsh -NoProfile -File .claude/scripts/regression_gate.ps1 -NoBaselineUpdate -Detach
 ```
 
-Compare per-suite counts against the Step-1 baseline. Report: tests removed, merged, parameterized, hygiene fixes applied, net change. Confirm zero behavioral coverage lost.
+Poll `OUT=` for `VERDICT=` as in Step 1. Compare per-suite counts against the Step-1 baseline. Report: tests removed, merged, parameterized, hygiene fixes applied, net change. Confirm zero behavioral coverage lost.
 
 **This command is the one workflow that legitimately shrinks the suite, so read the gate's ratchet correctly:**
 

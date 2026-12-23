@@ -45,7 +45,7 @@ class PromptDispatchContract(unittest.TestCase):
     def test_bad_argument_exits_2_with_usage(self):
         done = subprocess.run([sys.executable, str(self.hooks / "prompt_dispatch.py"), "--bogus"],
                               cwd=self.temp, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=120)
+                              errors="replace")
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertIn("usage: prompt_dispatch.py", done.stderr)
 

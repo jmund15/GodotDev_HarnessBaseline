@@ -31,9 +31,8 @@ Per worktree, gather:
 | Uncommitted | `git -C <path> status --porcelain` — count **tracked** modifications separately from untracked files |
 | Locked | `locked` in the porcelain output — a locked worktree is deliberately pinned; never recommend it |
 | Open PR | the worktree's branch is an open PR's head branch or `sync/pr<N>` of open PR N (`gh pr list --state open --json number,headRefName`) |
-| Guard | `python3 .claude/hooks/_delete_rule.py [--created] <path>...`: the delete guard's own verdict for each worktree, ownership read from this session's transcript as the guard reads it (`--created`: assume this session created it, labelled in the output), with every reason it would deny |
 
-Bucket into: `merged` (branch is in main, nothing uncommitted) · `wip:N` (N tracked uncommitted edits) · `unmerged:N` (N commits not in main) · `detached` · `locked` · `orphan` · `open-pr:N` (checked first; never recommended, because PR testing and review need its checkout until the PR closes or merges, and the delete guard denies it).
+Bucket into: `merged` (branch is in main, nothing uncommitted) · `wip:N` (N tracked uncommitted edits) · `unmerged:N` (N commits not in main) · `detached` · `locked` · `orphan` · `open-pr:N` (checked first; never recommended, because PR testing and review need its checkout until the PR closes or merges).
 
 A `*--twin` worktree is an agent twin, which a test runner builds in while an editor holds its source: harness-generated and regenerable. While its source worktree exists, its uncommitted state is a copy of the source's, so its `wip:N` is not unique work. With the source gone, judge it like any worktree. Recommend it removable once no run holds it (the twin's checkout lock, which this command does not read), and remove any submodule worktrees inside it first.
 
@@ -51,7 +50,7 @@ A `*--twin` worktree is an agent twin, which a test runner builds in while an ed
 1. example-merged — merged into main, 3 weeks idle, 1.2G. `git worktree remove .claude/worktrees/example-merged`
 ```
 
-The Note column carries each Guard reason. Recommend only a worktree whose Guard verdict is `retired`, so the owner's pick never meets a deny. When the only reasons are untracked or ignored files that are not caches, move them under `.claude/scratch/` and re-run the check before asking. A tracked diff stays a block: save it there as a patch and name the patch in the Note, and every other reason goes in the Note for the owner to decide.
+Recommend only a worktree whose delete loses nothing: no uncommitted change, and, when it is `detached`, a HEAD some branch, tag or remote holds (`git for-each-ref --contains <HEAD sha>` prints one). The delete guard denies any other. When its only changes are untracked files that are not caches, move them under `.claude/scratch/` before asking. A tracked diff stays a block: save it there as a patch and name the patch in the Note for the owner to decide.
 
 The report is done when the table prints. With no worktree under `.claude/worktrees/`, print `No worktrees under .claude/worktrees/.` and stop; when every worktree is `locked` or `wip`, print the table and state that nothing is recommendable.
 

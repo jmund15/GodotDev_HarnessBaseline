@@ -36,7 +36,7 @@ class Handler(BaseHTTPRequestHandler):
 def run(url, key="test-go-key"):
     env = dict(os.environ, OPENCODE_USAGE_URL=url, OPENCODE_API_KEY=key)
     result = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True,
-                            encoding="utf-8", errors="replace", env=env, timeout=20)
+                            encoding="utf-8", errors="replace", env=env)
     try:
         reading = json.loads(result.stdout)
     except ValueError:

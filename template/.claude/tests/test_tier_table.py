@@ -48,7 +48,6 @@ def reading(transport, status="available", used=40, left_days=3.0, cost="plan-qu
     return value
 
 
-# Any launcher on disk: a plan whose launcher is absent is not listed (model_registry.missing_launcher).
 LAUNCHER = ".claude/scripts/anthropic_sidecar.sh"
 PLAN_LIMITS = {"contextTokens": 1000000, "maxOutputTokens": 128000}
 
@@ -140,16 +139,6 @@ class PlanFilterTests(unittest.TestCase):
         self.assertIn("anthropic-console", got["warming"])
         self.assertIn("anthropic-console warming", text)
         self.assertNotIn("  plan anthropic-console", text)
-
-    def test_a_plan_whose_launcher_is_not_on_disk_is_not_listed(self):
-        data = registry()
-        data["transports"]["go"]["launcher"] = ".claude/scripts/absent_planted_sidecar.sh"
-        readings = {"anthropic": reading("anthropic"), "anthropic-console": reading("anthropic-console"),
-                    "go": reading("go")}
-        got = pb.tier_table(["executor"], "anthropic-console", data=data, read=reader(readings), now=NOW, draw=draw)
-        listed = [plan["plan"] for group in got["groups"] for plan in group["plans"]]
-        self.assertNotIn("go", listed)
-        self.assertIn("anthropic", listed)
 
     def test_an_unmetered_plan_survives_with_its_rows_and_an_unmetered_plan_line(self):
         data = registry()

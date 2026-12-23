@@ -164,10 +164,6 @@ def run(spec, out, root, hand_off, hold=False):
     call = ["python3", _posix(HERE / "sidecar_fanout.py"), _posix(jobs_path)]
     if not spec.get("spillDir"):
         call += ["--out-dir", _posix(record_dir if record_dir.is_absolute() else root / record_dir)]
-    hand_off(call + ["--detach"], hold)
-    import watch_records
-    print(f"then, with a sidecar job running and no watcher armed, {watch_records.ARM_CALL}: "
-          f"{watch_records.ARM_COMMAND} --await-launch")
     for entry in jobs:
         label = entry["label"]
         if entry.get("workdir"):
@@ -175,4 +171,6 @@ def run(spec, out, root, hand_off, hold=False):
         else:
             print(f"return {label}: python3 .claude/tools/dispatch_result.py consume {_rel(record_dir, root)} "
                   f"--label {label} --brief {entry['promptFile']}")
+    # Last, because the call stays until the jobs need the session, and its wake text closes the output.
+    hand_off(call + ["--wait"], hold)
     return 0

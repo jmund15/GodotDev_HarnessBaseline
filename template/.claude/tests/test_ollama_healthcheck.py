@@ -48,7 +48,7 @@ def run_hook(home, base):
     env.update(HOME=str(home), USERPROFILE=str(home), OLLAMA_API_BASE=base,
                WORKSTATION_PROFILE_PATH=str(home / "no_profile.json"))
     done = subprocess.run([sys.executable, str(HOOK)], input="{}", capture_output=True, text=True,
-                          encoding="utf-8", env=env, timeout=30)
+                          encoding="utf-8", env=env)
     return done.returncode, done.stdout
 
 

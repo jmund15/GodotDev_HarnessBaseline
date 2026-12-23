@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Proof: dispatch.js and dispatch_chains.js pass a job's `schema` to agent(), add one read line per
+// Proof: dispatch.js passes a job's `schema` to agent(), add one read line per
 // `contextPaths` entry after the shared one, and keep the spill and choices contracts off a schema job,
 // whose return is an object. DISPATCH_WORKFLOWS_DIR points the proof at another copy of the engines.
 const fs = require('fs')
@@ -37,11 +37,11 @@ async function run(script, args) {
 
 const job = (label, extra) => Object.assign({ label, promptPath: label + '.md', model: 'model-a', effort: 'low', kind: 'author' }, extra)
 const argsFor = (script, jobs, extra) => Object.assign({ spillDir: '.claude/scratch/s7/spill', contextPath: 'shared.md' },
-  script === 'dispatch.js' ? { jobs } : { chains: [{ name: 'lane', jobs }] }, extra)
+  { jobs }, extra)
 const readLine = (p) => 'SHARED CONTEXT for this dispatch is at: ' + p + ' — read it with the Read tool FIRST'
 
 ;(async () => {
-  for (const script of ['dispatch.js', 'dispatch_chains.js']) {
+  for (const script of ['dispatch.js']) {
     const r = await run(script, argsFor(script, [
       job('sch', { schema: SCHEMA, contextPaths: ['a.md', 'b.md'] }), job('plain')]))
     const sch = r.calls.findIndex(o => o.label === 'sch')

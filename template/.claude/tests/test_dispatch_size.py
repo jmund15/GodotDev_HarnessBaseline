@@ -265,7 +265,7 @@ class HookTests(Plant):
 
 
 class DelegateStepTests(unittest.TestCase):
-    """The fit line the Pre-Dispatch Checklist tells the dispatcher to read exists before the launch call."""
+    """The size tool `/delegate` runs is admitted without a prompt."""
 
     DELEGATE = os.path.join(ROOT, ".claude", "commands", "delegate.md")
 
@@ -276,15 +276,6 @@ class DelegateStepTests(unittest.TestCase):
     def test_allowed_tools_admit_the_size_tool(self):
         head = self.text().split("\n---", 1)[0]
         self.assertIn("Bash(python3 .claude/tools/dispatch_size.py:*)", head)
-
-    def test_the_converged_flow_runs_it_on_the_jobs_file_before_the_launch(self):
-        step = self.text().split("2. Write `{\"jobs\"", 1)[1].split("\n3. ", 1)[0]
-        self.assertIn("python3 .claude/tools/dispatch_size.py <file>", step)
-        self.assertLess(step.index("dispatch_size.py <file>"), step.index("sidecar_fanout.py <file> --detach"))
-
-    def test_the_multi_job_route_runs_it_too(self):
-        section = self.text().split("## 3. Dispatch through existing owners", 1)[1].split("## 4.", 1)[0]
-        self.assertIn("python3 .claude/tools/dispatch_size.py <file>", section)
 
 
 class WindowFitTests(Plant):
@@ -1105,38 +1096,6 @@ class PreflightTests(Plant):
         os.makedirs(os.path.join(self.root, ".claude", "reference"), exist_ok=True)
         return self.text(os.path.join(".claude", "reference", "model_ladder_evidence.md"), body)
 
-    def test_a_slice_cut_from_ladder_text_since_changed_is_named_stale_not_absent(self):
-        """A ladder edit voids every credit cut from the old text (`model_ladder_gate.ladder_credit`); the line
-        names that cause, since "no ladder slice" after a load sends the agent looking for a load that happened."""
-        import _hook_state
-        import model_ladder_gate
-        self._ladder("# ladder\nold rows\n")
-        _hook_state.mark_ladder_slice(self.sid, ["executor"], digest=model_ladder_gate.ladder_digest({"cwd": self.root}))
-        _hook_state.mark_skill_in_context(self.sid, "orchestration")
-        job = self.workflow_job("Do the work.")
-        self.assertEqual(self.lines([job]), ["preflight: clean: every launch precondition is met"])
-        self._ladder("# ladder\nnew rows\n")
-        tier = [line for line in self.lines([job]) if "tier `executor`" in line]
-        self.assertEqual(len(tier), 1, tier)
-        self.assertIn(model_ladder_gate.STALE_CAUSE, tier[0])
-        self.assertIn("for-role executor", tier[0])
-
-    def test_the_ladder_credit_is_read_under_the_preflight_root_not_the_cwd(self):
-        """With no CLAUDE_PROJECT_DIR the credit once resolved the ladder from the cwd, so a run from any other
-        directory read every recorded load as cut from other text."""
-        import _hook_state
-        import model_ladder_gate
-        self._ladder("# ladder\nrows\n")
-        _hook_state.mark_ladder_slice(self.sid, ["executor"], digest=model_ladder_gate.ladder_digest({"cwd": self.root}))
-        _hook_state.mark_skill_in_context(self.sid, "orchestration")
-        os.environ.pop("CLAUDE_PROJECT_DIR", None)
-        elsewhere = tempfile.mkdtemp(prefix="pf_cwd_")
-        here = os.getcwd()
-        os.chdir(elsewhere)
-        self.addCleanup(os.chdir, here)
-        self.assertEqual(self.lines([self.workflow_job("Do the work.")]),
-                         ["preflight: clean: every launch precondition is met"])
-
     def test_a_skill_path_in_a_brief_demands_nothing_only_orchestration_is_required(self):
         """Which skills a job follows is the briefing session's judgment; no reading of the brief's prose decides it."""
         os.makedirs(os.path.join(self.root, ".claude", "skills", "product_ui"))
@@ -1147,39 +1106,11 @@ class PreflightTests(Plant):
         self.assertEqual(self.lines([self.workflow_job("Follow `.claude/skills/product_ui/SKILL.md`.")]),
                          ["preflight: clean: every launch precondition is met"])
 
-    def _wide_verify_row(self):
-        os.makedirs(os.path.join(self.root, ".claude", "skills", "project_subsystems"))
-        self.text(".claude/skills/project_subsystems/adaptation.json", json.dumps(
-            {"gate_cadence": {"wide": [{"runner": r"npm\s+run\s+verify\b", "exempt": [], "narrow": None}]}}))
-
-    def test_a_declared_wide_run_is_a_preflight_unmet_line(self):
-        self._wide_verify_row()
-        job = dict(self.workflow_job("Do the work.\n"), runs=["npm run verify"])
-        lines = self.lines([job])
-        unmet = [line for line in lines if line.startswith("preflight: unmet:") and "npm run verify" in line]
-        self.assertEqual(len(unmet), 1, lines)
-        self.assertIn("gate", unmet[0])
-        self.assertFalse(any("npm run verify" in line for line in self.lines([dict(job, kind="gate")])))
-
-    def test_a_brief_naming_a_wide_run_its_runs_do_not_declare_adds_no_line(self):
-        """onr-idle (12-01): an evidence bullet reporting the dispatcher's own run of the wide runner was read as an
-        order. The declared `runs` are the fact; `python3`, a bare program, names no runner."""
-        import _hook_state
-        _hook_state.mark_ladder_slice(self.sid, ["executor"])
-        _hook_state.mark_skill_in_context(self.sid, "orchestration")
-        self._wide_verify_row()
-        job = dict(self.workflow_job("## Evidence\n- `npm run verify -- --only idle`: FAIL, TIMEOUT after 601s.\n"),
-                   runs=["python3", "git", "node"])
-        self.assertEqual(self.lines([job]), ["preflight: clean: every launch precondition is met"])
-
-    def test_a_job_declaring_no_operations_is_named_not_checked_for_wide_runs_never_unmet(self):
-        self._wide_verify_row()
+    def test_a_job_declaring_no_operations_is_named_not_checked_never_unmet(self):
         job = self.workflow_job("Run `npm run verify` before you finish.\n")
         del job["runs"]
         lines = self.lines([job])
-        self.assertFalse(any(line.startswith("preflight: unmet:") and "npm run verify" in line for line in lines),
-                         lines)
-        self.assertTrue(any(line.startswith("preflight: not checked: each kind and wide run") and "`j1`" in line
+        self.assertTrue(any(line.startswith("preflight: not checked: each kind") and "`j1`" in line
                             for line in lines), lines)
 
     def cli(self, spec):
@@ -1195,13 +1126,10 @@ class PreflightTests(Plant):
         """The CLI's exit 1 is the go a caller chaining `sidecar_fanout.py` behind it reads; `/delegate` runs the
         two as separate calls and reads the printed lines, so an unmet line is visible there whatever the exit
         code."""
-        os.makedirs(os.path.join(self.root, ".claude", "skills", "project_subsystems"))
-        self.text(".claude/skills/project_subsystems/adaptation.json", json.dumps(
-            {"gate_cadence": {"wide": [{"runner": r"npm\s+run\s+verify\b", "exempt": [], "narrow": None}]}}))
         import _hook_state
         _hook_state.mark_ladder_slice(self.sid, ["executor"])
         _hook_state.mark_skill_in_context(self.sid, "orchestration")
-        result = self.cli({"jobs": [dict(self.workflow_job("Do the work.\n"), runs=["npm run verify"])]})
+        result = self.cli({"jobs": [dict(self.workflow_job("Do the work.\n"), kind="nosuch")]})
         self.assertIn("preflight: unmet:", result.stdout)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 

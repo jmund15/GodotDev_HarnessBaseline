@@ -1,16 +1,5 @@
-"""Re-runnable proof for scripts/harness_tests.py's `adaptation.json` `proof_excluded` seam -- the runner seam
-(Design Doc §8, owner ruling 2026-09-15 R1).
-
-Three shapes: adaptation.json absent -> EXCLUDED stays empty; present with valid entries ->
-`proof_excluded` merges into EXCLUDED; a wrong-typed top-level key (not a dict) -> that table stays empty plus one
-stderr line (from the shared loader).
-
-Each case builds a scratch `.claude`-shaped tree (`scripts/`, `hooks/`, `tools/`,
-`skills/project_subsystems/`) and imports `harness_tests.py` fresh under a unique module name
-per case, since its adaptation merge runs once at import time.
-
-    python3 .claude/tests/test_harness_tests_adaptation.py
-"""
+"""Re-runnable proof for scripts/harness_tests.py's `adaptation.json` seam: `proof_heavy` and `proof_corpus`
+merge into the runner's tables, and a wrong-typed value leaves its table empty with one stderr line."""
 import importlib.util
 import io
 import json
@@ -74,22 +63,11 @@ def main():
     scratches = []
     real_runner = os.path.join(REAL_SCRIPTS, "harness_tests.py")
     try:
-        # --- absent: both tables stay empty, no message ------------------------------------
+        # --- absent: the table stays empty, no message -------------------------------------
         tmp = make_scratch(real_runner, seed=None)
         scratches.append(tmp)
         mod, err = import_fresh(tmp)
-        cases.append(("absent adaptation.json: EXCLUDED stays empty", mod.EXCLUDED == {}))
-        cases.append(("absent adaptation.json: no stderr", err == ""))
-
-        # --- present: proof_excluded merges in -----------------------------------------------
-        tmp = make_scratch(real_runner, seed={
-            "proof_excluded": {"test_flaky_thing.py": "known flaky on CI"},
-        })
-        scratches.append(tmp)
-        mod, err = import_fresh(tmp)
-        cases.append(("present adaptation.json: proof_excluded merges into EXCLUDED",
-                      mod.EXCLUDED.get("test_flaky_thing.py") == "known flaky on CI"))
-        cases.append(("present adaptation.json: no stderr on valid entries", err == ""))
+        cases.append(("absent adaptation.json: HEAVY stays empty, no stderr", mod.HEAVY == {} and err == ""))
 
         # --- proof_heavy merges into HEAVY; a wrong-typed value leaves it empty ----------------
         tmp = make_scratch(real_runner, seed={"proof_heavy": {"test_slow_suite.mjs": "5 min, real backends"}})
@@ -108,21 +86,13 @@ def main():
             "test_project_scan.py": [".claude/commands", ".claude/skills"], "test_bad_corpus.py": ".claude/rules"}})
         scratches.append(tmp)
         mod, err = import_fresh(tmp)
-        corpus = getattr(mod, "_corpus_dirs", lambda _n: None)
+        corpus = mod._catalog.Policy.read_worktree(tmp)._replace(corpus=mod.PROOF_CORPUS).corpus_dirs
         cases.append(("present adaptation.json: proof_corpus names a project proof's scanned directories",
                       corpus("test_project_scan.py") == (".claude/commands", ".claude/skills")))
         cases.append(("proof_corpus leaves the built-in corpus table in force",
-                      corpus("test_hook_state.py") == (".claude/hooks",)))
+                      corpus("test_claudemd_citations.py") == (".claude",)))
         cases.append(("a proof_corpus entry that is not a list of paths is skipped with one stderr line",
                       corpus("test_bad_corpus.py") == () and err.count("\n") == 1 and "test_bad_corpus.py" in err))
-
-        # --- wrong-typed: proof_excluded is not a dict --------------------------------------
-        tmp = make_scratch(real_runner, seed={"proof_excluded": ["not", "a", "dict"]})
-        scratches.append(tmp)
-        mod, err = import_fresh(tmp)
-        cases.append(("wrong-typed proof_excluded: EXCLUDED stays empty", mod.EXCLUDED == {}))
-        cases.append(("wrong-typed proof_excluded: one stderr line names the key",
-                      err.count("\n") == 1 and "proof_excluded" in err))
     finally:
         for tmp in scratches:
             rm(tmp)

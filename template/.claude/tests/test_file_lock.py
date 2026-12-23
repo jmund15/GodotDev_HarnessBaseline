@@ -85,7 +85,7 @@ def start_holder(module_path, kind, path, mode="hold"):
 def stop(process):
     if process.poll() is None:
         process.kill()
-    process.communicate(timeout=10)
+    process.communicate()
 
 
 def content_cases(file_lock, root, create_path):
@@ -168,7 +168,7 @@ def main():
             acquire_refused = file_lock.acquire(live, 0.2) is None
             survived = holder.poll() is None
             holder.kill()
-            holder.wait(timeout=10)
+            holder.wait()
             try:
                 with file_lock.locked(live, 5.0):
                     killed_recovered = True
@@ -185,7 +185,7 @@ def main():
         crashed = os.path.join(root, "crashed-owner.lock")
         crash = subprocess.run(
             [sys.executable, "-c", HOLDER, FILE_LOCK_PATH, "file_lock", crashed, "crash"],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True,
         )
         crash_left_lock = crash.stdout.strip() == "held" and os.path.exists(crashed)
         try:
@@ -201,7 +201,7 @@ def main():
         probed = os.path.join(root, "probed-owner.lock")
         probe_crash = subprocess.run(
             [sys.executable, "-c", HOLDER, FILE_LOCK_PATH, "file_lock", probed, "crash"],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True,
         )
         probe_left_lock = probe_crash.stdout.strip() == "held" and os.path.exists(probed)
         probe_handle = file_lock.acquire(probed, 0)
@@ -306,7 +306,7 @@ def main():
         workers = [subprocess.Popen([sys.executable, "-c", COUNTER, FILE_LOCK_PATH, counter, "25"],
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                    for _ in range(6)]
-        outcomes = [worker.communicate(timeout=120) + (worker.returncode,) for worker in workers]
+        outcomes = [worker.communicate() + (worker.returncode,) for worker in workers]
         with open(counter, encoding="ascii") as fh:
             total_count = fh.read()
         cases.append(("six processes incrementing under the lock lose no update",
@@ -343,20 +343,20 @@ def main():
     path_loaded = subprocess.run(
         [sys.executable, "-c", PATH_LOADED_HOOK_STATE, HOOK_STATE_PATH,
          os.path.join(root, "path-loaded", "state.json")],
-        capture_output=True, text=True, timeout=60, cwd=root,
+        capture_output=True, text=True, cwd=root,
     )
     cases.append(("_hook_state loaded by file path from a foreign cwd still locks and writes",
                   path_loaded.returncode == 0 and path_loaded.stdout.strip() == "True ran"))
 
     # Tools wait on a holder of the shared lock and carry no private copy of it.
     metrics = load("orchestration_metrics_under_test", METRICS_PATH)
-    metrics.PENDING_VERDICTS = os.path.join(root, "orchestration_verdicts.json")
-    holder, ready = start_holder(FILE_LOCK_PATH, "file_lock", metrics.PENDING_VERDICTS + ".lock")
+    metrics.ARCHIVE = os.path.join(root, "orchestration_metrics.jsonl")
+    holder, ready = start_holder(FILE_LOCK_PATH, "file_lock", metrics.ARCHIVE + ".lock")
     original_timeout = metrics.ARCHIVE_LOCK_TIMEOUT_SECONDS
     metrics.ARCHIVE_LOCK_TIMEOUT_SECONDS = 0.3
     try:
         try:
-            with metrics._pending_lock():
+            with metrics._archive_lock():
                 metrics_waited = False
         except TimeoutError:
             metrics_waited = True

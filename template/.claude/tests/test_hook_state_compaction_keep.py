@@ -22,19 +22,16 @@ def hs(tmp_path, monkeypatch):
 def _armed(hs, sid, *skills):
     for name in skills:
         hs.mark_skill_in_context(sid, name)
-    hs.mark_ladder_slice(sid, ["architect"], digest="ladder-a")
-    assert hs.update_json_locked(hs.state_path(sid), lambda s: hs.record_ladder_load(s, "ladder-b", full=True))[0]
-    # The single-slot record an older hook writes beside the keyed one: `ladder_loads` reads it as a load.
-    legacy = {hs.LADDER_READY_KEY: True, hs.LADDER_SLICE_KEY: ["reviewer"], hs.LADDER_DIGEST_KEY: "ladder-old"}
-    assert hs.update_json_locked(hs.state_path(sid), lambda s: s.update(legacy) or True)[0]
+    hs.mark_ladder_slice(sid, ["architect"])
+    assert hs.update_json_locked(hs.state_path(sid), lambda s: hs.record_ladder_load(s, full=True) or True)[0]
 
 
 def test_a_compaction_clears_every_skill_and_the_ladder_markers(hs):
     _armed(hs, "keep0001", "orchestration", "instruction_quality")
     assert hs.clear_compaction_keys("keep0001") is True
     state = hs.read_json_salvage(hs.state_path("keep0001"))
-    assert hs.ladder_loads(state) == {}
-    assert not {hs.LADDER_READY_KEY, hs.LADDER_SLICE_KEY, hs.LADDER_DIGEST_KEY} & set(state)
+    assert hs.ladder_load(state) == (False, frozenset())
+    assert not {hs.LADDER_READY_KEY, hs.LADDER_SLICE_KEY} & set(state)
     assert not hs.skill_in_context("keep0001", "orchestration")
     assert not hs.skill_in_context("keep0001", "instruction_quality")
 

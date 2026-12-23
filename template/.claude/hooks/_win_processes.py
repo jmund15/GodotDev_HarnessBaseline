@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """The Windows process table, read in process: one Toolhelp32 listing, then each process's own handle for its
 times and command line. The one reader for `tools/reap.py` (every launch and kill check), `tools/tree_cpu.py`,
-`kill_guard.py`, `runaway_scan_reaper.py`, `running_script_edit_guard.py` and `_bounded_run.py`. It spawns
-nothing, where Get-CimInstance starts a PowerShell that takes seconds and so needs a time bound that load
-outruns. The listing takes tens of milliseconds; a command line is read from its process's memory, so the whole
-table takes seconds on a loaded machine, and a caller that needs only some processes names their pids. No call
-here waits for another process to act, so none takes a bound.
+`runaway_scan_reaper.py` and `_bounded_run.py`. It spawns nothing, where
+Get-CimInstance starts a PowerShell that takes seconds and so needs a time bound that load outruns. The listing
+takes tens of milliseconds; a command line is read from its process's memory, so the whole table takes seconds on
+a loaded machine. No call here waits for another process to act, so none takes a bound.
 
 A read that fails raises OSError: a listing that cannot be taken, or a command-line read that cannot read this
 process's own (with that broken, every row would read as having no command). One process that cannot be opened
@@ -113,10 +112,17 @@ def terminate(handle):
     return bool(_api()[0].TerminateProcess(handle, 1))
 
 
+def exit_code(handle):
+    """None while the process runs, else its exit code; 1 when unreadable."""
+    code = wintypes.DWORD()
+    if not _api()[0].GetExitCodeProcess(handle, ctypes.byref(code)):
+        return 1
+    return None if code.value == 259 else code.value  # STILL_ACTIVE
+
+
 def running(handle):
     """False once the process has exited (its handle still opens while any other holds it) or when unreadable."""
-    code = wintypes.DWORD()
-    return bool(_api()[0].GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+    return exit_code(handle) is None
 
 
 def times(handle):
@@ -197,14 +203,11 @@ def private_bytes(handle):
     return counters.PrivateUsage
 
 
-def table(pids=None):
+def table():
     """{pid: {pid, ppid, name, cmd, start, cpu}} for every process: `start` local '%Y-%m-%d %H:%M:%S', `cpu`
-    the cumulative user+kernel seconds. `pids` reads only those processes and this one, whose command line proves
-    the read works; a pid no process holds has no row."""
+    the cumulative user+kernel seconds."""
     out = {}
     for pid, ppid, name in listing():
-        if pids is not None and pid not in pids and pid != os.getpid():
-            continue
         cmd, start, cpu = "", "", None
         handle = open_process(pid)
         if handle:

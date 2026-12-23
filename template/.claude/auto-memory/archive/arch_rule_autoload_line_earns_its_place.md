@@ -24,7 +24,7 @@ the lifecycle manager's quit path). Grouping them under a script-less `persisten
 11→9 with no ordering downside. Contrast: a transition orchestrator MUST stay a top-level line
 *declared before* the lifecycle manager, because the manager's `_Ready` subscribes to
 the orchestrator's `.Instance` synchronously — that ordering IS load-bearing, and reordering
-breaks it silently (no crash). See [[gotcha_autoload_to_autoload_subscription_order]] and
+breaks it — silently, unless the subscriber checks for a missing `.Instance` and throws. See [[gotcha_autoload_to_autoload_subscription_order]] and
 [[gotcha_autoload_dual_registration]] (autoloads live in both `[autoload]` lines AND
 `global.tscn` children — check both).
 

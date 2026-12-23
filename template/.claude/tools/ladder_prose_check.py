@@ -9,14 +9,15 @@ links to per-run write-ups. It cannot judge whether a clause reads as a tendency
 author's job, and the header states the test. It also fails a cell naming a registry family no ladder
 row covers: a comparison must lead the reader to a row.
 
-An effort cell's segments (` · `) name their work shapes by the terms of the ladder's Terms table, exactly:
-an item the table does not define fails, and a row whose cells name no shape of a tier it claims fails.
-Coverage is a fact the table states, never a word list over prose.
+An effort cell's segments (` · `) name their work shapes by the terms of the Terms table
+(`commands/ladder_ingest.md` §Work-shape terms, so no reader of the ladder loads it), exactly: an item the table
+does not define fails, and a row whose cells name no shape of a tier it claims fails. Coverage is a fact the table
+states, never a word list over prose.
 
 Exit 0 clean, 1 with findings, 2 if the table cannot be read (a silent pass on an unreadable file
 would make this check indistinguishable from a clean one).
 
-Run: python3 .claude/tools/ladder_prose_check.py [path]
+Run: python3 .claude/tools/ladder_prose_check.py [ladder [terms file]]
 """
 import os
 import re
@@ -25,6 +26,9 @@ import sys
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 HEADING = "## Role guidance"
+TERMS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "commands", "ladder_ingest.md")
+# The line that opens the Terms table.
+TERMS_MARKER = "Terms the cells use"
 
 # Each: (name, pattern, why it is run narrative rather than a tendency).
 BANNED = [
@@ -155,25 +159,25 @@ def _norm(text):
     return " ".join(re.sub(r"[-_]", " ", text.lower()).split())
 
 
-def terms(path):
-    """({normalized term: [tier/shape, ...]}, [problem]) from the ladder's Terms table, None when it has none.
+def terms(path=None):
+    """({normalized term: [tier/shape, ...]}, [problem]) from the Terms table, None when `path` has none.
 
-    The table (`term | covers | meaning`, under the `Terms the cells use` line of `## Role definitions`) is the one
-    place that names the work shapes of each tier. `covers` lists the `tier/shape` pairs a term names, or `—`;
-    the shapes a tier needs are the ones its terms cover. The rows go through `parse_ladder_rows`, the single
-    reader of the ladder's tables, given the table's lines under a heading of their own."""
+    The table (`term | covers | meaning`, under the `Terms the cells use` line of `TERMS_FILE`) is the one place
+    that names the work shapes of each tier. `covers` lists the `tier/shape` pairs a term names, or `—`; the shapes
+    a tier needs are the ones its terms cover. The rows go through `parse_ladder_rows`, the single reader of the
+    ladder's tables, given the table's lines under a heading of their own."""
     registry = _model_registry()
-    with open(path, encoding="utf-8") as fh:
+    with open(path or TERMS_FILE, encoding="utf-8") as fh:
         lines = fh.read().splitlines()
-    start = next((i for i, raw in enumerate(lines) if raw.startswith(registry.LADDER_TERMS_MARKER)), None)
+    start = next((i for i, raw in enumerate(lines) if raw.startswith(TERMS_MARKER)), None)
     if start is None:
         return None
-    block = ["## Role definitions"]
+    block = ["## Terms"]
     for raw in lines[start + 1:]:
         if raw.startswith("## "):
             break
         block.append(raw)
-    rows = registry.parse_ladder_rows(block, ("term", "covers", "meaning"), "## Role definitions")
+    rows = registry.parse_ladder_rows(block, ("term", "covers", "meaning"), "## Terms")
     if not rows:
         return None
     table, problems = {}, []
@@ -233,7 +237,7 @@ def effort_segments(path):
 def term_problems(path, table=None):
     """(line, model, text, why) per effort-cell segment that names no shape, opens with no effort, or names an item
     the Terms table does not define. `why` is `no effort`, `no shape` or `undefined`."""
-    table = table if table is not None else (terms(path) or ({}, []))[0]
+    table = table if table is not None else (terms() or ({}, []))[0]
     out = []
     for line_no, model, segments in effort_segments(path):
         for segment, items in segments:
@@ -255,7 +259,7 @@ def coverage_gaps(path, data=None, table=None):
     `supplementary` shapes."""
     registry = _model_registry()
     data = data if data is not None else registry.load()
-    table = table if table is not None else (terms(path) or ({}, []))[0]
+    table = table if table is not None else (terms() or ({}, []))[0]
     shapes = {}
     for term, covers in table.items():
         for token in covers:
@@ -321,14 +325,15 @@ def main(argv, data=None):
         print("Role guidance table has no data rows in %s" % path)
         return 2
 
-    table = terms(path)
+    terms_file = argv[1] if len(argv) > 1 else TERMS_FILE
+    table = terms(terms_file)
     if table is None:
-        print("cannot read the Terms table (a `term | covers | meaning` table under the `Terms the cells use` line "
-              "of `## Role definitions`): %s" % path)
+        print("cannot read the Terms table (a `term | covers | meaning` table under the `%s` line): %s"
+              % (TERMS_MARKER, terms_file))
         return 2
     table, table_problems = table
     if table_problems:
-        print("\n".join("%s  Terms table: %s" % (path, problem) for problem in table_problems))
+        print("\n".join("%s  Terms table: %s" % (terms_file, problem) for problem in table_problems))
         return 2
 
     bad = 0

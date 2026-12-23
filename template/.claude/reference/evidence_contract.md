@@ -2,6 +2,8 @@
 
 The one contract every claim, finding or verdict an engine returns checks its evidence against. `tools/verify_claims.py` is the one executable implementation; `schemas/evidence.json` is the machine twin. A claim carries `evidence: [item, ...]`, one item per source.
 
+A claims block is a ```` ```claims ```` fence holding one JSON object per line: `{"claim": "<the fact>", "evidence": [<items>]}`.
+
 ## Items
 
 Each item is exactly one of four kinds.
@@ -19,29 +21,15 @@ VERIFIED when every item is VERIFIED. UNVERIFIED when any item is UNVERIFIED. UN
 
 UNCHECKED (formerly `NOT-APPLICABLE`) is counted and shown, never folded into a pass, and a claim with any UNCHECKED item is never VERIFIED.
 
-## Load-bearing premises
+## Load-bearing claims
 
-A claim is load-bearing when it is a premise of a doctrine commit or a `task_record.py` decision. A doctrine path is a `.md` file admitted by `hooks/harness_edit_skill_reminder.py`'s `is_harness_file`; `is_doctrine_path` is its shared markdown predicate. `auto-memory/**` and `plans/**` are excluded, along with the predicate's other non-guidance paths. Code edits are excluded; their proofs gate them. An owner-facing claim is checked when it drives one of those edits or decisions, not when it is spoken.
+A claim is load-bearing when changed text or a recorded decision rests on it: a cause, a count or a ruling. The commit message or decision states it in plain words with where it was seen (a path, a commit, a command). It owes no block or other record, because a check of the record passes while the claim is false. The claim itself is tested at its source: `/codify` tests its diagnosis before it lands, and the harness reviewer tests the claims a change rests on. A claim over a set (a count, always, never) is tested over the whole set, never on one member.
 
-A `decision` doctrine commit owes a fenced `premises` block when its change rests on a claim (a cause, a count or a ruling). The block has one JSON object per line: `{"claim": "...", "evidence": [items]}`. State the load-bearing claims using the Items contract above. A premise over a set (a count, or a claim that something always or never happens across a procedure, a file set or a range) carries evidence that shows the whole set it ranges over: every step of the procedure, every member, never the one line that shows one case. For a count, one item lists the set: `git grep -l`, or a path-scoped `git log --format=%h <range> -- <path>` with both range bounds written out. A second item over the same range and path shows what the members share, such as an empty `--grep=premises` for members that carry no block. A count inferred from other reads, or taken over a range with no pathspec, can name members the claim never meant. An owner-directed edit uses an `{owner}` item; executing another session's ruling uses `{owner, task}` so the quote resolves against the task record's checked owner turn.
-
-````
-fix(harness): apply the requested edit
-
-```premises
-{"claim": "the owner requested this edit", "evidence": [{"owner": "<verbatim owner quote>", "task": "<task id>"}]}
-```
-````
-
-In the public shared repo every item resolves in that repo: a file or commit it tracks, or a command run in it. An owner's words, a consuming project's file, a scratch path and a session transcript stay out (`instruction_quality` H14), because a private word, once published, cannot be taken back. Record a claim that rests on such evidence first in the consuming project, as a `task_record.py` decision, whose `--evidence-item` write refuses an item that does not verify. Its block line then names that task and carries no items: `{"claim": "...", "task": "<task id>", "evidence": []}`. The line reads UNCHECKED in the shared repo; a reviewer in the consuming project checks the decision.
-
-No commit-time check reads the block: `verify_claims.py` verifies it when a reviewer or command runs it, and it is not judged at push.
+The public shared repo's messages name only what that repo tracks (`instruction_quality` H14), because a private word, once published, cannot be taken back.
 
 ## Task decisions
 
-Record each load-bearing claim with `task_record.py add <task_id> decision <text> --evidence-item '<json>'`, repeating the flag for each item. A prose citation or a file hash does not check a premise. `add` accepts an entry without items, but `show` marks it `UNCHECKED` and `check` exits nonzero, with or without `--rerun`. A readout of `stored` means items are present, not that they were just verified.
-
-Read the decision to judge which premises need evidence and whether the items support them. Replace an active unsupported decision with an evidenced one using `add ... decision ... --supersedes <Dn>`. A sequencing choice with no factual premise needs no token evidence and is not a decision: record it as the next step, `task_record.py set <task_id> --next <text>`, which `check` does not read and the next `set --next` replaces. A reason that must outlive that step is a premise: record it as a decision with the item that shows it.
+Record a decision later work rests on with `task_record.py add <task_id> decision <text>`. When it rests on a fact that can change, add its source with `--evidence-item '<json>'`, one item per source: `add` refuses an item that does not verify, and `check <task_id> --rerun` tests the stored ones again. Replace a decision whose source no longer holds with `add ... decision ... --supersedes <Dn>`. The order of the next steps is no decision: `task_record.py set <task_id> --next <text>` holds it, and the next `set --next` replaces it.
 
 ## Forbidden shapes
 
@@ -49,7 +37,3 @@ Read the decision to judge which premises need evidence and whether the items su
 - A re-rendered structure such as a Python repr of JSON: quote the file's raw bytes.
 - A `memory:` prefix: cite the memory file's path.
 - A prose `verification` sentence for an `absent` claim: use a `{command, output: ""}` item.
-
-## Legacy adapter
-
-`verify_claims.items_of` converts a string `evidence` plus `file` into items: it splits the string into fragments and checks each; a fragment it cannot locate is UNCHECKED. `file: null` gives UNCHECKED (`no-file`). Splitting cannot create a false pass, because every fragment must match.

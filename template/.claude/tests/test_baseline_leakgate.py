@@ -436,17 +436,14 @@ def test_the_push_refuses_a_commit_carrying_owner_words_and_a_session_id(tmp: Pa
     planted_before = base.PLANTED_CONFIG_DIR
     base.PLANTED_CONFIG_DIR = str(config)
     try:
-        for planted in (OWNER_WORDS, "run " + REAL_ID):
-            with base._fixture() as path:
-                _remote, clone = base._shared_fixture(path)
-                base._commit(clone, {"docs/leak.md": "one\n" + planted + "\n"}, "add doc")
-                rc, out = base._push(clone, "origin", "HEAD:refs/heads/topic")
-                assert rc != 0 and "docs/leak.md:2" in out, (planted, rc, out)
         with base._fixture() as path:
             _remote, clone = base._shared_fixture(path)
             base._commit(clone, {"docs/ok.md": "one\n" + AUTHORED_IDS[0] + "\n" + SHORT_PHRASE + "\n"}, "add doc")
             rc, out = base._push(clone, "origin", "HEAD:refs/heads/topic")
             assert rc == 0, out
+            base._commit(clone, {"docs/leak.md": "one\n" + OWNER_WORDS + "\nrun " + REAL_ID + "\n"}, "add leak")
+            rc, out = base._push(clone, "origin", "HEAD:refs/heads/topic")
+            assert rc != 0 and "docs/leak.md:2" in out and "docs/leak.md:3" in out, (rc, out)
     finally:
         base.PLANTED_CONFIG_DIR = planted_before
 

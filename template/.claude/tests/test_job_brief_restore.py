@@ -41,7 +41,7 @@ class RestoreTests(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, str(HOOK), "--prompt-file", str(self.brief)],
             input=json.dumps(dict(hook_event_name="SessionStart", source="compact", session_id="proof-job", **payload)),
-            capture_output=True, text=True, encoding="utf-8", env=self.env, timeout=30)
+            capture_output=True, text=True, encoding="utf-8", env=self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         return result.stdout

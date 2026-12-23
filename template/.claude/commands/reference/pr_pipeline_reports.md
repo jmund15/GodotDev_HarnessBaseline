@@ -77,6 +77,6 @@ The entry's shape. `/pr_pipeline` Phase 4b owns where it goes and which sections
 ╠══════════════════════════════════════════════════════════╣
 ║ Changelog: CHANGELOG.md updated                          ║
 ║ Labels: 3 PRs labeled                                    ║
-║ Tests: ALL PASSING ✅                                     ║
+║ Tests: main check runs after land                        ║
 ╚══════════════════════════════════════════════════════════╝
 ```

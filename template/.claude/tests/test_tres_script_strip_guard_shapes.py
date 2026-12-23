@@ -2,7 +2,7 @@
 """Shape proof for hooks/tres_script_strip_guard.py: which commits lose a script binding, and which only move it.
 
 A real git repository is built once and copied per case. Each case stages one commit shape against a HEAD
-holding scripted sub-resources, then asks the guard in two modes: the commit hook on the staged index and
+holding scripted sub-resources, then asks the guard in two modes: the commit judge on the staged index and
 `--range HEAD~1..HEAD` on the commit just made. A shape that removes a `script = ExtResource(...)` line
 without losing a binding must pass in both (extraction to its own file, a move between files, a standalone
 file inlined, a sub-resource deleted, id churn). A strip must be denied in both (the editor resave that keeps
@@ -11,17 +11,20 @@ Mode cases cover a separate commit index (`GIT_INDEX_FILE`) and the working-tree
 
     python3 .claude/tests/test_tres_script_strip_guard_shapes.py
 """
-import json
+import contextlib
+import io
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK = os.path.join(HERE, "..", "hooks", "tres_script_strip_guard.py")
-sys.path.insert(0, HERE)
+sys.path[:0] = [HERE, os.path.join(HERE, "..", "hooks")]
 from _hook_call import call, copy_repo  # noqa: E402
+import tres_script_strip_guard as guard  # noqa: E402
 
 TMP = tempfile.mkdtemp(prefix="strip_shapes_")
 ENV = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "CLAUDE_", "HARNESS_"))}
@@ -203,12 +206,10 @@ def build_template():
     return repo
 
 
-def hook_decision(repo, command="git commit -m x", env_extra=None):
-    payload = {"tool_name": "Bash", "cwd": repo, "tool_input": {"command": command}, "session_id": "s"}
-    code, out, err, hso = call(HOOK, payload, env=dict(ENV, **(env_extra or {})), cwd=repo, argv=["--hook"])
-    if code != 0 or "Traceback" in err:
-        return "CRASH"
-    return "deny" if hso.get("permissionDecision") == "deny" else "allow", hso
+def judged(repo, git_env=None):
+    """The refusal of a commit of `repo`'s index, or of the one `git_env` names; None when it passes."""
+    with contextlib.chdir(repo), mock.patch.dict(os.environ, ENV, clear=True):
+        return guard.judge(repo, git_env)
 
 
 def range_decision(repo, rng="HEAD~1..HEAD"):
@@ -225,8 +226,7 @@ def run_cases(template):
         copy_repo(template, repo)
         write(repo, changes)
         git(repo, "add", "-A")
-        staged = hook_decision(repo)
-        staged = staged if staged == "CRASH" else staged[0]
+        staged = "deny" if judged(repo) else "allow"
         git(repo, "commit", "-q", "-m", "shape")
         ranged = range_decision(repo)
         want = "allow" if expect == "allow" else "deny"
@@ -259,8 +259,7 @@ def mode_cases(template):
         write(repo, changes)
         git(repo, "add", "-A", env=dict(ENV, GIT_INDEX_FILE=index))
         git(repo, "reset", "-q")  # the default index stays clean; only the named index carries the change
-        got = hook_decision(repo, "GIT_INDEX_FILE=%s git commit -m x" % index.replace("\\", "/"))
-        got = got if got == "CRASH" else got[0]
+        got = "deny" if judged(repo, {"GIT_INDEX_FILE": index}) else "allow"
         check("GIT_INDEX_FILE commit, %s" % label, got == want, got)
 
     # Working-tree scan: an extraction reports nothing and repair leaves it alone; a strip is found and repaired.
@@ -274,8 +273,7 @@ def mode_cases(template):
             check("--worktree --repair-inplace leaves a moved binding where it is", code == 0 and not out.strip() and after == before,
                   "code=%s out=%r changed=%s" % (code, out[:80], after != before))
         else:
-            check("--worktree --repair-inplace restores a strip", code == 0 and "restored binding" in out
-                  and 'resource_local_to_scene' not in after, "code=%s out=%r" % (code, out[:120]))
+            check("--worktree --repair-inplace restores a strip", code == 0 and after == CAST, "code=%s out=%r" % (code, out[:120]))
     return failures
 
 
@@ -285,9 +283,8 @@ def deny_route_proof(template):
     copy_repo(template, repo)
     write(repo, {"AI/cast.tres": STRIPPED_A})
     git(repo, "add", "-A")
-    got = hook_decision(repo)
-    ok = got != "CRASH" and got[0] == "deny"
-    reason = got[1].get("permissionDecisionReason", "") if ok else ""
+    reason = judged(repo) or ""
+    ok = bool(reason)
     for token, present in (("--repair-inplace", True), ("Resource_a", True), ("HARNESS_ALLOW_TRES_SCRIPT_REMOVAL", False)):
         ok = ok and ((token in reason) == present)
     print("%-4s deny names the repair command and the stripped section, and no env bypass" % ("ok" if ok else "FAIL"))
@@ -297,14 +294,6 @@ def deny_route_proof(template):
 def editor_check_proof():
     """`--editor-check` finds the checkout's assembly (`.godot/mono/temp/bin/Debug/<csproj name>.dll`, the root two
     levels above the hook) and warns only when the editor started before that assembly was built."""
-    import contextlib
-    import importlib.util
-    import io
-    from unittest import mock
-
-    spec = importlib.util.spec_from_file_location("strip_guard_editor_check", HOOK)
-    guard = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(guard)
     failures = 0
     for number, (label, csproj, editor_offset, expect) in enumerate((
             ("editor older than the assembly warns, naming the assembly", "Game.csproj", -3600, "Game.dll"),

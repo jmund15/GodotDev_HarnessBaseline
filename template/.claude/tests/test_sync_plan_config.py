@@ -19,7 +19,6 @@ import io
 import json
 import os
 import queue
-import re
 import shutil
 import sys
 import tempfile
@@ -758,10 +757,6 @@ def scenario_files_only_syncs_no_plugin_step(case):
              code == 0 and not [c for c in log if c["tool"] in ("claude", "npm")]
              and installed(secondary)["version"] == "2.28.0" and (secondary / "settings.json").exists(),
              repr((code, out, log)))
-    sidecar = (Path(__file__).resolve().parents[1] / "scripts" / "anthropic_sidecar.sh").read_text(encoding="utf-8")
-    case("a sidecar launch syncs files only, so concurrent launches never update a plugin under a running sibling",
-         re.search(r"sync_plan_config\.py\"? --plan \"\$SC_PLAN\" --files-only", sidecar) is not None,
-         "anthropic_sidecar.sh calls sync_plan_config.py without --files-only")
 
 
 def scenario_login_without_plugin_installs(case):

@@ -111,7 +111,7 @@ def go_catalog_live():
     key = go_credential()
     req = urllib.request.Request(GO_BASE + "/models", headers={
         "Authorization": "Bearer %s" % key, "Accept": "application/json",
-        "User-Agent": "harness-refresh/1.0", "x-opencode-session": "ses_harness_roster_refresh"})
+        "User-Agent": "harness-opencode-refresh/1.0", "x-opencode-session": "ses_harness_roster_refresh"})
     try:
         with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
             return json.loads(resp.read().decode("utf-8", "replace"))
@@ -293,7 +293,7 @@ def go_plan(reg, catalog, protocol, owned, first, caps, folds, today, protocol_n
     taken = {n for m in models for n in (m.get("id"), m.get("alias"), *(m.get("servedIds") or [])) if n}
     next_order = max(m["order"] for m in models) + 1
     template = {"costRank": 1, "prior": "mid", "roles": [], "effort": {"evidence": "unmeasured"},
-                "authTier": "open", "gate": {"minBand": "Surplus"}}
+                "authTier": "open"}
     report = {"mode": "go", "catalogCount": len(catalog), "added": [], "updated": [], "unchanged": [],
               "markedAbsent": [], "folded": {}, "limitConflictsIgnored": [], "noGoOwnedLimits": [],
               "priced": 0, "priceGaps": 0}

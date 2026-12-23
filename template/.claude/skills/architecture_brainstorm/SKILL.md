@@ -15,34 +15,17 @@ DO NOT INVOKE ANY IMPLEMENTATION SKILL, WRITE ANY CODE, OR
 SCAFFOLD ANY PROJECT UNTIL THE DESIGN HAS BEEN APPROVED.
 ```
 
-If you find yourself reaching for `Edit`, `Write`, or implementation-flavored skills (the project's authoring and refactor procedures, or `architecture_philosophy`'s code patterns) before the user has approved the design — **stop**. The skill's job is to make the user's intent and the design's shape *both* precise before code writes start. Skipping ahead loses the design conversation.
+Reaching for `Edit`, `Write`, or an implementation skill (an authoring or refactor skill, `architecture_philosophy` code patterns) before approval — stop.
 
 ---
 
 ## 1. When to Use
 
-**Strong trigger phrases** — auto-fire when the user says:
-- "how would we approach X?"
-- "should we build Y? what would that look like?"
-- "let's design X" / "design X" (when candidates exist)
-- "I want to design X but need to think it through"
-- "design a stamina system for the player" (or any new-system request with candidates)
-- "what would Z look like architecturally?"
-- "we need a Z system but I'm not sure how to structure it"
+**Strong triggers** — auto-fire: "how would we approach X?" · "should we build Y? what would that look like?" · "let's design X" / "design X" (candidates exist) · "I want to design X but need to think it through" · "design a stamina system for the player" (any new-system request with candidates) · "what would Z look like architecturally?" · "we need a Z system but I'm not sure how to structure it".
 
-**Weak trigger phrases** — ask user first ("is this an architecture brainstorm, or do you want to brainstorm ideas first?"):
-- "add feature X" (could be scope 2 or scope 3+)
-- "refactor Y" (could be mechanical or architectural)
-- "implement the Q system" (depends whether design has happened)
+**Weak triggers** — ask first ("architecture brainstorm, or brainstorm ideas first?"): "add feature X" (scope 2 or 3+) · "refactor Y" (mechanical or architectural) · "implement the Q system" (depends whether design has happened).
 
-**Fire when ALL of these hold:**
-
-- [ ] Task scope is genuinely 3+ (multi-file or design-choice-heavy) **OR** the user describes the feature in open-ended terms.
-- [ ] No existing design doc covers the topic (verified via common.md §1 existing-doc check, run in Step 1).
-- [ ] Task is not in the SKIP categories below.
-- [ ] Candidate ideas EXIST — either from `/idea_brainstorm` (read its idea-bank doc), from a mature domain with canonical patterns, or from the user's own framing. If not, route to `/idea_brainstorm` first.
-
-Whether this skill runs follows the sizing and [`execution_depth.md`](../_brainstorm_shared/execution_depth.md) §What each element weighs, its Design row.
+Whether this skill runs follows the sizing and [`execution_depth.md`](../_brainstorm_shared/execution_depth.md) §What each element weighs, its Design (brainstorm skills) row.
 
 **Autonomous alternative — [`/design_drive`](../../commands/design_drive.md):** satisfies the [design contract](../_brainstorm_shared/design_contract.md) through its required artifact gates with free-form process and taste batched to one design-lock gate. Use this skill when the user's taste enters continuously.
 
@@ -50,174 +33,64 @@ Whether this skill runs follows the sizing and [`execution_depth.md`](../_brains
 
 ## 2. When to Skip
 
-The skip cases follow `execution_depth.md` §Fields, Design litmus for settled.
-
-**Other skip categories:**
-
-- [ ] **Mechanical changes** — typo fixes, single-line tweaks, simple renames, file moves, mechanical migrations.
-- [ ] **Bug fixes with known root cause** — handled by the [`debugging`](../debugging/SKILL.md) skill's phased procedure. Brainstorming is for forward design, not retrospective root-causing.
-- [ ] **Existing design doc covers the work** — §1 surfaces this. If a doc exists, redirect: *"A design doc covering this exists at `<path>`. Load it and follow `doc_before_writing` discipline; brainstorming would duplicate effort."*
-- [ ] **Greenfield with no candidates** — route to `/idea_brainstorm` first; come back here when an idea bank exists.
+The skip cases follow `execution_depth.md` §Fields, Design litmus for settled. When Step 1 surfaces an existing design doc, redirect: *"A design doc covering this exists at `<path>`. Load it and follow `doc_before_writing` discipline."*
 
 ---
 
 ## 3. Three-Phase Composition
 
-```
-/idea_brainstorm           /architecture_brainstorm        /part_drive + impl
-─────────────────          ─────────────────────────        ──────────────────
-"What could exist?"        "How should we build it?"        "How do we ship?"
-
-• Scope-framing Socratic   • Architecture-narrowing         • Entry: /part_drive
-• Per-cluster diverge        Socratic                         <part>
-  → filter → hone          • 2–3 approaches with              (verbatim design
-  → cluster → present        trade-offs                       surface + codebase
-• Idea-bank doc            • Commitment review                drift)
-  Status: ideation-          before design-lock             • Bounded file list
-  complete                 • Parts authored on              • Function sigs
-• /update_roadmap            roadmap.md (per                • Test names
-  applies Per-Cluster        common.md §6) —                • Step-by-step
-  Routing → Parts on         5-criterion gate for           • Verification
-  roadmap.md                 plan-pending state               commands
-                           • Design doc + 
-                             /update_roadmap apply
-                             Status: brainstorming-
-                             complete
-```
-
-**Key invariants:**
-- Plan production is owned by [`/part_drive`](../../commands/part_drive.md). This skill describes the *handoff*, not its internals.
-- The user invokes the drive command (or chooses inline implementation). This skill does NOT start plan production for them.
-- A plan file should reference the design doc AND the corresponding Part on roadmap.md (e.g., *"Implements Part 'Foundation+Refactor' per `BrainstormingDesigns/YYYY-MM-DD-stamina-system/arch.md#session-1`"*).
-- Plan production's first action must be **bounded file enumeration** — if files can't be enumerated, drafting HARD-STOPS (per [`doc_and_review.md`](reference/doc_and_review.md) §Plan-production handoff requirement).
-- An `ideation-complete` idea-bank doc upstream is GENUINELY useful context — load it during §1 so the approaches step (Step 4) draws from a curated pool rather than generating candidates from thin air.
-
-**When the user wants to skip plan production and go straight from brainstorming to inline implementation** — fine, that's their call. The design doc + roadmap Part landed; future maintenance has the design context.
-
-**Cardinality and flow topology** — full vocabulary (forward fan-out, cluster merge, ideation skip, reverse signal via `*-rework`, zero-impl outcome, workshop terminate) lives at [`_brainstorm_shared/common.md §7`](../_brainstorm_shared/common.md). The above diagram is the slim "you are here" view for this skill; common §7 is the canonical reference. Note that this skill in particular often produces a zero-`plan-pending` outcome (the design IS the answer — usage convention, naming standard, etc.); §7 covers when that's valid.
-
----
-
-## 4. The Procedure (8 Steps)
-
-Each step names the reference file it reads; read it in full at that step, and again after a compaction:
-
-| File | Read at | Holds |
+| Phase | Question | Produces |
 |---|---|---|
-| [`reference/socratic_and_approaches.md`](reference/socratic_and_approaches.md) §*Flag mechanics* | Start, only with `--red_team`, `--design_panel` or `--auto` | The opt-in flag passes and the red-team per-step hooks (Steps 2, 4, 5) |
-| [`reference/part_authoring.md`](reference/part_authoring.md) | Step 5, after the design sections are approved | Part authoring: the readiness gate, every Part litmus and guard, API + Test Pin, the MVP recommendation, and the Part anti-patterns |
-| [`reference/doc_and_review.md`](reference/doc_and_review.md) | Step 6 | Save paths, the roadmap guardrail, doc structure, the Step 7 self-review checklist, Step 8's `/update_roadmap` procedure and the plan-production handoff |
+| `/idea_brainstorm` | What could exist? | Idea bank `Status: ideation-complete`; `/update_roadmap` applies Per-Cluster Routing |
+| **this skill** | How should we build it? | Approaches with trade-offs; reviewed load-bearing commitments; Parts on `roadmap.md` (roadmap_schema.md §6) that pass the readiness criteria; design doc; `Status: brainstorming-complete` |
+| [`/part_drive`](../../commands/part_drive.md) (+ impl) | How do we ship it? | Its brief loads the Part's design verbatim; bounded file list, function signatures, test names, verification commands |
 
-### Step 1: Existing-doc check + spawn-placement decision
+**Handoff invariant:** the user invokes `/part_drive` (or chooses inline implementation); this skill never starts plan production, because `/part_drive` first verifies the Part's design claims against current code.
 
-Read [`existing_doc_and_placement.md`](reference/existing_doc_and_placement.md) at this step: it holds the step's procedure.
-
-### Step 2: Ask clarifying questions (Socratic, one at a time)
-
-**Rule:** Multiple-choice preferred over open-ended. One question per turn.
-
-- Don't open with *"great question!"* / *"absolutely!"* — see `archive/feedback_no_performative_agreement.md`. Ask the question directly.
-- Multiple-choice example: *"For the stamina system: should it be (A) a finite resource that depletes and regenerates, (B) a cooldown stack that gates abilities, or (C) a combination — light actions deplete, heavy actions consume cooldowns?"*
-- One question per turn so the user can think and respond without juggling multiple decisions.
-- Stop asking when the design space is narrow enough to propose 2–3 concrete approaches.
-
-**Sourcing options:** If an upstream idea-bank doc exists, draw multi-choice options from its honed candidates. If not, draw from canonical patterns + existing codebase abstractions.
-
-**Red-team hook (`--red_team` only):** [`socratic_and_approaches.md`](reference/socratic_and_approaches.md) §*Flag mechanics*, Step 2 bullet.
-
-### Step 3: Inventory existing abstractions (cross-link, don't duplicate)
-
-**Rule:** Before proposing approaches, grep for existing 2+ subclass families in the relevant domain.
-
-This step **applies the discipline documented in [`architecture_philosophy`](../architecture_philosophy/SKILL.md) — *Coupling & Discovery* sections (*Interface Usage*, and the engine skill's retrieval rules where one applies)**. Don't restate the rules; surface them as a step in the design process:
-
-- **First move:** run `mcp__plugin_semantic-search_semantic-search__search` against the relevant abstraction. Works for known type names (`"BBDataSig"`, `"IIdentifiable"`, `"MovementProcessor3D"` — returns the class declaration in one shot) AND for fuzzy domain queries (`"combination resolution"`, `"effect lifecycle"`, `"modifier composition"`). Especially useful for abstractions whose names don't follow `abstract*` / `I*` conventions. See CLAUDE.md §9.
-- **Then:** LSP `findReferences` on the candidate base type to enumerate all subclasses / implementers (semantic-search returns the declaration; LSP returns every usage — the latter is what reveals the 2+ subclass family).
-- **Backup:** Grep for `abstract class` and `interface I` patterns in `{{PROJECT_NAME}}/` and `Jmodot/` if semantic-search misses something.
-- Identify which existing hierarchies a new design could extend instead of inventing parallel abstractions.
-
-**Cross-reference:** `feedback_inspect_existing_abstractions_first.md` — *"if a base + 2+ subclasses exist, extend it. Inventing a parallel abstraction is usually wrong."*
-
-**Inventory-currency check (gate before Step 4).** Re-run inventory subset if any risk-factor holds: session has spanned >24 hours from initial Step 3 fetch; `git status` shows uncommitted upstream work or behind-count; submodule pointers may have drifted (`git submodule status` — verify Jmodot HEAD matches parent-repo expected). Stale inventory produces Step 4 approaches modeled on deleted/renamed types or missing newly-shipped infrastructure → Section 4 rewrite cost when the divergence surfaces mid-Section-5. Trust test-file `using` imports over directory existence when verifying greenfield-vs-shipped status.
-
-### Step 4: Propose 2–3 approaches with trade-offs
-
-**Rule:** Each approach gets explicit trade-offs and a recommendation. Never present a single "obvious" answer — the comparison is what makes the choice legible.
-
-Format:
-
-```
-Approach A — <one-line summary>
-  Trade-offs: <pros> // <cons>
-  Code shape: <high-level — 2-3 file paths or class names>
-  Recommendation: <yes/no/conditional>
-
-Approach B — ...
-Approach C — ...
-```
-
-If you can only think of one approach, that's a signal — either the design is well-constrained (no real alternatives) or you haven't explored the space enough. Push for at least one alternative; if genuinely none, say so explicitly.
-
-**Sourcing options:** When an upstream idea-bank doc exists, the 2–3 approaches are typically *clusters of related candidate ideas* (e.g., "Approach A: data-driven Resource-family per category" might bundle 4–5 idea-bank entries; "Approach B: registry + dispatcher" bundles 4–5 different ones). The approaches are architectural framings; the idea-bank entries are the specific instances those framings would generate.
-
-**Red-team hook (`--red_team` only):** [`socratic_and_approaches.md`](reference/socratic_and_approaches.md) §*Flag mechanics*, Step 4 bullet.
-
-### Step 5: Present the design for review, approve taste-bearing or changed commitments
-
-Read [`design_review.md`](reference/design_review.md) at this step: it holds the step's procedure.
-
-### Step 6: Save the design doc
-
-Read [`reference/doc_and_review.md`](reference/doc_and_review.md) §Step 6. The save path follows the Step 1 spawn-placement decision. Step 6 saves the design doc only: `roadmap.md` at every depth is written by `/update_roadmap` in Step 8, never here.
-
-### Step 7: Spec self-review
-
-Run every check in [`doc_and_review.md`](reference/doc_and_review.md) §Step 7 before declaring the design complete, then its Mode A red-team pass for architecturally-loaded designs and the shared user review gate.
-
-### Step 8: Invoke `/update_roadmap`
-
-After the owner approves both the doc and the Parts list, invoke `/update_roadmap` per [`doc_and_review.md`](reference/doc_and_review.md) §Step 8; a child-subfolder spawn takes its two-invocation sequence. `/update_roadmap` is the single executor for `roadmap.md` edits.
+**Cardinality and flow topology** (forward fan-out, cluster merge, ideation skip, reverse signal via `*-rework`, zero-impl outcome, workshop terminate): [`flow_and_frontier.md §7`](../_brainstorm_shared/flow_and_frontier.md). This skill often produces zero `plan-pending` Parts — the design IS the answer (usage convention, naming standard); §7 covers when that is valid.
 
 ---
 
-## 5. MCP-Offline Policy
+## 4. Required evidence and artifact gates
 
-**[Shared]** Obsidian MCP offline → non-event (native vault `Read`/`Write`/`Edit`). **ai-worker MCP offline → fallback to a substitute executor (tier per `orchestration` §5) for any `read_files` / `read_web` call** (Step 1 existing-doc digest, Step 2 multi-section spot-check, final `write_doc` synthesis). Do NOT degrade to chained native reads. See [`_brainstorm_shared/common.md` §3](../_brainstorm_shared/common.md) for the substitution shape.
+**Flags:** `--red_team` (Mode B at applicable decision groups) · `--design_panel` ([Step 4 procedure](reference/socratic_and_approaches.md#step-4--procedure) panel) · `--auto` ([Step 7](reference/doc_and_review.md#step-7--procedure) loop). Flags are owner overrides; the default design challenge runs when the sizing calls for it (`execution_depth.md` §What each element weighs, its Design challenge row). Before using any flag, read [`reference/socratic_and_approaches.md`](reference/socratic_and_approaches.md) §*Flag mechanics*.
+
+Use this index to load the matching procedure when its trigger arises.
+
+| Trigger / need | Required evidence or artifact | Procedure owner |
+|---|---|---|
+| Topic is ready for design work | Existing-doc check, scoped idea-bank input, and save-path decision | [`socratic_and_approaches.md`](reference/socratic_and_approaches.md) §*Step 1 — procedure* |
+| A decision needs clarification | Classified forks in `decisions.md` `## Frontier` | [`socratic_and_approaches.md`](reference/socratic_and_approaches.md) §*Step 2 — procedure* |
+| A new type or extension path is proposed | Inventory of existing owners, contracts and consumers | [`socratic_and_approaches.md`](reference/socratic_and_approaches.md) §*Step 3 — procedure* |
+| Viable designs need comparison | Trade-offs, live alternatives and one recommendation | [`socratic_and_approaches.md`](reference/socratic_and_approaches.md) §*Step 4 — procedure* |
+| Design commitments and Parts are ready for owner review | Reviewed load-bearing decisions, `decisions.md` `## Decided`, readiness-checked Parts, and an approved full Parts list | [`part_authoring.md`](reference/part_authoring.md) §*Author Parts for the roadmap* and *Part-readiness gate* |
+| Approved design is ready to persist | `arch.md` / `arch-<slug>.md` at the selected path | [`doc_and_review.md`](reference/doc_and_review.md) §*Step 6 — procedure* |
+| Design doc is saved | Self-review checklist and user-review gate | [`doc_and_review.md`](reference/doc_and_review.md) §*Step 7 — procedure* |
+| Parts list is approved | Every `roadmap.md` edit applied through `/update_roadmap` | [`doc_and_review.md`](reference/doc_and_review.md) §*Step 8 — procedure* |
+
+**Cross-cutting constraints:** the Hard Gate above · every architectural claim maps to a Part (or a milestone of the one plan when no Parts are admitted), explicit worklog deferral, or abandonment with a stated reason · producer-to-consumer dependencies are preserved · taste-bearing or changed commitments are reviewed before design-lock · the Parts list is approved before `/update_roadmap` ([Step 8](reference/doc_and_review.md#step-8--procedure)).
 
 ---
 
 ## 6. Anti-Patterns
 
-Refuse the premise and cite the rule. Inline deliberately — a rationalizing agent never opens a file whose trigger is "when rationalizing". The Part-authoring rows sit at the end of [`part_authoring.md`](reference/part_authoring.md), the file open when they arise.
+Refuse the premise and cite the rule. Inline deliberately — a rationalizing agent never opens a file whose trigger is "when rationalizing". Part-authoring rationalizations live in [`reference/part_authoring.md`](reference/part_authoring.md) §*Part-authoring anti-patterns*, which is open during Part authoring.
 
 | Rationalization | Reality |
 |---|---|
-| "The design is clear enough; let me just start coding" | The Hard Gate exists for a reason. If the design *is* clear, Step 5 will move fast. Don't skip the doc. |
-| "I'll write the code first and document the design after" | That's `/doc_full`, which documents a shipped system. The brainstorming doc is upfront — it *constrains* the implementation, not the other way around. |
-| "Reviewing related commitments together is too broad — approve each one separately" | Step 5: group related commitments for review, and obtain approval for taste-bearing or changed ones before design-lock. |
-| "Only one approach makes sense here" | If you can't articulate alternatives, you haven't fully explored the design space. Find at least one alternative, even if you reject it. |
-| "Let me also implement a small part to see if it works" | That's not brainstorming — that's prototyping. Different mode. If you want to prototype, say so explicitly and switch modes. |
-| "The user already approved the topic; I can skip clarifying questions" | The user approved the topic, not the shape. Clarifying questions narrow the shape. |
-| "Existing design doc is outdated; let me start fresh" | Don't. Read the existing doc, identify what's stale, propose updates per `doc_before_writing` discipline. Starting fresh discards prior decisions. |
-| "I'll hand-edit `roadmap.md` while I'm in the design doc anyway" | `/update_roadmap` is the single executor for roadmap edits — it owns Mermaid regen, derived-view recomputation, validator checks, and revision log append. Hand-edits drift these layers silently. Always route roadmap changes through the command. |
-| "Topic is greenfield with no candidates — I'll generate ideas inline during Step 4" | No. Idea generation belongs in `/idea_brainstorm`. Generating candidates inline here skips the divergence pipeline (filter / hone / cluster), produces inferior approaches, and loses the idea-bank artifact. Route to `/idea_brainstorm` first, then come back. |
-| "Idea-bank doc exists but the candidates feel thin — let me regenerate during Step 4" | If the idea bank feels thin, that's signal to RE-RUN `/idea_brainstorm` (its revision discipline applies in-place), not to silently regenerate here. Architecture brainstorm consumes idea-bank output, doesn't replace it. |
+| "The design is clear enough; let me just start coding" | The Hard Gate holds. Clear decisions make Part authoring fast. |
+| "I'll write the code first and document the design after" | That's `/doc_full`, which documents a shipped system. This doc *constrains* the implementation. |
+| "Reviewing related commitments together is too broad — approve each one separately" | Step 5 (`part_authoring.md`): group related commitments for review, and obtain approval for taste-bearing or changed ones before design-lock. |
+| "Only one approach makes sense here" | [Step 4 procedure](reference/socratic_and_approaches.md#step-4--procedure): constraint-shaped (name the constraint killing the nearest alternative) or under-explored (return to [Step 3](reference/socratic_and_approaches.md#step-3--procedure)). Filler is the invalid third. |
+| "Let me implement a small part to see if it works" | That's prototyping. Say so and switch modes explicitly. |
+| "The user approved the topic; skip clarifying questions" | They approved the topic, not the shape. |
+| "Existing design doc is outdated; start fresh" | Read it, name what's stale, propose updates per `doc_before_writing`. |
+| "Greenfield with no candidates — generate ideas inline" | Inline generation skips filter/hone/cluster and loses the idea-bank artifact. Route to `/idea_brainstorm`. |
+| "Idea bank exists but candidates feel thin — regenerate here" | Thin bank ⇒ re-run `/idea_brainstorm`'s [`Step 3 — Generation & Curation`](../idea_brainstorm/SKILL.md#step-3-generation--curation-per-cluster). This skill consumes idea-bank output, never replaces it. |
+| "I'll hand-edit `roadmap.md` while I'm in the design doc" | [`/update_roadmap`](../../commands/update_roadmap.md) is the single executor for every `roadmap.md` edit. |
 
 ---
 
 ## 7. Cross-references
 
-Links already given at their step are not repeated here.
-
-- [`_brainstorm_shared/common.md`](../_brainstorm_shared/common.md) — §1 existing-doc check, §1.1 resume table, §1.2 stale-roadmap remediation, §2 rationale spot-check, §3 MCP-offline, §4 user-review gate, §5 doc path / frontmatter conventions, §5.1 spawn-placement convention, §6 roadmap.md schema (including §6.10 Trigger semantics), §7 workflow phase cardinality, §8 scratch-ledger checkpoint discipline
-- [`project_subsystems`](../project_subsystems/SKILL.md) — the subsystem registry behind the readiness gate's bounded-scope criterion and Integration touch points
-- The project's authoring skills and refactor procedure — invoked AFTER brainstorming approval, when the approved design maps to one of their authoring surfaces
-- The project's test-first policy (CLAUDE.md §Development Philosophy: Hybrid TDD) and its testing skill, where it ships one — design docs MUST include test-plan section (Logic-Domain TDD applies to design-mandated logic)
-- `/doc_full` — POST-HOC documentation of a shipped system; complementary to this skill, not overlapping. Run *after* implementation ships, not instead of brainstorming.
-- `/test_skill architecture_brainstorm` — adversarial validation of this skill (Mode B rule-negation).
-- [`agents/doc_before_writing.md`](../../commands/agents/doc_before_writing.md) — §1 existing-doc check pattern
-- `obsidian_conventions` skill — wikilink & heading-anchor discipline, MCP connectivity, vault write locations
-- `feedback_recommended_fix_means_implement.md` — post-approval inline-implementation path
-- `archive/feedback_session_start_hook_does_not_override_skill_procedure.md` — Step 2 / Step 5 procedural-gate discipline
-- CLAUDE.md: Planning Phase Checklist (this skill sits upstream of it; output feeds INTO it), Obsidian section (Read/Write constraints, tiebreaker, MCP-offline policy), Worklog section (small deferrals vs tracked items in TODO/)
-- Plan production is owned by [`/part_drive`](../../commands/part_drive.md) — `--plan-only` to an approval-ready plan, unflagged through to shipped code. This skill describes the **handoff**, not its internals.
+**Not cited inline above** (post-approval authoring skills, `doc_before_writing`, `obsidian_conventions`) → [`reference/doc_and_review.md`](reference/doc_and_review.md) §*§7 — surfaces not cited inline*.

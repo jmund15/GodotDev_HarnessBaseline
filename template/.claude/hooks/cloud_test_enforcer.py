@@ -24,44 +24,7 @@ import os
 import sys
 
 from _claude_scope import is_cloud
-from _command_text import executable_spans, command_words, executable_word
-
-# A wrapper runs the words after it instead of taking them as data. These are examples, not the
-# definition: a wrapper missing here leaves the test unwrapped, so add it with a case in
-# .claude/tests/test_cloud_test_enforcer.py.
-_WRAPPERS = frozenset({'time', '{', 'exec', 'nohup', 'env', 'command', 'builtin', '!', 'nice',
-                       'stdbuf', 'sudo'})
-# The wrapper options that consume the next word; every other `-` word is a switch.
-_WRAPPER_VALUE_OPTS = {
-    'nice': ('-n', '--adjustment'),
-    'sudo': ('-u', '-g', '-p', '-C', '-T', '-U', '-r', '-t', '-D', '-R', '-h', '-a', '-c'),
-    'stdbuf': ('-i', '-o', '-e', '--input', '--output', '--error'),
-    'env': ('-u', '-C', '-S', '--unset', '--chdir', '--split-string'),
-    'exec': ('-a',),
-}
-
-
-def _test_index(source_words, segment):
-    """Index of the `dotnet test` word pair the segment runs, after assignments, wrappers and their
-    flag arguments; None when `dotnet test` is another command's data."""
-    head = executable_word(source_words, segment)
-    wrapper = ''
-    while head < len(source_words):
-        if [word.value for word in source_words[head:head + 2]] == ['dotnet', 'test']:
-            return head
-        value = source_words[head].value
-        if value in _WRAPPERS:
-            wrapper = value
-        elif value.startswith('-'):
-            pass
-        else:
-            return None
-        head += 1
-        if source_words[head - 1].value in _WRAPPER_VALUE_OPTS.get(wrapper, ()):
-            head += 1
-        head += executable_word(source_words[head:], segment)
-    return None
-
+from _shell_lex import OPAQUE_WRAPPERS, command_index, lex
 
 def main():
     try:
@@ -86,20 +49,16 @@ def main():
     command = tool_input.get("command", "")
 
     replacements = []
-    for at, end, segment in executable_spans(command):
-        parsed = command_words(segment)
-        if parsed is None:
+    for segment in lex(command):
+        words = segment.words
+        values = [word.value for word in words]
+        head = command_index(values, through=tuple(OPAQUE_WRAPPERS))
+        if values[head:head + 2] != ['dotnet', 'test']:
             continue
-        source_words, _ = parsed
-        head = _test_index(source_words, segment)
-        if head is None:
-            continue
-        words = [word.value for word in source_words[head:]]
-        settings = '' if '--settings' in words or any(w.startswith('--settings=') for w in words) else ' --settings .runsettings'
-        start = source_words[head].start
-        test_end = source_words[head + 1].end
-        replacement = ('xvfb-run --auto-servernum ' + segment[start:test_end] + settings)
-        replacements.append((at + start, at + test_end, replacement))
+        settings = '' if any(w == '--settings' or w.startswith('--settings=') for w in values[head:]) \
+            else ' --settings .runsettings'
+        start, end = words[head].start, words[head + 1].end
+        replacements.append((start, end, 'xvfb-run --auto-servernum ' + command[start:end] + settings))
     if not replacements:
         print('{}')
         sys.exit(0)
