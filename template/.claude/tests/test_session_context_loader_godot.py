@@ -45,7 +45,7 @@ def main():
                 patch("engine_import._scan", lambda _repo: ("key", {})), \
                 patch.dict(os.environ, {"HARNESS_LIVE_EDITOR_CHECKOUTS": ""}), \
                 patch("engine_userdata.require_project_engine", lambda *_a: None), \
-                patch("engine_userdata.isolation", lambda _r: {"USERDIR": "x"}):
+                patch("engine_userdata.isolation", lambda _r: {"USERDIR": "x", "APPDATA": str(import_root / "userdata")}):
             return scg.setup_import_cache(import_root)
 
     def planted_import(argv, repo, *_args, **_kwargs):

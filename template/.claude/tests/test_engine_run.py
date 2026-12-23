@@ -37,7 +37,15 @@ class Lane:
         self.names = ["-SlotNames", ",".join(self.slots)]
         self.switches = [*self.names, "-CheckoutLockName", f"Local\\engine-run-test-{tag}-checkout",
                          "-RecordDir", str(Path(tmp) / "records")]
-        self.env = dict(os.environ, LOCALAPPDATA=str(Path(tmp) / "local"))
+        self.tmp = Path(tmp)
+        # No machine engine: a case that starts one plants it.
+        self.env = dict(os.environ, LOCALAPPDATA=str(self.tmp / "local"), GODOT_BIN=(self.tmp / "no_engine").as_posix())
+
+    def plant_engine(self, body):
+        """The engine this lane starts: a Bash script running `body`."""
+        fake = self.tmp / "fake_godot.sh"
+        fake.write_bytes(("#!/usr/bin/env bash\n" + body + "\n").encode())
+        self.env["GODOT_BIN"] = fake.as_posix()
 
     def run(self, *args, switches=None):
         return run(*(self.switches if switches is None else switches), *args, env=self.env)
@@ -122,9 +130,10 @@ class EngineRunTests(unittest.TestCase):
     def test_lone_double_dash_passes_through_to_godot(self):
         with tempfile.TemporaryDirectory() as tmp:
             lane = Lane(tmp)
-            result = lane.run("-TimeoutSec", "5", "--version", "--", "--seed=1")
+            lane.plant_engine("printf '%s\\n' \"$@\"")
+            result = lane.run("-TimeoutSec", "5", "--path", tmp, "--", "--seed=1")
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-            self.assertRegex(result.stdout, r"\d+\.\d+(\.\d+)?\.stable")
+            self.assertIn("--\n--seed=1\n", result.stdout.replace("\r", ""))
             self.assertEqual("FREE", lane.run("-Probe").stdout.strip(), "the locks are released after the run")
 
     def test_engine_process_is_registered_as_the_slot_runner_and_its_exit_code_returned(self):
@@ -136,9 +145,11 @@ class EngineRunTests(unittest.TestCase):
 
     def test_arguments_with_spaces_reach_the_engine_as_one_argument(self):
         with tempfile.TemporaryDirectory(prefix="engine run ") as spaced:
-            result = Lane(spaced).run("-TimeoutSec", "5", "--path", spaced, "--version")
+            lane = Lane(spaced)
+            lane.plant_engine("printf '<%s>' \"$@\"")
+            result = lane.run("-TimeoutSec", "5", "--path", spaced, "a b.tscn")
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-            self.assertRegex(result.stdout, r"\d+\.\d+(\.\d+)?\.stable")
+            self.assertIn("<a b.tscn>", result.stdout)
 
     def test_colon_bearing_user_arguments_pass_through_intact(self):
         argv = ["--path", ".", "res://Playtest/Probes/x.tscn", "--",
@@ -175,10 +186,8 @@ class EngineRunTests(unittest.TestCase):
 
     def _run_fake_engine(self, body):
         with tempfile.TemporaryDirectory() as tmp:
-            fake = Path(tmp) / "fake_godot.sh"
-            fake.write_bytes(("#!/usr/bin/env bash\n" + body + "\n").encode())
             lane = Lane(tmp)
-            lane.env["GODOT_BIN"] = fake.as_posix()
+            lane.plant_engine(body)
             return lane.run("-TimeoutSec", "5", "--path", tmp, "x.tscn")
 
     def test_an_engine_killed_by_a_signal_exits_128_plus_the_signal(self):

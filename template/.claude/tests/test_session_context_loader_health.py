@@ -11,7 +11,6 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
@@ -39,19 +38,15 @@ class HealthTests(unittest.TestCase):
         os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
 
     def test_failed_submodule_probe_is_unknown(self):
-        for result in (SimpleNamespace(returncode=1, stdout=""), OSError("unavailable")):
-            with self.subTest(result=result):
-                kwargs = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
-                with patch.object(scl, "run_bounded", **kwargs):
-                    self.assertIsNone(scl.submodule_status(self.root))
+        (self.root / ".gitmodules").write_text('[submodule "Jmodot"]\n\tpath = Jmodot\n', encoding="utf-8")
+        for answer in ({"return_value": _git_result(128)}, {"side_effect": OSError("unavailable")}):
+            with self.subTest(answer=answer), patch.object(scl._git_run, "run", **answer):
+                self.assertIsNone(scl.submodule_status(self.root))
 
-    def test_malformed_submodule_status_is_unknown(self):
-        with patch.object(scl, "run_bounded", return_value=SimpleNamespace(returncode=0, stdout="unexpected output")):
-            self.assertIsNone(scl.submodule_status(self.root))
-
-    def test_empty_successful_probe_means_no_submodules(self):
-        with patch.object(scl, "run_bounded", return_value=SimpleNamespace(returncode=0, stdout="")):
+    def test_a_project_with_no_submodules_starts_no_git(self):
+        with patch.object(scl._git_run, "run") as run:
             self.assertEqual([], scl.submodule_status(self.root))
+            run.assert_not_called()
 
     def test_unknown_status_never_reports_ok_or_updates(self):
         with patch.object(scl, "submodule_status", return_value=None), patch.object(scl._git_run, "run") as run:
@@ -174,8 +169,7 @@ class RealSubmoduleTests(unittest.TestCase):
         self.sub = self.parent / "Jmodot"
         # Each case decides on git's answer, never on the hook's session-start bounds, which a loaded machine outruns
         # (HealthTests prove the bounds); the runner's proof deadline still ends a real hang.
-        bounded, git_run = scl.run_bounded, scl._git_run.run
-        self.enterContext(patch.object(scl, "run_bounded", lambda cmd, _timeout, **kw: bounded(cmd, 600, **kw)))
+        git_run = scl._git_run.run
         self.enterContext(patch.object(scl._git_run, "run", lambda args, **kw: git_run(args, **dict(kw, timeout=600))))
 
     @classmethod
@@ -221,6 +215,19 @@ class RealSubmoduleTests(unittest.TestCase):
 
     def head(self):
         return self.git(self.sub, "rev-parse", "HEAD")
+
+    def test_each_state_reads_as_git_submodule_status_prints_it(self):
+        pin = self.commits[2]
+        self.assertEqual([(" ", pin, "Jmodot")], scl.submodule_status(self.parent))
+        self.git(self.sub, "checkout", "-q", "--detach", self.commits[0])
+        self.assertEqual([("+", self.commits[0], "Jmodot")], scl.submodule_status(self.parent))
+        stages = "".join("160000 %s %d\tJmodot\n" % (sha, n) for n, sha in enumerate(self.commits, 1))
+        subprocess.run(["git", "-C", str(self.parent), "update-index", "--index-info"], check=True,
+                       input=("0 %s\tJmodot\n%s" % ("0" * 40, stages)).encode())
+        self.assertEqual("U", scl.submodule_status(self.parent)[0][0])
+        self.git(self.parent, "reset", "-q")
+        (self.sub / ".git").rename(self.parent / "aside")
+        self.assertEqual([("-", pin, "Jmodot")], scl.submodule_status(self.parent))
 
     def test_detached_checkout_behind_the_pin_moves_to_it(self):
         self.git(self.sub, "checkout", "-q", "--detach", self.commits[0])

@@ -1,3 +1,6 @@
 # LF on every machine: a CRLF checkout breaks the shell hooks and changes the hashes the lock holds.
 * text=auto eol=lf
 baseline.lock.json merge=baseline-lock
+# Ledgers that only grow at the end: a merge keeps both sides' new rows.
+/autolearn_outcomes.jsonl merge=union
+/orchestration_metrics.jsonl merge=union

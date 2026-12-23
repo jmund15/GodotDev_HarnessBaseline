@@ -27,8 +27,8 @@ def _reported_version(engine):
     try:
         done = subprocess.run([str(engine), '--version'], capture_output=True, text=True, encoding='utf-8',
                               errors='replace', timeout=60, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return ''
+    except (OSError, subprocess.SubprocessError) as error:
+        return f'no answer to --version: {error}'
     return done.stdout
 
 
@@ -41,12 +41,14 @@ def require_project_engine(project, engine, ask=_reported_version, tell=None):
     if not pins:
         return
     want = '.'.join(part or '0' for part in pins[0].groups())
-    found = re.search(r'^(\d+)\.(\d+)(?:\.(\d+))?\.', ask(engine), re.M)
+    said = ask(engine)
+    found = re.search(r'^(\d+)\.(\d+)(?:\.(\d+))?\.', said, re.M)
     have = '.'.join(part or '0' for part in found.groups()) if found else ''
     if tell:
         tell(pins[0].group(0).split('/')[1], found.group(0).rstrip('.') if found else '')
     if have != want:
         raise ValueError(f'this project pins Godot {want}, and this machine\'s engine is {have or "unreadable"} ({engine}). '
+                         + (f'It said: {said.strip()[:300]}. ' if said.strip() and not have else '') +
                          f'Opening the project would rewrite its files. Install Godot {want} and point GODOT_BIN at it '
                          '(/workstation_setup, toolchain step T2).')
 

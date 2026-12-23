@@ -37,7 +37,7 @@ class StartupIntegrityTests(unittest.TestCase):
              mock.patch('engine_import._scan', return_value=('key', {})), \
              mock.patch.dict(os.environ, {'HARNESS_LIVE_EDITOR_CHECKOUTS': ''}), \
              mock.patch('engine_userdata.require_project_engine'), \
-             mock.patch('engine_userdata.isolation', return_value={'USERDIR': 'x'}), \
+             mock.patch('engine_userdata.isolation', return_value={'USERDIR': 'x', 'APPDATA': str(self.root / 'userdata')}), \
              mock.patch('engine_import._run', side_effect=partial):
             self.assertTrue(godot.setup_import_cache(self.root).startswith('FAILED'))
 
