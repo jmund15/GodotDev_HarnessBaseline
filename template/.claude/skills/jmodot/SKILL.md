@@ -31,7 +31,6 @@ Subsystem deep-dives (read on demand when designing in a specific area):
 | Stats / Modifiers | [stats.md](stats.md) |
 | Movement | [movement.md](movement.md) |
 | Squad / Formations | [squad_formations.md](squad_formations.md) |
-| Stat-Driven AI | [stat_driven_ai.md](stat_driven_ai.md) |
 
 ## System Overview
 
@@ -76,7 +75,7 @@ Grepping one partial for another partial's keys returns nothing — locate and s
 ## See Also
 
 - **Force vs velocity offset semantics** (when to use which, equilibrium formula) → [movement.md](movement.md) §"The Key Decision: Force vs Velocity Offset".
-- **Architectural principles this framework embodies** (Blackboard decoupling, data-driven design, pure-function strategies, validation, logging) → [`../architecture_philosophy/SKILL.md`](../architecture_philosophy/SKILL.md). Project-wide conventions (StringName keys, `JmoLogger` not `GD.Print`) live in `CLAUDE.md` §"Core Code Conventions".
+- **Architectural principles this framework embodies** (Blackboard decoupling, data-driven design, pure-function strategies, validation, logging) → [`../architecture_philosophy/SKILL.md`](../architecture_philosophy/SKILL.md). Project-wide conventions (StringName keys, `JmoLogger` not `GD.Print`) live in [`rules/csharp_patterns.md`](../../rules/csharp_patterns.md) §"Core Conventions".
 - **Configuration exception throwing convention** (`NodeConfigurationException`, `ResourceConfigurationException`) → [`../../rules/jmodot_utilities.md`](../../rules/jmodot_utilities.md) (auto-loads on `.cs`).
 
 ## Provenance & maintenance

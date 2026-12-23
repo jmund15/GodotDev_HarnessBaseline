@@ -3,6 +3,7 @@ paths:
   - "**/*MovementProcessor*.cs"
   - "**/*Strategy*.cs"
   - "**/*Body3D*.cs"
+  - "**/Movement/**"
 ---
 
 # Physics & Movement Patterns

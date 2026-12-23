@@ -53,14 +53,14 @@ Hybrid Transitions: It is perfectly fine and recommended to use both `EmitSignal
 **Rule:** Override `OnInit()`, `OnEnter()`, `OnExit()`, `OnProcessFrame()`, `OnProcessPhysics()` — **NEVER** override the non-virtual template methods `Enter()`/`Exit()`/`ProcessFrame()`/`ProcessPhysics()`.
 
 - The base class is `State` (`Jmodot/Implementation/AI/HSM/State.cs` — there is no `HierarchicalState`). `Enter()`/`Exit()` manage `IsActive`, refcounted movement-quirk registration, and `ActiveStatContext` apply/remove on the stat provider. Bypassing them causes silent state corruption.
-- *Convention:* All custom state logic goes in `On*` virtual methods.
+- **Gameplay goes in `OnProcessPhysics`, reading `GetPhysicsIntents()`; `OnProcessFrame` is presentation only.** Transitions and BT aborts decide on the physics tick, so a frame-hook timer runs on another clock and changes with frame rate.
 
 ## TransitionCondition Authoring
 
 **Rule:** `TransitionCondition` subclasses use `[GlobalClass] partial class` (base: `Jmodot/Core/AI/HSM/TransitionCondition.cs`); `[Tool]` follows `csharp_patterns.md` §`[Tool]` Attribute.
 
 - `Check(Node agent, IBlackboard bb)` must be **side-effect-free** — it can run multiple times per frame, and a passing check does NOT guarantee the transition commits (`CanExit` may block). Deferred side effects (consuming one-shot flags) belong in `OnTransitionCommitted(agent, bb)`, which fires only after the transition fully commits.
-- **Conditions hold no per-evaluation state — no latch, cache or counter.** Resource sharing leaks it across actors, and a `BTCondition` clone is discarded on every tree re-Init, silently resetting it. Keep the answer on the blackboard or a state log (`arch_rule_transition_condition_stateless`).
+- **Conditions hold no per-evaluation state — no latch, cache or counter.** Resource sharing leaks it across actors. Keep the answer on the blackboard or a state log (`arch_rule_transition_condition_stateless`).
 
 ## Animation Authority (IAnimatedState claims)
 

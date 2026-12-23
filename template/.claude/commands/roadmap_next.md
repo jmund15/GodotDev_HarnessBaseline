@@ -228,7 +228,8 @@ Format (full version; truncate full actionable table if `--recommend-only`):
 
 ## Cross-references
 
-- [`_brainstorm_shared/common.md §6`](../skills/_brainstorm_shared/common.md) — roadmap.md schema (Parts table, State vocab §6.3, Source-cell anchor rules §6.2, MVP Checkpoints §6.11 — the Required-Parts checkbox + Status schema MVP Demand reads)
+- [`_brainstorm_shared/roadmap_schema.md`](../skills/_brainstorm_shared/roadmap_schema.md) — roadmap.md schema (Parts table, State vocab §6.3, Source-cell anchor rules §6.2)
+- [`_brainstorm_shared/roadmap_triggers_mvp.md`](../skills/_brainstorm_shared/roadmap_triggers_mvp.md) — MVP Checkpoints §6.11, the Required-Parts checkbox + Status schema MVP Demand reads
 - [`/update_roadmap`](update_roadmap.md) — Part state transitions + derived-view regeneration (the source-of-truth maintainer this command reads)
 - [`/part_drive`](part_drive.md) — handoff for `plan-pending` recommendations
 - `/architecture_brainstorm` skill — handoff for `arch-pending` / `arch-rework` recommendations

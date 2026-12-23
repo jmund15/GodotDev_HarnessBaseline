@@ -17,7 +17,7 @@ Read and search `DevProjects/{{PROJECT_NAME}}`, plus any vault path the user, a 
 `DevProjects/{{PROJECT_NAME}}/Claude/TODO/Worklog.md` is authoritative; `.claude/worklog-titles.md` is the title-only lookup. `CLAUDE.interactive.md` §Corrections and surfaced work owns when to log.
 
 ## Project Domains
-Add your content domains to `.claude/skills/project_subsystems/adaptation.json`'s `memory_domains` key; it is the only source, feeding `reference/memory_domains.md` and `hooks/plan_memory_reminder.py` (a row's `paths` globs match the files a plan declares).
+Add your content domains to `.claude/skills/project_subsystems/adaptation.json`'s `memory_domains` key; it is the only source, feeding `reference/memory_domains.md`.
 
 ## Project-Specific Conventions
 *   <add conventions that only make sense in this project — content taxonomies, naming, subsystem invariants>
