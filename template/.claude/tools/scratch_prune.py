@@ -67,6 +67,7 @@ import vault_read  # noqa: E402  (the dehydration-aware vault reader)
 import vault_sync  # noqa: E402  (owns the key shapes an archive masks)
 from _checkout_root import linked_main_copy  # noqa: E402
 from _git_run import run as git_run  # noqa: E402
+from _hook_state import stat_present  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 REPO = Path(linked_main_copy(REPO) or REPO)  # a lane's own scratch moves to the main checkout when it retires
@@ -402,8 +403,8 @@ def due_entries(scratch, now=None):
     """How many entries passed `KEEP_DAYS` since the newest `scratch_inventory_*.json`: what no sweep has judged."""
     window = KEEP_DAYS * 86400
     now = time.time() if now is None else now
-    stamps = [(e.name, e.stat(follow_symlinks=False).st_mtime) for e in os.scandir(scratch)
-              if e.name not in TOOL_OWNED_SCRATCH]
+    stamps = [(path.name, found.st_mtime) for path, found in stat_present(Path(scratch).iterdir())
+              if path.name not in TOOL_OWNED_SCRATCH]
     last = max((stamp for name, stamp in stamps if name.startswith('scratch_inventory_')), default=0)
     return sum(last - window < stamp <= now - window for _name, stamp in stamps)
 
