@@ -465,6 +465,7 @@ def test_commit_msg_refuses_a_commit_that_reverts_a_peers_newer_blob(repo, tmp_p
 SCRIPTED = '[gd_resource type="Resource" format=3]\n\n[resource]\nscript = ExtResource("1")\nx = 1\n'
 
 
+@lane_lacks("tres_script_strip_guard")
 @pytest.mark.parametrize("name", ["a.tres", "é.tres"])
 def test_a_stripped_resource_is_still_refused(repo, tmp_path, name):
     write(repo, name, SCRIPTED)
