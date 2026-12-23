@@ -35,13 +35,15 @@ sys.path[:0] = [str(CLAUDE / "hooks"), str(CLAUDE / "tools")]
 STATE = tempfile.mkdtemp(prefix="compaction_state_")
 os.environ["HARNESS_HOOK_STATE_DIR"] = STATE
 os.environ.pop("CLAUDE_CODE_SIDECAR", None)
+sys.path.insert(0, str(HERE))
 
+import _hook_call  # noqa: E402
 import _hook_state  # noqa: E402
 import _transcript_summary  # noqa: E402
 import harness_edit_skill_reminder  # noqa: E402
 import model_ladder_gate  # noqa: E402
 import session_model_rails  # noqa: E402
-from test_sidecar_dispatch_context import REPO, arm_ladder, sidecar  # noqa: E402
+import launch_checks  # noqa: E402
 
 FIXTURE = {}
 for _line in (HERE / "fixtures" / "compaction_state" / "rows.jsonl").read_text(encoding="utf-8").splitlines():
@@ -274,7 +276,7 @@ class CompactionOrderTest(unittest.TestCase):
         env = dict(os.environ, HARNESS_HOOK_STATE_DIR=STATE, CLAUDE_PROJECT_DIR=project, CC_CACHESTAT_DIR=project)
         env.pop("CLAUDE_CODE_SIDECAR_PROMPT_FILE", None)
         done = subprocess.run([sys.executable, str(CLAUDE / "hooks" / name)], input=json.dumps(payload),
-                              capture_output=True, text=True, env=env, timeout=120)
+                              capture_output=True, text=True, env=env)
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def counts(self, sid, path):
@@ -363,33 +365,6 @@ class FreshnessTest(unittest.TestCase):
         self.assertFalse(_hook_state.skill_in_context("fresh007", "orchestration", transcript_path=path, root=gone))
 
 
-class TwoCheckoutsTest(unittest.TestCase):
-    """A session can hold one skill's body from two checkouts: the project's through the Skill tool, a worktree's
-    through a Read. Each load keeps the body it delivered, so a check rooted in either checkout counts it, and a
-    body the session never loaded does not."""
-
-    def checkout(self, body):
-        root = tempfile.mkdtemp(prefix="checkout_")
-        self.addCleanup(shutil.rmtree, root, True)
-        path = os.path.join(root, ".claude", "skills", "orchestration", "SKILL.md")
-        os.makedirs(os.path.dirname(path))
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("---\nname: orchestration\n---\n\n%s\n" % body)
-        return root
-
-    def test_each_loaded_body_counts_in_its_own_checkout(self):
-        import _compaction_record
-        sid = "twochk01"
-        _hook_state.clear_compaction_keys(sid)
-        project, worktree, unread = (self.checkout(body) for body in ("project copy", "worktree copy", "never read"))
-        for root in (project, worktree):
-            digest = _compaction_record.skill_file_digest("orchestration", root)
-            _hook_state.mark_skill_in_context(sid, "orchestration", digest=digest)
-        self.assertTrue(_hook_state.skill_in_context(sid, "orchestration", root=project))
-        self.assertTrue(_hook_state.skill_in_context(sid, "orchestration", root=worktree))
-        self.assertFalse(_hook_state.skill_in_context(sid, "orchestration", root=unread))
-
-
 class ReattachTest(unittest.TestCase):
     """A session whose compaction cleared every marker; the client re-attached `orchestration` whole after the
     clear when `whole`, else not at all. The ladder read is armed so only the skill decides."""
@@ -406,10 +381,10 @@ class ReattachTest(unittest.TestCase):
         rows = (segment(iso(now - 3600), attachment="invoked_skills_prev")
                 + segment(iso(now + 60), attachment=attachment))
         path = Planted(self, rows).path
-        arm_ladder({"HARNESS_HOOK_STATE_DIR": state}, sid)
+        _hook_call.arm_doctrine(sid, state, skill=False)
         import dispatch_table
         for target in (patch.object(dispatch_table, "_transcript", lambda session_id, plan=None: str(path)),
-                       patch.object(sidecar, "tracking_session", lambda: sid)):
+                       patch.object(launch_checks, "tracking_session", lambda: sid)):
             target.start()
             self.addCleanup(target.stop)
         return path
@@ -419,31 +394,30 @@ class ReattachTest(unittest.TestCase):
             with self.subTest(whole=whole):
                 sid = "reattf%d" % int(whole)
                 path = self.planted(sid, whole)
-                contract = patch.object(sidecar, "fanout_contract", lambda fanout, root: [])
+                contract = patch.object(launch_checks, "fanout_jobs", lambda argv, root, run=None: [])
                 contract.start()
                 self.addCleanup(contract.stop)
-                refusal = sidecar.fanout_doctrine_refusal(["jobs.json"], os.path.dirname(path))
+                refusal = launch_checks.fanout_doctrine_refusal(["jobs.json"], os.path.dirname(path))
                 if whole:
                     self.assertIsNone(refusal, refusal)
                 else:
                     self.assertTrue(refusal and 'Skill(skill="orchestration")' in refusal, refusal)
 
     def test_launcher_launch_sees_a_skill_the_client_reattached(self):
-        import dispatch_table
         for whole in (True, False):
             with self.subTest(whole=whole):
                 self.planted("reattl%d" % int(whole), whole)
                 for target in (
-                        patch.object(dispatch_table, "sidecar_entries", lambda payload: ([{"id": "x"}], [])),
-                        patch.object(dispatch_table, "register_sidecars", lambda *args, **kwargs: None),
-                        patch.object(sidecar, "dispatch_checks", lambda jobs, kinds=None, **_kw: None),
-                        patch.object(sidecar, "take_checks", lambda *args: (False, True))):
+                        patch.object(launch_checks, "dispatch_checks", lambda jobs, notes=None: None),
+                        patch.dict(os.environ, HARNESS_SIDECAR_PREFLIGHT="0")):
                     target.start()
                     self.addCleanup(target.stop)
-                launcher = os.path.join(REPO, "scripts", "anthropic_sidecar.sh")
+                launcher = str(CLAUDE / "scripts" / "anthropic_sidecar.sh")
                 err = io.StringIO()
                 with contextlib.redirect_stderr(err):
-                    code = sidecar.launcher_launch(launcher, ["-m", "fake", "-f", "brief.md", "-G", "author"])
+                    code = launch_checks.launcher_launch(
+                        "bash %s -m fake -f brief.md -G author -l x" % launcher.replace("\\", "/"), "fake", "author",
+                        label="x")
                 if whole:
                     self.assertEqual(code, 0, err.getvalue())
                 else:

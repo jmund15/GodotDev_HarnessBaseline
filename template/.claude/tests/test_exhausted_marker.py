@@ -20,8 +20,9 @@ def test_transport_and_member_paths(monkeypatch, tmp_path):
     assert em.marker_path("opencode-cli", "m1") == tmp_path / "members" / "opencode-cli" / "m1.json"
 
 
-def _cap(observed, *used):
-    return {"observedAt": observed, "quota": {"windows": [{"name": f"w{i}", "usedPercent": u} for i, u in enumerate(used)]}}
+def _cap(observed, *used, **more):
+    return {"status": "available", "observedAt": observed,
+            "quota": {"windows": [{"name": f"w{i}", "usedPercent": u} for i, u in enumerate(used)]}, **more}
 
 
 def test_a_later_reading_with_room_supersedes_the_marker():
@@ -35,7 +36,33 @@ def test_the_marker_holds_without_proof_of_a_lifted_limit():
     assert not em.superseded(marker, _cap("2026-11-19T20:02:16Z", 100, 0))    # a window still full
     assert not em.superseded(marker, _cap("2026-11-19T20:02:16Z"))            # no windows
     assert not em.superseded(marker, None)                                    # no reading
+    assert not em.superseded(marker, _cap("2026-11-19T20:02:16Z", 98, status="dispatch-floor"))
+    assert not em.superseded(marker, _cap("2026-11-19T20:02:16Z", 0, liveFailure={"kind": "rate-limited"}))
     assert not em.superseded({"writtenAt": 1795118038, "reason": "auth"}, _cap("2026-11-19T20:02:16Z", 0))
+
+
+def test_a_marker_holds_its_plan_whatever_the_meter_can_say(monkeypatch, tmp_path):
+    """A plan at its dispatch floor, one never read and one whose read fails: launch and placement both drop it."""
+    import provider_bands
+    import provider_capacity
+    monkeypatch.setenv("SIDECAR_EXHAUSTED_DIR", str(tmp_path))
+    now = 1795118038
+    floor = _cap("2026-11-19T20:02:16Z", 98, status="dispatch-floor")
+
+    def unreadable(*_args, **_kw):
+        raise provider_capacity.CapacityError("planted: rate limited")
+
+    monkeypatch.setattr(provider_capacity, "reading", unreadable)
+    monkeypatch.setattr(provider_capacity, "cached", lambda _plan: floor)
+    em.mark("codex", label="job", now=now)
+    assert em.refusal("codex", now=now + 60)
+    data = {"transports": {"codex": {"costModel": "plan-quota"}}}
+    for read in (unreadable, lambda *_: None, lambda *_: floor):
+        row = provider_bands.plan_room("codex", data, read, now + 60)
+        assert "usage-limit marker" in row["why"] and not row.get("stale")
+    em.marker_path("codex").unlink()
+    em.mark("codex", label="job", reason="auth", now=now)
+    assert "login" in provider_bands.plan_room("codex", data, lambda *_: None, now + 60)["why"]
 
 
 def test_read_returns_dict_or_none(monkeypatch, tmp_path):

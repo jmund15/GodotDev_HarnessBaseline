@@ -8,9 +8,6 @@
 .LOCK MODEL
   Every run (runtime or Logic) takes its checkout lock ($script:CheckoutLockPrefix + Get-WorktreeId),
   so runs from one checkout serialize: they share .godot\mono\temp\bin\Debug\ and TestResults\.
-  It then takes a local-work lane through tools/machine_slots.py, unless its parent loaned one.
-  A gate coordinator (Enter-HeldCheckout) holds a local-work lane for its own build and import only, and
-  Exit-HeldCheckoutLane returns it before its held children queue for lanes of their own.
   A runtime (Godot-spawning) run then takes runtime slots. There are $script:RuntimeSlotMax slot
   names. Slot 0 is the legacy machine-global name and slot 1 the legacy '-slot1' name, so an
   old-commit wrapper (which knows only those two) still excludes and is excluded on them.
@@ -95,8 +92,7 @@ $script:RecompileSnapshotReads = 0
 # A proof raises it so a starved host cannot lose a line; production keeps the default.
 $script:RuntimeSlotTriggerWaitMs = 2000
 # A lock wait past this prints one LOCKWAIT line naming its stage, so a tailed run log never reads a lock queue as the
-# phase line before it. An uncontended take ends within seconds (median 3 s over a drive's 270 runs), and the lane
-# pool's own queued notice (machine_slots.NOTICE_AFTER) starts at 30 s, so both lock layers report a queue at one age.
+# phase line before it. An uncontended take ends within seconds (median 3 s over a drive's 270 runs), so 30 s is a queue.
 $script:LockWaitNoticeMs = 30000
 
 function Get-RuntimeSlotNames {
@@ -633,18 +629,6 @@ function Enter-HeldCheckout {
     $lease
 }
 
-# Returns a held checkout's local-work lane and keeps its checkout lock. The gate calls it before it launches held
-# children, each of which takes a lane of its own: a coordinator that keeps a lane while its children queue deadlocks
-# against a whole-machine take, which collects every other lane and waits for the coordinator's, while the children
-# wait behind it until their lock-wait expires. Idempotent; $null and a lease without a lane pass through.
-function Exit-HeldCheckoutLane {
-    param($Lease)
-    Set-StrictMode -Version Latest
-    if ($null -eq $Lease -or -not $Lease.PSObject.Properties['MachineWork']) { return }
-    Exit-MachineWorkLease $Lease.MachineWork
-    $Lease.MachineWork = $null
-}
-
 function Set-CheckoutStamp {
     param([string] $Repo, [Parameter(Mandatory)] [ValidateSet('built', 'recompiled')] [string] $Name, [string] $RecordDir = '')
     Set-StrictMode -Version Latest
@@ -717,7 +701,7 @@ function New-LeaseRow {
         v = 1; event = 'take'; id = [guid]::NewGuid().ToString('N').Substring(0, 12); pool = 'runtime'; kind = $Kind
         pid = $PID; label = $Label; checkout = $Repo; checkoutLock = $(if ($CheckoutLock) { $CheckoutLock } else { $null })
         sessionId = (Get-CallerSessionId); start = (Get-LeaseStamp); at = $null; ask = $Ask
-        wait = [ordered]@{ checkout = 0.0; lane = 0.0; runtime = 0.0 }; got = [ordered]@{ slots = @() }
+        wait = [ordered]@{ checkout = 0.0; runtime = 0.0 }; got = [ordered]@{ slots = @() }
     }
 }
 
@@ -913,56 +897,6 @@ function Test-OtherSlotBusy {
     $true
 }
 
-function Enter-MachineWorkLease {
-    # -OnWait runs once when no lane is held after -NoticeMs, while the broker still waits.
-    param([int] $TimeoutMs = 600000, [string] $Holder = '', [int] $NoticeMs = 0, [scriptblock] $OnWait = $null)
-    if ($env:HARNESS_SLOT_BUDGET -eq '1') { return $null }
-    $tool = if ($env:HARNESS_SLOT_SCRIPT) { $env:HARNESS_SLOT_SCRIPT } else { Join-Path $PSScriptRoot '../tools/machine_slots.py' }
-    $start = [System.Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = (Get-Command python3 -ErrorAction Stop).Source
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardInput = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    $deadline = ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + [Math]::Max(0, $TimeoutMs)) / 1000.0
-    # `--holder` names the work in the lane's lock file; without it the lock names only the broker process.
-    $arguments = @($tool, 'broker', '--deadline', $deadline.ToString([Globalization.CultureInfo]::InvariantCulture))
-    if ($Holder) { $arguments += @('--holder', $Holder) }
-    foreach ($arg in $arguments) {
-        $start.ArgumentList.Add($arg)
-    }
-    $proc = [System.Diagnostics.Process]::new()
-    $proc.StartInfo = $start
-    $keep = $false
-    try {
-        [void] $proc.Start()
-        $read = $proc.StandardOutput.ReadLineAsync()
-        if ($OnWait -and $NoticeMs -lt $TimeoutMs -and -not $read.Wait([math]::Max(0, $NoticeMs))) { & $OnWait }
-        $line = $read.GetAwaiter().GetResult()
-        if (-not $line) {
-            $stderr = $proc.StandardError.ReadToEnd()
-            [void] $proc.WaitForExit(5000)
-            $code = if ($proc.HasExited) { $proc.ExitCode } else { 'still running' }
-            throw "machine slot broker failed (exit code $code): $stderr"
-        }
-        $ready = $line | ConvertFrom-Json -AsHashtable
-        if ($ready.ContainsKey('error')) { throw $ready.error }
-        if ($null -eq $ready.held) { return $null }
-        $keep = $true
-        return $proc
-    } finally {
-        if (-not $keep) { Exit-MachineWorkLease $proc }
-    }
-}
-
-function Exit-MachineWorkLease {
-    param($Lease)
-    if ($null -eq $Lease) { return }
-    try { $Lease.StandardInput.Close(); $Lease.WaitForExit() } catch { }
-    try { $Lease.Dispose() } catch { }
-}
-
 function Enter-RunLocks {
     param(
         [string] $Repo,
@@ -1011,12 +945,11 @@ function Enter-RunLocks {
         ProcStart    = (Get-ProcStartUtc (Get-Process -Id $PID))
         Records      = @{}
         Opened       = $opened
-        MachineWork  = $null
         Row          = $null
     }
     $ckName = if ($HeldCheckout) { $null } elseif ($CheckoutLockName) { $CheckoutLockName } else { Get-CheckoutLockName -Repo $Repo }
     $row = New-LeaseRow -Kind run -Repo $Repo -Label $Label -CheckoutLock $ckName -Ask ([ordered]@{
-        checkout = -not $HeldCheckout; lane = $env:HARNESS_SLOT_BUDGET -ne '1'
+        checkout = -not $HeldCheckout
         runtime = $(if (-not $Runtime) { $null } elseif ($SlotCount -ge 2) { 'one' } else { 'all' })
         of = $(if ($SlotCount -ge 2) { $SlotCount } else { $names.Count })
     })
@@ -1059,7 +992,7 @@ function Enter-RunLocks {
     $fail = {
         param([string] $Blocker)
         & $advance ''
-        $ended = switch ($Blocker) { 'checkout' { 'timeout:checkout' } 'machine-slots' { 'timeout:lane' } 'runtime-slots' { 'timeout:runtime' } 'held' { 'held-refused' } default { 'error' } }
+        $ended = switch ($Blocker) { 'checkout' { 'timeout:checkout' } 'runtime-slots' { 'timeout:runtime' } 'held' { 'held-refused' } default { 'error' } }
         Complete-LeaseRow -RecordDir $lease.RecordDir -Row $row -Ended $ended
         foreach ($k in @($lease.Records.Keys)) {
             $lease.Records[$k].releasedAt = (Get-Date).ToUniversalTime().ToString('o')
@@ -1068,8 +1001,6 @@ function Enter-RunLocks {
         if ($lease.HolderRecord) { Remove-CheckoutHolder -Repo $Repo -RecordDir $lease.RecordDir; $lease.HolderRecord = $false }
         for ($i = $held.Count - 1; $i -ge 0; $i--) { try { $held[$i].ReleaseMutex() } catch { } }
         foreach ($m in $opened) { try { $m.Dispose() } catch { } }
-        Exit-MachineWorkLease $lease.MachineWork
-        $lease.MachineWork = $null
         $held.Clear(); $opened.Clear()
         $lease.Records = @{}
         $lease.Blocker = $Blocker
@@ -1086,15 +1017,6 @@ function Enter-RunLocks {
             $held.Add($ck)
             if ($r.Abandoned) { $lease.Abandoned = $true }
             $lease.HolderRecord = Write-CheckoutHolder -Repo $Repo -Label $Label -RecordDir $lease.RecordDir -Runtime:$Runtime
-        }
-        & $advance 'lane'
-
-        if ($env:HARNESS_SLOT_BUDGET -ne '1') {
-            $work = if ($Label) { "RuntimeSlots $Label" } else { 'RuntimeSlots' }
-            $holder = @{ pid = $PID; command = $work; checkout = $Repo } | ConvertTo-Json -Compress
-            $lease.MachineWork = Enter-MachineWorkLease -TimeoutMs ($TimeoutMs - $sw.ElapsedMilliseconds) -Holder $holder `
-                -NoticeMs (& $noticeLeft) -OnWait $notice
-            if ($null -eq $lease.MachineWork) { & $fail 'machine-slots'; return $lease }
         }
         & $advance 'runtime'
         if ($Runtime) {
@@ -1194,10 +1116,6 @@ function Exit-RunLocks {
         if ($Lease.PSObject.Properties['Opened'] -and $Lease.Opened) {
             foreach ($m in @($Lease.Opened)) { try { $m.Dispose() } catch { } }
         }
-        if ($Lease.PSObject.Properties['MachineWork']) {
-            Exit-MachineWorkLease $Lease.MachineWork
-            $Lease.MachineWork = $null
-        }
         $Lease.Held = @()
         if ($Lease.PSObject.Properties['Row']) { Complete-LeaseRow -RecordDir $Lease.RecordDir -Row $Lease.Row -Ended released; $Lease.Row = $null }
     } catch { }
@@ -1223,42 +1141,8 @@ function Set-RuntimeSlotRunner {
 # starved child names the same family the child waited on. A new lock family is one row here; no probe tells the
 # families apart.
 $script:LockFamilies = [ordered]@{
-    'checkout'      = { param($Repo, $RecordDir, $LaneDir) if ($Repo) { @(Get-CheckoutLockHolders -Repo $Repo -RecordDir $RecordDir) } else { @() } }
-    'machine-slots' = { param($Repo, $RecordDir, $LaneDir) @(Get-MachineLaneHolders -Dir $LaneDir) }
-    'runtime-slots' = { param($Repo, $RecordDir, $LaneDir) @(Get-RuntimeSlotHolders -RecordDir $RecordDir) }
-}
-# A proof plants its own lane pool here; production passes none and the tool resolves its own pool.
-$script:MachineSlotDir = $null
-
-# The machine-lane holders, read by the tool that owns the pool and the note format (tools/machine_slots.py
-# `lane_holders`: its `slot_dir` — an ambient override, then this user's pool — and `_holder_of`). A probe that cannot
-# start the tool names no holder, so the BUSY verdict still prints instead of throwing.
-function Get-MachineLaneHolders {
-    param([string] $Dir = '')
-    Set-StrictMode -Version Latest
-    $tool = Join-Path $PSScriptRoot '../tools/machine_slots.py'
-    $py = Get-Command python3 -ErrorAction SilentlyContinue
-    if (-not $py -or -not (Test-Path -LiteralPath $tool)) { return @() }
-    $argv = @($tool, 'holders', '--json')
-    $pool = if ($Dir) { $Dir } else { $script:MachineSlotDir }
-    if ($pool) { $argv += @('--folder', $pool) }
-    try {
-        $raw = & $py.Source @argv 2>$null
-        if ($LASTEXITCODE -ne 0) { return @() }
-        $rows = @(($raw | Out-String) | ConvertFrom-Json -ErrorAction Stop)
-    } catch { return @() }
-    $out = [System.Collections.Generic.List[object]]::new()
-    foreach ($r in $rows) {
-        if ($null -eq $r -or $r -is [string] -or $null -eq $r.PSObject.Properties['pid']) { continue }
-        $since = $null
-        try { $since = [datetime]::Parse([string] $r.since, [cultureinfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind) } catch { }
-        $out.Add([pscustomobject]@{
-            Kind = 'lane'; Pid = [int] $r.pid; Session = '-'; Since = $since; HeldSec = [int] $r.heldSeconds; Source = 'lane'; Family = 'machine-slots'
-            Label = [string] $r.command
-            Checkout = [string] $r.checkout
-        })
-    }
-    $out.ToArray()
+    'checkout'      = { param($Repo, $RecordDir) if ($Repo) { @(Get-CheckoutLockHolders -Repo $Repo -RecordDir $RecordDir) } else { @() } }
+    'runtime-slots' = { param($Repo, $RecordDir) @(Get-RuntimeSlotHolders -RecordDir $RecordDir) }
 }
 
 # The runtime slots' live holders: an unreleased record whose recorded pid is alive and carries its start stamp.
@@ -1299,7 +1183,7 @@ function Get-CheckoutLockHolders {
 # Every live holder of the named lock families, one row per process, this process excluded. -Families empty reads
 # every family, which is what an older wrapper's operand-less LOCK_TIMEOUT leaves to the probe.
 function Get-LockHolders {
-    param([string] $Repo = '', [string[]] $Families = @(), [string] $RecordDir = '', [string] $LaneDir = '')
+    param([string] $Repo = '', [string[]] $Families = @(), [string] $RecordDir = '')
     Set-StrictMode -Version Latest
     $want = if ($Families.Count -gt 0) { @($Families) } else { @($script:LockFamilies.Keys) }
     $seen = @{}
@@ -1307,7 +1191,7 @@ function Get-LockHolders {
     foreach ($fam in $want) {
         $reader = $script:LockFamilies[$fam]
         if (-not $reader) { continue }
-        foreach ($h in @(& $reader $Repo $RecordDir $LaneDir)) {
+        foreach ($h in @(& $reader $Repo $RecordDir)) {
             # This process excluded, every family: a gate holds its own checkout record while it runs, and a BUSY
             # verdict that named the gate would tell the operator to wait for the gate to end.
             if ([int] $h.Pid -eq $PID) { continue }

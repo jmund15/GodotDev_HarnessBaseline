@@ -125,7 +125,7 @@ class ClassifierTests(unittest.TestCase):
                     self.assertEqual(ur.bash_class(cmd % program), ur.bash_class(cmd % "python3"), cmd)
 
     def test_a_git_call_is_read_where_the_owner_says_its_form_writes_nothing(self):
-        """`_git_options.form` owns what a git call writes; the report reads it, never a list of its own."""
+        """`_git_commit.reads_only` owns which git calls only read; the report reads it, never a list of its own."""
         for cmd, read in (("git branch fx/new", False), ("git branch -u origin/x", False),
                           ("git branch --set-upstream-to=origin/x", False), ("git branch -a", True),
                           ("git branch --show-current", True), ("git worktree list", True),
@@ -594,20 +594,6 @@ class UnloggedRunTests(unittest.TestCase):
         calls = [{"model": "x", "priced": False}, {"model": "x", "priced": False}, {"model": "y", "priced": True},
                  {"model": "z", "priced": False}]
         self.assertEqual(ur.unpriced_by_model(calls), [{"model": "x", "calls": 2}, {"model": "z", "calls": 1}])
-
-
-class GitReadClassTests(unittest.TestCase):
-    def test_a_git_call_it_counts_as_a_read_is_one_the_owner_says_reads(self):
-        """`bash_class` counts no git form as a read that `_git_options.form` (the owner of what a call writes) reads as
-        a write, and counts a plain read. The shared proof's battery (`test_git_options._FORM_BATTERY`) is the forms;
-        this tool is local, so its row lives here."""
-        sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
-        import _git_options
-        from test_git_options import _FORM_BATTERY
-        self.assertTrue(ur.bash_class("git status")[0])
-        for args in _FORM_BATTERY:
-            self.assertFalse(ur.bash_class("git " + " ".join(args))[0] and _git_options.form(args[0], args[1:]).kinds,
-                             args)
 
 
 if __name__ == "__main__":

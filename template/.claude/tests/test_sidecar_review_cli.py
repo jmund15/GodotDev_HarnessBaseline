@@ -1,7 +1,6 @@
 """Sidecar review CLI consolidates full results and selects held F- and M-id evidence."""
 import atexit
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -50,9 +49,8 @@ def isolated_session_state(tmp_path, monkeypatch):
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".claude/tools"))
-SPEC = importlib.util.spec_from_file_location("sidecar_fanout", ROOT / ".claude/tools/sidecar_fanout.py")
-fanout = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(fanout)
+import review_panel as panel  # noqa: E402
+import sidecar_fanout as fanout  # noqa: E402
 import fold_check  # noqa: E402
 
 
@@ -96,7 +94,7 @@ def stub_doctrine():
 
 class SidecarReviewCliTests(unittest.TestCase):
     def setUp(self):
-        # The duplicate-launch guard lists every process on the machine (~1 s); test_sidecar_duplicate_launch owns it.
+        # The duplicate-launch guard reads every session's job index; test_job_state owns it.
         patcher = patch.object(fanout, "duplicate_launches", return_value="")
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -124,7 +122,7 @@ class SidecarReviewCliTests(unittest.TestCase):
                          "contextFiles": [str(ROOT / ".claude/CLAUDE.md")], "mustRead": [CLAUDE_MD],
                          "workdir": str(subject)})
 
-        def plan(job, _data, out, _authorize, stage=None, prefer=None):
+        def plan(job, _data, out, prefer=None):
             label = job["label"]
             return label, ["stub", "-R", str(out / f"{label}.record.json")], str(out / f"{label}.out.json")
 
@@ -155,74 +153,24 @@ class SidecarReviewCliTests(unittest.TestCase):
              patch.object(fanout, "summarize", return_value=("stub summary", 0)), \
              contextlib.redirect_stdout(output):
             try:
-                code = fanout.main([str(self.jobs), "--out-dir", str(self.out), "--review",
-                                    *extra])
+                code = panel.main([str(self.jobs), "--out-dir", str(self.out), *extra])
             except SystemExit as exc:
                 code = exc.code
         self.printed = output.getvalue()
         path = self.out / "review.json"
         return code, json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
-    def test_refold_preserves_failed_attempt_and_launches_only_authors(self):
-        from types import SimpleNamespace
-        subject = SimpleNamespace(root=self.out, manifest_path=self.out / "snap.json", files=["a.md"],
-                                  new_paths=[], describe=lambda: {"root": str(self.out)})
-        self.jobs.write_text(json.dumps([{"label": "finished-seat", "alias": "sonnet",
-                                         "kind": "reviewer", "promptFile": "unused"}]), encoding="utf-8")
-        review = {"status": "complete", "coverage": [], "view": [{"id": "F1"}],
-                  "sources": [{"id": "F1", "finding": {"description": "planted"}}]}
-        prior = {"review.json": json.dumps(review), "fold_digest.json": '{"status":"fail"}',
-                 "post_check.json": '{"status":"fail"}', "review-fold-1_digest.json": "bad author"}
-        for name, text in prior.items():
-            (self.out / name).write_text(text, encoding="utf-8")
-        before = {p.name: p.read_bytes() for p in self.out.iterdir() if p.is_file()}
-        planned = []
-
-        def plan(job, _data, directory, _authorize, stage=None, prefer=None):
-            planned.append(job["label"])
-            return job["label"], ["stub", "-R", str(directory / (job["label"] + ".record.json"))], "unused"
-
-        def post(args, directory, **kwargs):
-            (directory / "post_check.json").write_text(json.dumps({
-                "status": "fail", "counts": {}, "held": [], "foldReport": None}), encoding="utf-8")
-            return 1
-
-        with patch.object(fanout.fold_check, "parse_subject_spec", return_value=subject), \
-             patch.object(fanout.fold_check, "route", return_value=({"F1": 0}, [], [])), \
-             patch.object(fanout.fold_check, "independent_verdicts", return_value=({}, self.out / "verdicts.json")), \
-             patch.object(fanout, "plan_job", side_effect=plan), \
-             patch.object(fanout, "run_jobs", return_value={"review-fold-1": {"exit": 2}}), \
-             patch.object(fanout, "close_review", side_effect=post), \
-             patch.object(fanout.sidecar_completion, "publish", return_value={
-                 "claims": [{"id": "F1", "verdict": "UNCHECKED"}], "verification": {"counts": {}}}), \
-             patch.object(fanout, "publish_review_children"), \
-             patch.object(fanout.fold_check, "_sources", return_value=["F1"]), \
-             patch.object(fanout, "finish_fold", return_value={"status": "fail"}), \
-             patch.dict(os.environ, HARNESS_HOOK_STATE_DIR=str(self.out / "state")), \
-             contextlib.chdir(ROOT):  # the default fold template is the project's, read from the run's cwd
-            try:
-                code = fanout.main([str(self.jobs), "--out-dir", str(self.out), "--refold",
-                                    "--fold-alias", "sonnet", "--fold-effort", "medium", "--root", str(self.out),
-                                    "--fold-subject", ".::snap.json::a.md"])
-            except SystemExit as exc:
-                code = exc.code
-        self.assertEqual(code, 1, "--refold must reach the fold and its failed post-check")
-        self.assertEqual(planned, ["review-fold-1"], "no seat and no review-fold-0 probe")
-        for name, content in before.items():
-            self.assertEqual((self.out / name).read_bytes(), content, name)
-        self.assertTrue((self.out / "refold" / "post_check.json").is_file())
-
-    def test_frozen_ledger_inputs_reach_post_check_unchanged(self):
+    def test_frozen_ledger_flags_reach_post_check_unchanged(self):
         roster, blobs = self.out / 'roster.json', self.out / 'blobs.json'
         roster.write_text('[]', encoding='utf-8')
         blobs.write_text('{}', encoding='utf-8')
         flags = ['--ledger-stage', 'candidate', '--ledger-subject', 'doc:x', '--ledger-roster', str(roster),
-                 '--ledger-inputs', 'inputs-dir', '--ledger-head', 'frozen-head',
+                 '--ledger-head', 'frozen-head',
                  '--ledger-blobs', str(blobs)]
         with patch.object(fanout.post_check, 'main', return_value=0) as call:
             self.run_review(extra=flags)
         argv = call.call_args.args[0]
-        for flag, value in [('--inputs', 'inputs-dir'), ('--head', 'frozen-head'), ('--blobs', str(blobs))]:
+        for flag, value in [('--head', 'frozen-head'), ('--blobs', str(blobs))]:
             self.assertEqual(argv[argv.index(flag) + 1], value)
 
     def test_a_review_out_dir_a_running_review_claimed_refuses_a_second_launch(self):
@@ -298,7 +246,7 @@ class SidecarReviewCliTests(unittest.TestCase):
              patch.object(fanout, "run_jobs", side_effect=execute), \
              patch.object(fanout, "summarize", return_value=("stub summary", 0)), \
              contextlib.redirect_stdout(io.StringIO()):
-            code = fanout.main([str(self.jobs), "--out-dir", str(self.out), "--review", "--root", str(root)])
+            code = panel.main([str(self.jobs), "--out-dir", str(self.out), "--root", str(root)])
         report = json.loads((self.out / "post_check.json").read_text(encoding="utf-8"))
         self.assertEqual((code, report["status"], report["counts"]["VERIFIED"]), (0, "pass", 0))
 
@@ -306,34 +254,42 @@ class SidecarReviewCliTests(unittest.TestCase):
         self.run_review()
         for name in ("review.json", "review_sources.json", "review_verdicts.json", "post_check.json"):
             (self.out / name).unlink(missing_ok=True)
-        with patch.object(fanout, "close_panel", return_value=0) as close, \
+        with patch.object(panel, "close_panel", return_value=0) as close, \
              patch.object(fanout, "doctrine_refusal", return_value="Dispatch DENIED: planted") as check:
             code, _review = self.run_review(extra=("--review-close",))
         self.assertEqual((code, close.call_count, check.call_count), (0, 1, 0))
 
+    def test_a_close_that_finds_partial_coverage_is_not_a_refused_launch(self):
+        self.run_review()
+        for name in ("review.json", "review_sources.json", "review_verdicts.json", "post_check.json"):
+            (self.out / name).unlink(missing_ok=True)
+        with patch.object(panel, "close_panel", return_value=1):
+            code, _review = self.run_review(extra=("--review-close",))
+        self.assertEqual((code, (self.out / "launch-refused.txt").exists()), (1, False))
+
     def test_a_doctrine_refused_detach_leaves_the_out_dir_free_for_its_corrected_relaunch(self):
         jobs = [{"label": "one", "kind": "reviewer", "mandates": ["plc-instruction-quality"],
                  "contextFiles": [str(ROOT / ".claude/CLAUDE.md")], "mustRead": [CLAUDE_MD]}]
-        argv = [str(self.jobs), "--out-dir", str(self.out), "--review", "--detach"]
+        argv = [str(self.jobs), "--out-dir", str(self.out), "--detach"]
         with patch.object(fanout, "load_jobs", return_value=(jobs, None, None)), \
              patch.object(fanout.model_registry, "load", return_value={"transports": {}, "models": []}), \
              patch.object(fanout, "plan_job", side_effect=lambda job, *_, **__: (job["label"], ["stub"], str(self.out / "one.out.json"))), \
              patch.object(fanout, "detach_driver", return_value=0) as detach, \
              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             with patch.object(fanout, "doctrine_refusal", return_value="Dispatch DENIED: load the ladder"):
-                refused = fanout.main(argv)
-            self.assertFalse((self.out / fanout.REVIEW_CLAIM).exists(), "a refused launch claimed the out dir")
+                refused = panel.main(argv)
+            self.assertFalse((self.out / panel.REVIEW_CLAIM).exists(), "a refused launch claimed the out dir")
             with patch.object(fanout, "doctrine_refusal", return_value=None):
-                relaunched = fanout.main(argv)
+                relaunched = panel.main(argv)
         self.assertNotEqual(refused, 0)
         self.assertEqual(relaunched, 0)
         self.assertEqual(detach.call_count, 1)
-        self.assertTrue((self.out / fanout.REVIEW_CLAIM).exists())
+        self.assertTrue((self.out / panel.REVIEW_CLAIM).exists())
 
     def test_a_refused_detach_names_the_tier_fit_and_the_doctrine_together(self):
         jobs = [{"label": "one", "kind": "reviewer", "mandates": ["plc-instruction-quality"],
                  "contextFiles": [str(ROOT / ".claude/CLAUDE.md")], "mustRead": [CLAUDE_MD]}]
-        argv = [str(self.jobs), "--out-dir", str(self.out), "--review", "--detach"]
+        argv = [str(self.jobs), "--out-dir", str(self.out), "--detach"]
         out, err = io.StringIO(), io.StringIO()
         with patch.object(fanout, "load_jobs", return_value=(jobs, None, None)), \
              patch.object(fanout.model_registry, "load", return_value={"transports": {}, "models": []}), \
@@ -342,7 +298,7 @@ class SidecarReviewCliTests(unittest.TestCase):
              patch.object(fanout, "doctrine_refusal", return_value="DOCTRINE planted"), \
              patch.object(fanout, "detach_driver", return_value=0) as detach, \
              contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = fanout.main(argv)
+            code = panel.main(argv)
         shown = out.getvalue() + err.getvalue()
         self.assertNotEqual(code, 0)
         self.assertIn("TIERFIT", shown)
@@ -387,7 +343,7 @@ class SidecarReviewCliTests(unittest.TestCase):
         self.assertIn("src/never_read.cs", self.printed)
         self.assertEqual(self.launched, ["one"], "a failed seat is reported, never re-dispatched")
 
-    def test_same_claim_seats_merge_and_selector_preserves_contributors(self):
+    def test_same_claim_seats_merge_and_preserve_contributors(self):
         code, review = self.run_review(two=True, same_claim=True)
         self.assertEqual(code, 0)
         self.assertEqual([row["id"] for row in review["sources"]], ["F1", "F2"])
@@ -395,16 +351,8 @@ class SidecarReviewCliTests(unittest.TestCase):
         self.assertEqual(review["view"][0]["merged_from"], ["F1", "F2"])
         self.assertEqual(review["merge"]["mode"], "exact")
         self.assertEqual(self.launched, ["one", "two"])
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            selected = fanout.main(["--review-artifact", str(self.out / "review.json"), "--select", "M1"])
-        self.assertEqual(selected, 0)
-        merged = json.loads(output.getvalue())
-        self.assertEqual(merged["id"], "M1")
-        self.assertEqual(merged["finding"]["merged_from"], ["F1", "F2"])
-        self.assertEqual([row["id"] for row in merged["sources"]], ["F1", "F2"])
-        self.assertEqual([row["seat"] for row in merged["sources"]], ["one", "two"])
-        self.assertEqual(merged["sources"][1]["finding"]["description"], "Same   CLAIM")
+        self.assertEqual([row["seat"] for row in review["sources"]], ["one", "two"])
+        self.assertEqual(review["sources"][1]["finding"]["description"], "Same   CLAIM")
 
     def test_grouped_publication_preserves_distinct_original_verdicts(self):
         original_reply = reply
@@ -438,31 +386,19 @@ class SidecarReviewCliTests(unittest.TestCase):
             with self.subTest(flag=flag):
                 err = io.StringIO()
                 with contextlib.redirect_stderr(err):
-                    code = fanout.main([str(self.jobs), "--review", "--dry-run", *flag])
+                    code = panel.main([str(self.jobs), "--dry-run", *flag])
                 self.assertEqual(code, 2)
                 self.assertIn("retired", err.getvalue())
                 self.assertIn("exact same-file, same-claim", err.getvalue())
 
-    def test_select_unknown_id_fails_closed(self):
-        self.run_review()
-        err = io.StringIO()
-        for missing in ("M1", "F9"):
-            with self.subTest(missing=missing), contextlib.redirect_stderr(err), \
-                    contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(fanout.main(["--review-artifact", str(self.out / "review.json"),
-                                              "--select", missing]), 2)
-
-    def test_select_returns_full_immutable_source(self):
-        _code, review = self.run_review()
-        self.assertIsNotNone(review)
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            selected = fanout.main(["--review-artifact", str(self.out / "review.json"), "--select", "F1"])
-        self.assertEqual(selected, 0)
-        finding = json.loads(output.getvalue())
-        self.assertEqual(finding["id"], "F1")
-        self.assertEqual(finding["finding"]["description"], "finding from one")
-        self.assertEqual(len(finding["finding"]["evidence"]), 1)
+    def test_the_retired_review_switches_name_their_replacement(self):
+        for flag in (["--refold"], ["--review-artifact", "r.json"], ["--select", "F1"], ["--fold-plan", "go"]):
+            with self.subTest(flag=flag):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    code = panel.main([str(self.jobs), "--dry-run", *flag])
+                self.assertEqual(code, 2)
+                self.assertIn("retired", err.getvalue())
 
 
 PREFOLD = "# Plan\n\nStep 3: teh default is local.\n"
@@ -514,7 +450,7 @@ class SidecarFoldCliTests(unittest.TestCase):
     (stubbed: no spend) and derives fold_digest.json from the in-process post-check, never from the author."""
 
     def setUp(self):
-        # The duplicate-launch guard lists every process on the machine (~1 s); test_sidecar_duplicate_launch owns it.
+        # The duplicate-launch guard reads every session's job index; test_job_state owns it.
         patcher = patch.object(fanout, "duplicate_launches", return_value="")
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -553,7 +489,7 @@ class SidecarFoldCliTests(unittest.TestCase):
                  "contextFiles": [str(ROOT / ".claude/CLAUDE.md")], "mustRead": [CLAUDE_MD]} for label in seats]
         self.launched, self.fold_prompts, self.fold_texts, self.specs = [], {}, [], {}
 
-        def plan(job, _data, out, _authorize, stage=None, prefer=None):
+        def plan(job, _data, out, prefer=None):
             label = job["label"]
             self.specs[label] = job
             return label, ["stub", "-f", job.get("promptFile", ""), "-R", str(out / f"{label}.record.json")], \
@@ -609,7 +545,7 @@ class SidecarFoldCliTests(unittest.TestCase):
                     results[label]["stream"] = plant_stream(self.out, label, CLAUDE_READS)
             return results
 
-        args = [str(self.jobs), "--out-dir", str(self.out), "--review", "--fold", str(self.template),
+        args = [str(self.jobs), "--out-dir", str(self.out), "--fold", str(self.template),
                 "--fold-alias", "any", "--fold-effort", "medium", "--root", str(self.root), *self.subject_args(subjects)]
         err = io.StringIO()
         with patch.object(fanout, "load_jobs", return_value=(jobs, None, None)), \
@@ -618,7 +554,7 @@ class SidecarFoldCliTests(unittest.TestCase):
              patch.object(fanout, "run_jobs", side_effect=execute), \
              patch.object(fanout, "summarize", return_value=("stub summary", 0)), \
              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            code = fanout.main([*args, *extra])
+            code = panel.main([*args, *extra])
         path = self.out / "fold_digest.json"
         return code, json.loads(path.read_text(encoding="utf-8")) if path.exists() else None, err.getvalue()
 
@@ -638,7 +574,7 @@ class SidecarFoldCliTests(unittest.TestCase):
         self.assertEqual(review['verification']['status'], 'unavailable')
         self.assertEqual(review['view'][0]['verdict'], 'UNCHECKED')
 
-    def test_fold_and_refold_inventory_flags(self):
+    def test_fold_inventory_flags(self):
         seats = {'one': [plan_finding(self.plans[0])]}
         code, _digest, err = self.run_fold(seats, 1, author='crash', inventory=True)
         self.assertEqual(code, 1, err)
@@ -646,32 +582,11 @@ class SidecarFoldCliTests(unittest.TestCase):
         self.assertEqual(len(inventories), 2)
         for path in inventories:
             self.assertIs(json.loads(path.read_text()).get('afterSeats'), True)
-        code, _digest, err = self.run_fold(seats, 1, extra=('--refold',), inventory=True)
-        self.assertEqual(code, 0, err)
-        inventories = list((self.out / 'refold').glob('fanout-*.inventory.json'))
-        self.assertEqual(len(inventories), 1)
-        self.assertIs(json.loads(inventories[0].read_text()).get('afterSeats'), True)
-
-    def test_refold_real_post_check_and_finish_keep_every_prior_byte(self):
-        seats = {"one": [plan_finding(self.plans[0])]}
-        code, digest, err = self.run_fold(seats, 1, author="crash")
-        self.assertEqual((code, digest["status"]), (1, "fail"), err)
-        for attempt in ("refold", "refold.attempt2"):
-            before = {p: p.read_bytes() for p in self.out.rglob("*") if p.is_file()}
-            code, _digest, err = self.run_fold(seats, 1, extra=("--refold",))
-            self.assertEqual(code, 0, err)
-            self.assertEqual(self.launched, ["review-fold-1"])
-            self.assertNotIn("review-fold-0", self.specs)
-            for path, content in before.items():
-                self.assertEqual(path.read_bytes(), content, str(path))
-            new = self.out / attempt
-            self.assertEqual(json.loads((new / "fold_digest.json").read_text())["status"], "pass")
-            self.assertEqual(json.loads((new / "post_check.json").read_text())["status"], "pass")
 
     def test_a_fold_author_launch_meets_the_doctrine_without_detach(self):
         seats = {"one": [plan_finding(self.plans[0])]}
         self.run_fold(seats, 1, author="crash")
-        for flag in ("--refold", "--review-close"):
+        for flag in ("--review-close",):
             if flag == "--review-close":  # a close runs over an out dir no earlier close finished
                 for name in ("review.json", "review_sources.json", "review_verdicts.json", "fold_digest.json",
                              "post_check.json", "fold_jobs.json"):
@@ -679,46 +594,8 @@ class SidecarFoldCliTests(unittest.TestCase):
             with self.subTest(flag), patch.object(fanout, "doctrine_refusal",
                                                   return_value="Dispatch DENIED: planted") as check:
                 code, _digest, err = self.run_fold(seats, 1, extra=(flag,))
-                self.assertEqual((code, check.call_count, self.launched), (2, 1, []), (flag, err))
-        # A marker would name the seats' labels and drop the entries their own launch registered.
-        self.assertEqual(list(self.out.glob("fanout-*.refused.json")), [], "a refused close wrote a refusal marker")
-
-    def test_refold_dry_run_plans_authors_without_dispatching(self):
-        seats = {"one": [plan_finding(self.plans[0])]}
-        self.run_fold(seats, 1, author="crash")
-        before = {p: p.read_bytes() for p in self.out.iterdir() if p.is_file()}
-        code, _digest, err = self.run_fold(seats, 1, extra=("--refold", "--dry-run"))
-        self.assertEqual(code, 0, err)
-        self.assertEqual(list(self.specs), ["review-fold-1"])
-        self.assertEqual(self.launched, [])
-        for path, content in before.items():
-            self.assertEqual(path.read_bytes(), content, str(path))
-
-    def test_refold_detach_preserves_the_original_driver_log(self):
-        from types import SimpleNamespace
-        seats = {"one": [plan_finding(self.plans[0])]}
-        self.run_fold(seats, 1, author="crash")
-        (self.out / "fanout-driver.log").write_text("original run\n", encoding="utf-8")
-        before = {p: p.read_bytes() for p in self.out.iterdir() if p.is_file()}
-        detach = fanout.detach_driver
-        spawned = []
-
-        def driver(*args, **kwargs):
-            with patch.object(fanout.subprocess, "Popen", return_value=SimpleNamespace(pid=123)) as spawn:
-                code = detach(*args, **kwargs)
-                spawned.append(spawn.call_args)
-                return code
-
-        with patch.object(fanout, "detach_driver", side_effect=driver):
-            code, _digest, err = self.run_fold(seats, 1, extra=("--refold", "--detach"))
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.launched, [])
-        self.assertIn("--refold", spawned[0].args[0])
-        self.assertNotIn("--detach", spawned[0].args[0])
-        self.assertEqual(Path(spawned[0].kwargs["stdout"].name), self.out / "refold-driver.log")
-        self.assertFalse((self.out / "refold").exists(), "only the driver claims its fold directory")
-        for path, content in before.items():
-            self.assertEqual(path.read_bytes(), content, str(path))
+                self.assertEqual((code, check.call_count, self.launched, (self.out / "launch-refused.txt").exists()),
+                                 (2, 1, [], False), (flag, err))
 
     def test_one_affected_subject_keeps_its_fold_record_reference(self):
         original = fanout.post_check.main
@@ -794,7 +671,7 @@ class SidecarFoldCliTests(unittest.TestCase):
     def test_fold_precheck_failure_still_closes_every_seat(self):
         seats = {'one': [plan_finding(self.plans[0])],
                  'two': [plan_finding(self.plans[1], description='second')]}
-        with patch.object(fanout, 'run_review_fold', side_effect=fanout.JobError('planted precheck failure')):
+        with patch.object(panel, 'run_review_fold', side_effect=fanout.JobError('planted precheck failure')):
             code, digest, err = self.run_fold(seats, 2)
         self.assertEqual(code, 1)
         self.assertIsNone(digest)
@@ -806,26 +683,6 @@ class SidecarFoldCliTests(unittest.TestCase):
         for label in seats:
             child = json.loads((self.out / (label + '.record.json.claims.json')).read_text())
             self.assertEqual(child['verification']['status'], 'fail')
-
-    def audit_fold_quote(self, quote):
-        sys.path.insert(0, str(ROOT / '.claude/hooks'))
-        import dispatch_table
-        finding = plan_finding(self.plans[0])
-        finding['evidence'] = [{'file': 'a.md:3', 'quote': quote}]
-        self.run_fold({'one': [finding]}, 1)
-        entry = {'kind': 'sidecar', 'id': 'one', 'record': str(self.out / 'one.record.json')}
-        rows, _, _, _, errors = dispatch_table._audit_source(entry, None, {'cwd': str(self.root)})
-        self.assertEqual(errors, [])
-        return dispatch_table._audit_check(rows, str(self.root), 'fixture', __import__('time').monotonic() + 5)
-
-    def test_stop_audit_uses_prefold_snapshot_after_fold_edit(self):
-        report = self.audit_fold_quote('Step 3: teh default is local.')
-        self.assertNotIn('teh default', self.plans[0].read_text())
-        self.assertEqual(report['verdicts']['one#1']['verdict'], 'VERIFIED', report)
-
-    def test_stop_audit_refutes_quote_only_present_after_fold(self):
-        report = self.audit_fold_quote('Step 3: the default is local.')
-        self.assertEqual(report['verdicts']['one#1']['verdict'], 'UNVERIFIED', report)
 
     def test_snapshot_quote_and_command_checked_once_through_fold(self):
         import verify_claims
@@ -856,13 +713,13 @@ class SidecarFoldCliTests(unittest.TestCase):
 
     def test_the_fold_reads_the_task_rigor_in_the_review_root_not_the_tools_checkout(self):
         seen = []
-        real = fanout.finding_bar.run_rigor
+        real = panel.finding_bar.run_rigor
 
         def record(task, root, *rest, **kwargs):
             seen.append(Path(root).resolve())
             return real(task, root, *rest, **kwargs)
 
-        with patch.object(fanout.finding_bar, "run_rigor", side_effect=record):
+        with patch.object(panel.finding_bar, "run_rigor", side_effect=record):
             code, _digest, err = self.run_fold({"one": [plan_finding(self.plans[0])]}, 1)
         self.assertTrue(seen and all(root == self.root for root in seen), (seen, code, err))
 
@@ -964,13 +821,13 @@ class SidecarFoldCliTests(unittest.TestCase):
         self.assertEqual(self.post_check()["status"], "pass")
 
     def test_a_post_check_failure_still_prints_the_author_failures(self):
-        with patch.object(fanout.post_check, "review", side_effect=fanout.fold_check.Unusable("no snapshot")):
+        with patch.object(fanout.post_check, "review", side_effect=panel.fold_check.Unusable("no snapshot")):
             code, _digest, err = self.run_fold({"one": [plan_finding(self.plans[0])]}, 1, author="crash")
         self.assertEqual(code, 1)
         self.assertIn("fold-author-failed", err)
 
     def test_a_post_check_that_refuses_the_review_stops_before_the_fold_digest(self):
-        with patch.object(fanout.post_check, "review", side_effect=fanout.fold_check.Unusable("no snapshot")):
+        with patch.object(fanout.post_check, "review", side_effect=panel.fold_check.Unusable("no snapshot")):
             code, digest, err = self.run_fold({"one": [plan_finding(self.plans[0])]}, 1)
         self.assertEqual(code, 1, err)
         self.assertIsNone(digest)
@@ -979,41 +836,37 @@ class SidecarFoldCliTests(unittest.TestCase):
     def test_fold_pays_the_plan_its_seats_pay(self):
         # The fold is one more job on the review's currency: with every seat on one paying plan that plan is
         # the placement's PREFERENCE (never a name: `plan_job(prefer=...)` places it through the capacity
-        # check), an explicit --fold-plan wins as a named plan, and seats on several plans leave it unset.
-        ns = lambda **kw: type("A", (), dict({"fold": "t.md", "fold_alias": "a", "fold_effort": "medium",
-                                              "fold_plan": None}, **kw))()
+        # check), and seats on several plans leave it unset.
+        ns = lambda **kw: type("A", (), dict({"fold": "t.md", "fold_alias": "a", "fold_effort": "medium"}, **kw))()
         seats = [{"label": "a", "plan": "anthropic-secondary"}, {"label": "b", "plan": "anthropic-secondary"}]
-        self.assertEqual(fanout.fold_payer(ns(), seats), "anthropic-secondary")
-        self.assertNotIn("plan", fanout.fold_probe(ns(), seats))
-        self.assertEqual(fanout.fold_probe(ns(fold_plan="go"), seats).get("plan"), "go")
+        self.assertEqual(panel.fold_payer(ns(), seats), "anthropic-secondary")
+        self.assertNotIn("plan", panel.fold_probe(ns(), seats))
         mixed = seats + [{"label": "c", "plan": "go"}]
-        self.assertNotIn("plan", fanout.fold_probe(ns(), mixed))
-        self.assertIsNone(fanout.fold_payer(ns(), mixed))
-        self.assertNotIn("plan", fanout.fold_probe(ns(), [{"label": "d"}]))
-        self.assertIsNone(fanout.fold_payer(ns(), [{"label": "d"}]))
+        self.assertNotIn("plan", panel.fold_probe(ns(), mixed))
+        self.assertIsNone(panel.fold_payer(ns(), mixed))
+        self.assertNotIn("plan", panel.fold_probe(ns(), [{"label": "d"}]))
+        self.assertIsNone(panel.fold_payer(ns(), [{"label": "d"}]))
 
-    def test_the_author_job_keeps_its_paying_plan_when_its_workdir_changes(self):
-        self.run_fold({"one": [plan_finding(self.plans[0])]}, 1, extra=["--fold-plan", "anthropic-secondary"])
-        spec = self.specs["review-fold-1"]
-        self.assertEqual((spec["plan"], Path(spec["workdir"]).resolve()), ("anthropic-secondary", self.root))
+    def test_the_author_job_works_in_its_subject_root(self):
+        self.run_fold({"one": [plan_finding(self.plans[0])]}, 1)
+        self.assertEqual(Path(self.specs["review-fold-1"]["workdir"]).resolve(), self.root)
 
     def test_a_defaulted_seat_pays_the_plan_with_most_room_and_the_fold_takes_it_only_when_legal_for_it(self):
         data = {"transports": {"ta": {}, "ta-secondary": {"planOf": "ta"}, "tb": {}}, "models": [
             {"id": "m1", "alias": "m1", "transport": "ta"}, {"id": "m2", "alias": "m2", "transport": "ta"},
             {"id": "m3", "alias": "m3", "transport": "tb"}]}
-        ns = lambda **kw: type("A", (), dict({"fold": "t.md", "fold_alias": "m1", "fold_effort": "medium",
-                                              "fold_plan": None}, **kw))()
+        ns = lambda **kw: type("A", (), dict({"fold": "t.md", "fold_alias": "m1", "fold_effort": "medium"}, **kw))()
         defaulted = [{"label": "a", "alias": "m1"}, {"label": "b", "alias": "m2"}]
         rooms = {"ta": 0.2, "ta-secondary": 1.1}
         saved = fanout.plan_room
         fanout.plan_room = lambda t, d, r, n: {"transport": t, "room": rooms[t]}
         self.addCleanup(setattr, fanout, "plan_room", saved)
-        self.assertEqual(fanout.fold_payer(ns(), defaulted, data), "ta-secondary")
-        self.assertNotIn("plan", fanout.fold_probe(ns(), defaulted, data))
-        self.assertIsNone(fanout.fold_payer(ns(fold_alias="m3"), defaulted, data))
+        self.assertEqual(panel.fold_payer(ns(), defaulted, data), "ta-secondary")
+        self.assertNotIn("plan", panel.fold_probe(ns(), defaulted, data))
+        self.assertIsNone(panel.fold_payer(ns(fold_alias="m3"), defaulted, data))
         mixed = defaulted + [{"label": "c", "alias": "m1", "plan": "ta"}]
-        self.assertIsNone(fanout.fold_payer(ns(), mixed, data))
-        self.assertEqual(fanout.fold_payer(ns(), [{"label": "a", "alias": "m1", "plan": "ta-secondary"}],
+        self.assertIsNone(panel.fold_payer(ns(), mixed, data))
+        self.assertEqual(panel.fold_payer(ns(), [{"label": "a", "alias": "m1", "plan": "ta-secondary"}],
                                            data), "ta-secondary")
 
     def test_fold_arguments_are_checked_before_any_launch(self):
@@ -1029,18 +882,17 @@ class SidecarFoldCliTests(unittest.TestCase):
                 err = io.StringIO()
                 with patch.object(fanout, "run_jobs", side_effect=AssertionError("launched")), \
                         contextlib.redirect_stderr(err):
-                    args = [str(self.jobs), "--out-dir", str(self.out), "--review",
-                            "--fold", str(self.template), "--fold-alias", "any",
+                    args = [str(self.jobs), "--out-dir", str(self.out), "--fold", str(self.template), "--fold-alias", "any",
                             "--fold-effort", "medium", *self.subject_args(1), *extra]
                     with patch.object(fanout, "load_jobs", return_value=([
                             {"label": "one", "kind": "reviewer", "mandates": ["m"],
                              "contextFiles": [str(ROOT / ".claude/CLAUDE.md")], "mustRead": [CLAUDE_MD]}], None, None)):
-                        self.assertEqual(fanout.main(args), 2)
+                        self.assertEqual(panel.main(args), 2)
                 if label == "a retired --plan":
                     self.assertIn("--fold-subject", err.getvalue())
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(fanout.main([str(self.jobs), "--fold", str(self.template)]), 2)
-            self.assertEqual(fanout.main([str(self.jobs), "--review", "--ledger-stage", "plan-check"]), 2)
+            self.assertEqual(panel.main([str(self.jobs), "--fold", str(self.template)]), 2)
+            self.assertEqual(panel.main([str(self.jobs), "--ledger-stage", "plan-check"]), 2)
 
 
 if __name__ == "__main__":

@@ -64,14 +64,13 @@ def bash():
     return found if found and "system32" not in found.lower() else None
 
 
-def ps_pid_alive(pid, timeout=10):
-    """True or False for an MSYS pid through Git's `ps -p`, None when ps answered nothing (it complained, or printed
-    no header line). Raises OSError or SubprocessError when ps cannot run, so a caller picks its own fallback."""
-    r = subprocess.run([tool("ps"), "-p", str(pid)], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-    lines = r.stdout.splitlines()
-    if (r.returncode != 0 and r.stderr.strip()) or not lines:
-        return None
-    return any(ln.split()[:1] == [str(pid)] for ln in lines[1:])
+def require_bash():
+    """`bash()`, else a RuntimeError naming the fix, for a caller that must not fall back to WSL's shim."""
+    found = bash()
+    if found:
+        return found
+    raise RuntimeError("no Git Bash found and the only `bash` on PATH is the WSL shim, which does not share this "
+                       "user's HOME. Set CLAUDE_CODE_GIT_BASH_PATH to Git Bash.")
 
 
 _CMD_META = set('"&|<>^%!\r\n')
@@ -154,4 +153,3 @@ def release_user_regions():
     for proc in held:
         proc.kill()
         proc.wait()
-

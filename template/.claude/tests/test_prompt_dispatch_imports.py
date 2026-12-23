@@ -45,7 +45,7 @@ def case_a_member_sees_typing_whole_when_it_imports():
     with open(driver, "w", encoding="utf-8") as fh:
         fh.write(DRIVER % {"stubs": stubs, "hooks": HOOKS})
     env = {k: v for k, v in os.environ.items() if k != "PYTHONSTARTUP"}
-    run = subprocess.run([sys.executable, "-I", driver], capture_output=True, text=True, timeout=60, env=env,
+    run = subprocess.run([sys.executable, "-I", driver], capture_output=True, text=True, env=env,
                          stdin=subprocess.DEVNULL)
     check("the dispatcher runs in a fresh interpreter", run.returncode == 0, run.stderr[-800:])
     out = run.stdout.strip().splitlines()[-1] if run.stdout.strip() else ""

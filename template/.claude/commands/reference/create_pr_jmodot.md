@@ -45,7 +45,8 @@ A submodule pointer change means a Jmodot PR is required.
   ## Test plan
   - [x] <automated test count> unit/integration tests
   - [x] Full regression gate: <total>/0 (Logic: <n>, Integration: <n>, Sanity: <n>)
-  - [ ] Manual playtest for <subjective aspects>
+  - [ ] <the `Play list:` line; ticked when it reads played or not needed>
+  - Playtest entry: <the route; Gameplay/Mixed PRs only>
   ```
 - **UPDATE mode:** the cached Test plan stays verbatim like the Summary. Refresh its checkboxes only for items the new commits affect, and add a `Full regression rerun before merge` bullet when HSM, framework or public-API plumbing changed. The update body carries `<refreshed Test plan>` after the review-pass section.
 

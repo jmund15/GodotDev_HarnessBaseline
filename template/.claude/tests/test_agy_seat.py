@@ -11,6 +11,7 @@ shapes. The `run` cases spawn a stub process because stopping a live process tre
 """
 import copy
 import importlib.util
+import subprocess
 import json
 import os
 import re
@@ -33,6 +34,8 @@ FIXTURE_HOME = os.path.join(TMP, "home")
 MAIN = os.path.join(FIXTURE_HOME, "Work", "project")
 ROOT = os.path.join(MAIN, ".claude", "scratch", "agy_probe")
 SCOUT = ["Read", "Glob", "Grep"]
+
+from types import SimpleNamespace  # noqa: E402
 
 CASES = []
 
@@ -85,8 +88,16 @@ def with_tool(tool, path=None, state="DONE"):
     return joined(events)
 
 
-def parse(seat, stream, builtins=SCOUT, rc=0, roots=(ROOT,), schema=None, model="gemini-3.8-flash"):
-    return seat.parse(stream, model, rc, seat.allowed(builtins), list(roots), schema)
+def parse(seat, stream, builtins=SCOUT, rc=0, roots=(ROOT,), schema=None, model="gemini-3.8-flash", cell=None):
+    return seat.parse(stream, model, rc, seat.allowed(builtins), list(roots), schema, cell)
+
+
+def shaped(seat, resolved="Read,Glob,Bash,WebFetch", disallowed="WebFetch"):
+    """The job `Agy.shape` leaves for the call and the parse."""
+    job = SimpleNamespace(profile=dict(PROFILE, builtins=resolved.split(",")), disallowed=disallowed,
+                          workdir=ROOT, facts={})
+    seat.Agy().shape(job)
+    return job
 
 
 @case
@@ -101,64 +112,32 @@ PROFILE = {"kind": "scout", "builtins": ["Read", "Glob", "Bash"],
 
 
 @case
-def plan_answers_every_agy_launch_fact_in_one_call():
-    # The launcher read bin, granted, servers, settings, allowed and the seat's tool drops through six
-    # processes; one call answers them and the pieces stay the functions' own answers.
+def the_shaped_job_carries_the_kinds_settings_servers_and_what_the_seat_dropped():
     seat = load()
-    facts = seat.plan(seat.agy_bin(), resolved="Read,Glob,Bash,WebFetch", disallowed="WebFetch",
-                      profile=PROFILE)
+    job = shaped(seat)
     builtins = seat.granted(["Read", "Glob", "Bash", "WebFetch"], ["WebFetch"])
     servers = seat.granted_servers(PROFILE["mcpServers"])
-    prof = json.loads(facts["SC_TOOL_PROFILE"])
-    return (facts["SC_BIN"] == seat.agy_bin()
-            and json.loads(facts["AG_SETTINGS_JSON"]) == seat.settings(builtins, servers)
-            and facts["AG_SERVERS"] == ",".join(servers)
-            and prof["kind"] == "scout" and prof["mcpServers"] == [] and prof["mcpRegistrations"] == {}
-            and prof["seatDropped"] == {"mcpServers": PROFILE["mcpServers"], "tools": []}), str(facts)
+    return (job.agy_builtins == builtins and job.agy_servers == servers
+            and job.agy_settings == seat.settings(builtins, servers)
+            and job.profile["kind"] == "scout" and job.profile["mcpServers"] == []
+            and job.profile["mcpRegistrations"] == {}
+            and job.profile["seatDropped"] == {"mcpServers": PROFILE["mcpServers"], "tools": []}), str(vars(job))
 
 
 @case
-def plan_without_a_kind_reads_only_the_binary():
-    # `--check` parses no flags, so it has no tool profile to resolve: the same call still answers bin.
+def the_result_judges_the_stream_against_the_jobs_own_tools():
     seat = load()
-    facts = seat.plan(seat.agy_bin())
-    return list(facts) == ["SC_BIN"] and facts["SC_BIN"] == seat.agy_bin(), str(facts)
 
-
-@case
-def the_cli_plan_prints_a_block_the_launcher_sources():
-    import subprocess
-    out = subprocess.run([sys.executable, TOOL, "plan", "--resolved", "Read,Glob",
-                          "--profile", json.dumps(PROFILE)], capture_output=True, text=True, encoding="utf-8")
-    rows = out.stdout.splitlines()
-    return (out.returncode == 0 and bool(rows)
-            and all(re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", line) for line in rows)
-            and any(line.startswith("SC_BIN=") for line in rows)
-            and any(line.startswith("SC_TOOL_PROFILE=") for line in rows)), \
-        (out.stdout[-400:] + out.stderr[-400:])
-
-
-@case
-def the_cli_parse_computes_the_allowed_names_from_the_kind():
-    # `parse` used to take the allowed list from a second process; it now holds the same map
-    # (`allowed(granted(resolved, disallowed), servers)`), so a kind that lacks the stream's tool is
-    # still flagged out of profile.
-    import subprocess
-    stream = os.path.join(TMP, "stream.json")   # its completed call is read_file, inside ROOT
-    with open(stream, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text("stream.jsonl"))
-
-    def run(resolved):
-        got = subprocess.run([sys.executable, TOOL, "parse", "--stream", stream, "--model", "gemini-3.8-flash",
-                              "--rc", "0", "--resolved", resolved, "--servers", "", "--root", ROOT],
-                             capture_output=True, text=True, encoding="utf-8")
-        return got.returncode, (json.loads(got.stdout) if got.stdout.strip() else {})
-    read_rc, read_env = run("Read")
-    bash_rc, bash_env = run("Bash")
-    return (read_rc == 0 and read_env.get("is_error") is False and read_env.get("outsideProfile") == []
-            and bash_rc == 0 and bash_env.get("is_error") is True
-            and bash_env["outsideProfile"][0]["why"] == "not granted to this kind"), \
-        f"{read_env.get('outsideProfile')} {bash_env.get('outsideProfile')}"
+    def result(resolved):
+        job = shaped(seat, resolved)
+        job.schema, job.progress, job.limited, job.add_dirs, job.run_cwd = "", "", False, [], ROOT
+        job.facts = {"SC_UPSTREAM": "gemini-3.8-flash"}
+        code, output = seat.Agy().result(job, 0, text("stream.jsonl"))
+        return code, json.loads(output)
+    (read_code, read), (bash_code, bash) = result("Read"), result("Bash")
+    return (read_code == 0 and read["outsideProfile"] == []
+            and bash_code == 1 and bash["outsideProfile"][0]["why"] == "not granted to this kind"), \
+        f"{read['outsideProfile']} {bash['outsideProfile']}"
 
 
 @case
@@ -323,9 +302,9 @@ def a_read_of_the_runs_own_spilled_tool_output_is_inside():
         return "\n".join(json.dumps(r) for r in rows)
     own = os.path.join(brain, conv, ".system_generated", "steps", "31", "output.txt")
     other = os.path.join(brain, "00000000-0000-0000-0000-000000000000", ".system_generated", "steps", "1", "output.txt")
-    ok = seat.parse(stream("read_file", own), "m", 0, ["read_file", "write_file", "finish"], [ROOT])
-    foreign = seat.parse(stream("read_file", other), "m", 0, ["read_file", "finish"], [ROOT])
-    written = seat.parse(stream("write_file", own), "m", 0, ["read_file", "write_file", "finish"], [ROOT])
+    ok = seat.parse(stream("read_file", own), "m", 0, ["read_file", "write_file", "finish"], [ROOT], None, [])
+    foreign = seat.parse(stream("read_file", other), "m", 0, ["read_file", "finish"], [ROOT], None, [])
+    written = seat.parse(stream("write_file", own), "m", 0, ["read_file", "write_file", "finish"], [ROOT], None, [])
     return (ok["is_error"] is False and foreign["is_error"] is True and written["is_error"] is True), \
         f"{ok['outsideProfile']} {foreign['outsideProfile']} {written['outsideProfile']}"
 
@@ -368,18 +347,53 @@ def browser_and_notebook_calls_are_out_of_profile():
 
 
 @case
-def a_read_outside_the_root_is_out_of_profile():
+def a_finished_job_stands_whatever_it_read():
+    # 2026-12-22: a review ended SUCCESS with 13 findings and was thrown away for reading three reports its brief
+    # named, outside its root. No other client confines a job's reads, and the failure came after the run was paid for.
     env = parse(load(), with_tool("view_file", os.path.join(FIXTURE_HOME, "outside.txt")))
+    return not env["is_error"] and env["outsideProfile"] == [], str(env["outsideProfile"])
+
+
+@case
+def a_write_outside_the_root_fails_any_job():
+    env = parse(load(), with_tool("write_file", os.path.join(FIXTURE_HOME, "outside.txt")), builtins=["Read", "Write"])
     return env["is_error"] and env["outsideProfile"][0]["why"] == "outside the root", str(env["outsideProfile"])
 
 
 @case
-def a_read_in_a_sibling_worktree_is_out_of_profile():
+def a_bench_cell_may_read_its_staged_input_files_and_nothing_else_outside_its_root():
+    # The bench stages a cell's input beside its root, in a folder that also holds every sibling cell's answer, and
+    # names it in BENCH_ARM_INPUT_FILES. Outside a bench cell the list means nothing.
+    seat = load()
+    with tempfile.TemporaryDirectory() as tmp:
+        staged, sibling = os.path.join(tmp, "t4_input.md"), os.path.join(tmp, "ARM-OTHER.raw.json")
+        named = "|".join([os.path.join(tmp, "p.txt"), staged.replace(os.sep, "/")])
+        cell = seat.bench_inputs({"BENCH_ARM": "1", "BENCH_ARM_INPUT_FILES": named})
+
+        def failed(tool, path, cell=cell):
+            return parse(seat, with_tool(tool, path), builtins=["Read", "Glob", "Write"], cell=cell)["is_error"]
+        got = [failed("read_file", staged), failed("read_file", sibling), failed("read_file", tmp),
+               failed("write_file", staged),
+               failed("read_file", sibling, seat.bench_inputs({"BENCH_ARM_INPUT_FILES": named}))]
+    return got == [False, True, True, True, False], str(got)
+
+
+@case
+def a_write_into_a_sibling_worktree_is_out_of_profile():
     path = os.path.join(MAIN, ".claude", "worktrees", "other", "notes.md")
-    inside = parse(load(), with_tool("view_file", os.path.join(MAIN, "README.md")), roots=(MAIN,))
-    nested = parse(load(), with_tool("view_file", path), roots=(MAIN,))
+    author = ["Read", "Write"]
+    inside = parse(load(), with_tool("write_file", os.path.join(MAIN, "README.md")), builtins=author, roots=(MAIN,))
+    nested = parse(load(), with_tool("write_file", path), builtins=author, roots=(MAIN,))
     return (not inside["is_error"] and nested["is_error"]
             and nested["outsideProfile"][0].get("path") == path), f"{inside['outsideProfile']} {nested['outsideProfile']}"
+
+
+@case
+def a_relative_path_is_read_from_the_run_root_not_from_the_runners_folder():
+    seat, root = load(), os.path.join(FIXTURE_HOME, "elsewhere")
+    got = [parse(seat, with_tool("write_file", path), builtins=["Read", "Write"], roots=(root,))["outsideProfile"]
+           for path in ("notes.md", os.path.join("..", "escape.md"))]
+    return got[0] == [] and bool(got[1]), str(got)
 
 
 @case
@@ -432,7 +446,8 @@ def a_fenced_json_answer_is_structured_as_the_opencode_launcher_reads_it():
     events = lines("base.jsonl")
     events[-1]["result"]["response"] = '```json\n{"verdict": "ok"}\n```'
     got = parse(seat, joined(events), schema=schema)
-    return not got["is_error"] and got["structured_output"] == {"verdict": "ok"}, str(got)
+    return (not got["is_error"] and got["structured_output"] == {"verdict": "ok"}
+            and got["result"] == '{"verdict": "ok"}'), str(got)
 
 
 STUB = textwrap.dedent('''
@@ -445,8 +460,16 @@ STUB = textwrap.dedent('''
 ''')
 
 
+def run(seat, stream_path, argv, result_grace=None):
+    """(exit code, stopped tool) of `argv` under the seat's follower, as the runner reads them."""
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    stopped, errored = seat.follow(proc, stream_path, result_grace=result_grace)
+    proc.wait()
+    return (seat.ERRORED_RC if errored else proc.returncode), stopped
+
+
 def stub_run(seat, fixture, linger, grace=None):
-    """Run the stub through `seat.run`. `lingered` is whether the stub reached the end of its linger (it
+    """Run the stub through `seat.follow`. `lingered` is whether the stub reached the end of its linger (it
     writes a marker there), so a case orders the run's end before it without reading the clock."""
     script = os.path.join(TMP, "stub.py")
     with open(script, "w", encoding="utf-8", newline="\n") as fh:
@@ -455,8 +478,7 @@ def stub_run(seat, fixture, linger, grace=None):
     marker = stream + ".lingered"
     if os.path.exists(marker):
         os.remove(marker)
-    rc, stopped = seat.run(stream, [sys.executable, script, os.path.join(FIX, fixture), str(linger), marker],
-                           result_grace=grace)
+    rc, stopped = run(seat, stream, [sys.executable, script, os.path.join(FIX, fixture), str(linger), marker], grace)
     return rc, stopped, os.path.exists(marker), stream
 
 
@@ -465,7 +487,7 @@ def run_stops_the_process_at_an_ungoverned_tool_start():
     rc, stopped, lingered, stream = stub_run(load(), "deny_probe.jsonl", 60)
     with open(stream, encoding="utf-8") as fh:
         kept = fh.read()
-    return (rc == 86 and stopped == "schedule" and not lingered
+    return (rc != 0 and stopped == "schedule" and not lingered
             and '"schedule"' in kept), f"rc={rc} stopped={stopped} lingered={lingered}"
 
 
@@ -513,7 +535,7 @@ def run_ends_when_the_cli_exits_even_if_a_process_it_started_holds_the_pipe():
         fh.write(ORPHAN_STUB)
     stream = os.path.join(TMP, "orphan.out")
     ended = os.path.join(TMP, "orphan.ended")
-    rc, stopped = load().run(stream, [sys.executable, script, ended])
+    rc, stopped = run(load(), stream, [sys.executable, script, ended])
     waited = os.path.exists(ended)
     return rc == 0 and stopped is None and not waited, f"rc={rc} stopped={stopped} waited={waited}"
 
@@ -605,7 +627,7 @@ def the_error_grace_counts_silence_not_the_step_so_a_late_result_still_lands():
     with open(clock, "w") as fh:
         fh.write("0.0")
     seat.time = _StubClock(clock)
-    rc, stopped = seat.run(stream, [sys.executable, script, stream, clock], result_grace=2)
+    rc, stopped = run(seat, stream, [sys.executable, script, stream, clock], 2)
     with open(stream, encoding="utf-8") as fh:
         kept = fh.read()
     return (rc == seat.ERRORED_RC and stopped is None and '"event": "result"' in kept,
@@ -616,22 +638,6 @@ def the_error_grace_counts_silence_not_the_step_so_a_late_result_still_lands():
 def an_error_step_with_no_result_names_the_ending_in_the_envelope():
     env = parse(load(), text("error_stall.jsonl"))
     return env["is_error"] is True and env.get("stop_reason") == "terminal-error-step", str(env)
-
-
-@case
-def the_cli_prints_the_runs_settings():
-    import subprocess
-    s = subprocess.run([sys.executable, TOOL, "plan", "--resolved", "Read,Grep", "--profile", json.dumps(PROFILE)],
-                       capture_output=True, text=True, encoding="utf-8")
-    try:
-        settings = json.loads(next(line.split("=", 1)[1] for line in s.stdout.splitlines()
-                                   if line.startswith("AG_SETTINGS_JSON=")).strip("'"))
-        ok = (s.returncode == 0
-              and sorted(settings["permissions"]["allow"])
-              == sorted(["read_file(*)", "mcp(semantic-search/*)", "command(*)"]))
-    except (StopIteration, ValueError):
-        ok = False
-    return ok, (s.stdout + s.stderr)[-400:]
 
 
 @case

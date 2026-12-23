@@ -10,7 +10,7 @@ Attack → Payload (effects[]) → Combatant applies each → Results → Reacti
 ```
 
 - **Payload**: Container of effects to apply
-- **Effect**: Data struct that knows how to apply itself (damage, stun, etc.)
+- **Effect**: Object that knows how to apply itself (damage, stun, etc.)
 - **Result**: Snapshot of what happened (how much damage, what tags)
 - **Reaction**: Response to result (play animation, transition state)
 

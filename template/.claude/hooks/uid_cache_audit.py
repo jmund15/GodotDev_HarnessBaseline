@@ -49,7 +49,6 @@ CACHE = MAIN_REPO / ".godot" / "uid_cache.bin"
 # `ls-files` and `diff --cached` never list a file under it and no prefix row is needed.
 BACKFILL_EXCLUDE_PREFIXES = ("addons/",)
 
-B34_LOW = "abcdefghijklmnopqrstuvwxyz0123456789"  # godot: a-y=0-24, 0-8=25-33
 
 
 def id_to_text(uid: int) -> str:
@@ -124,33 +123,6 @@ def staged_new_files():
     """Files added to the index and absent from HEAD: the only files a header backfill may stamp."""
     return _git_run.run(["--no-optional-locks", "-C", str(REPO), "diff", "--cached", "--name-only",
                          "--diff-filter=A", "--", "*.tres", "*.tscn"], timeout=None).text.splitlines()
-
-
-def resolve_target_uid(tgt: str) -> str | None:
-    """The authoritative uid for a ref target, from any source the editor uses:
-    uid cache (registered), .import companion (imported assets), .cs.uid
-    companion (scripts, Jmodot submodule included). None = never registered.
-    """
-    if tgt.endswith((".png", ".jpg", ".svg", ".wav", ".ogg", ".ttf", ".glb", ".fbx",
-                     ".dae", ".obj", ".hdr", ".exr", ".webp", ".mp3", ".ogv")):
-        imp = REPO / (tgt + ".import")
-        if imp.exists():
-            t = imp.read_text(encoding="utf-8", errors="replace")
-            m = re.search(r'uid="(uid://[^"]+)"', t)
-            return m.group(1) if m else None
-    if tgt.endswith(".cs"):
-        comp = REPO / (tgt.removesuffix(".cs") + ".cs.uid")
-        if comp.exists():
-            return comp.read_text(encoding="utf-8", errors="replace").strip()
-    if tgt.endswith((".tres", ".tscn")):
-        tp = REPO / tgt
-        if tp.exists():
-            head = tp.read_text(encoding="utf-8", errors="replace").split("\n", 1)[0]
-            m = re.search(r'uid="(uid://[^"]+)"', head)
-            if m:
-                u = m.group(1)
-                return u if re.fullmatch(r"uid://[a-y0-8]+", u) else None
-    return None
 
 
 def audit(path_to_uid):

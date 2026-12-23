@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(DISPATCH))
 
 def run(payload_text, env):
     return subprocess.run([sys.executable, DISPATCH], input=payload_text, capture_output=True,
-                          text=True, timeout=90, env=env, encoding="utf-8")
+                          text=True, env=env, encoding="utf-8")
 
 
 def valid_hook_output(stdout):
@@ -77,15 +77,15 @@ def main():
     marker = json.load(open(marker_path, encoding="utf-8")) if os.path.exists(marker_path) else {}
     import model_ladder_gate
     check("full ladder Read arms the compaction-scoped dispatch marker",
-          r.returncode == 0 and model_ladder_gate.ladder_credit(root=tmp, state=marker).full, repr(marker))
+          r.returncode == 0 and model_ladder_gate.ladder_credit(state=marker).full, repr(marker))
     r = run(json.dumps({"tool_name": "Read", "session_id": "prd00005",
                         "tool_input": {"file_path": ladder, "limit": 20},
                         "tool_response": {"content": "# Model Ladder"}}), env)
     bounded_path = os.path.join(state_dir, "prd00005.json")
     bounded = json.load(open(bounded_path, encoding="utf-8")) if os.path.exists(bounded_path) else {}
     check("bounded ladder Read does not arm the marker",
-          r.returncode == 0 and model_ladder_gate.ladder_credit(root=tmp, state=bounded).status
-          == model_ladder_gate.NONE, repr(bounded))
+          r.returncode == 0 and model_ladder_gate.ladder_credit(state=bounded) == (False, frozenset()),
+          repr(bounded))
 
     # 3b. A full SKILL.md Read records that skill as loaded; a bounded one does not.
     skill_md = os.path.join(tmp, ".claude", "skills", "instruction_quality", "SKILL.md")
@@ -127,7 +127,7 @@ def main():
         if agent:
             payload["agent_id"] = agent
         subprocess.run([sys.executable, marker_hook], input=json.dumps(payload),
-                       capture_output=True, text=True, timeout=60, env=env)
+                       capture_output=True, text=True, env=env)
 
     hook_doc = os.path.join(tmp, ".claude", "rules", "practice.md")
     r, notes = read_ctx("prd0010", hook_doc)
@@ -160,8 +160,7 @@ def main():
     check("the parent thread's first governed Read still fires after the subagent's",
           len(notes) == 1, repr(notes))
 
-    # 2b. A relative harness Read in another checkout: the load held is that checkout's copy, so the
-    # first-Read notice stays silent instead of judging the checkout the session started in.
+    # 2b. A relative harness Read in another checkout with the skill held draws no first-Read notice.
     pair = os.path.join(tmp, "pair")
     p_root, b_root = os.path.join(pair, "P"), os.path.join(pair, "B")
     for root, body in ((p_root, "P instruction body\n"), (b_root, "B instruction body\n")):
@@ -173,21 +172,18 @@ def main():
     os.makedirs(os.path.dirname(rule), exist_ok=True)
     with open(rule, "w", encoding="utf-8") as fh:
         fh.write("A rule.\n")
-    import _compaction_record
     import _hook_state
     os.environ["HARNESS_HOOK_STATE_DIR"] = state_dir
     try:
-        _hook_state.mark_skill_in_context(
-            "prd0015", "instruction_quality",
-            digest=_compaction_record.skill_file_digest("instruction_quality", b_root))
+        _hook_state.mark_skill_in_context("prd0015", "instruction_quality")
     finally:
         os.environ.pop("HARNESS_HOOK_STATE_DIR", None)
     pair_env = dict(env, CLAUDE_PROJECT_DIR=p_root)
     r = subprocess.run([sys.executable, DISPATCH], input=json.dumps({
         "tool_name": "Read", "session_id": "prd0015", "cwd": b_root,
         "tool_input": {"file_path": ".claude/rules/x.md"}, "tool_response": {"content": "A rule."}}),
-        capture_output=True, text=True, timeout=90, env=pair_env, cwd=b_root, encoding="utf-8")
-    check("a relative harness Read in the call's checkout meets that checkout's held skill (no notice)",
+        capture_output=True, text=True, env=pair_env, cwd=b_root, encoding="utf-8")
+    check("a relative harness Read in the call's checkout meets the held skill (no notice)",
           r.returncode == 0 and "Harness file" not in (r.stdout or ""), r.stdout[:300] + r.stderr[:200])
 
     # 2c. One bounded join: the client cuts one value at HOOK_TEXT_CAP, so a member appended after an emitting

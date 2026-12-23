@@ -144,13 +144,13 @@ incrementally; `/worklog show` full-regenerates it when it drifts from the sourc
 
 Last synced: %s
 
-## Active (2)
+## Active
 
 ### Alpha
 %s
 - fix · 2 · Probe the runner retries a moved base instead of stopping
 
-## Ledger (1)
+## Ledger
 
 ### Delta
 - chore · 1 · Probe the queue repeat runs for four thin gaps [after: a board pick hinges on these cells]
@@ -186,12 +186,12 @@ M2 = """# Worklog Titles
 
 Last synced: %s
 
-## Active (1)
+## Active
 
 ### Other
 - chore · 2 · Apply the board sweep
 
-## Ledger (1)
+## Ledger
 
 ### Delta
 - chore · 1 · Probe the queue repeat runs for four thin gaps [after: a board pick hinges on these cells]
@@ -225,7 +225,7 @@ M3 = """# Worklog Titles
 
 Last synced: %s
 
-## Active (2)
+## Active
 
 ### Alpha
 - design · 4 · Run the probe models through a sibling transport [after: the owner runs `probe login`] [quick-win]
@@ -295,7 +295,7 @@ Derived mirror of Obsidian `Claude/TODO/Worklog.md`. Do not hand-edit.
 
 Last synced: %s
 
-## Active (2)
+## Active
 
 ### Alpha
 - fix · 2 · %s
@@ -303,7 +303,7 @@ Last synced: %s
 ### Beta / Gamma
 - debug · 3 · %s
 
-## Ledger (1)
+## Ledger
 
 ### Delta
 - chore · 1 · %s [after: %s]
@@ -376,9 +376,8 @@ check("exact: XLINE is the last line of its domain section", ar == A1.replace(
 mi = read(p, "worklog-titles.md")
 check("exact: mirror line gone", MIRROR_LINE + "\n" not in mi)
 check("exact: mirror Last synced bumped", "Last synced: %s" % TODAY in mi)
-check("exact: mirror Active count decremented", "## Active (1)" in mi)
 expected_mi = (M1.replace("Last synced: " + OLD, "Last synced: " + TODAY)
-               .replace(MIRROR_LINE + "\n", "").replace("## Active (2)", "## Active (1)"))
+               .replace(MIRROR_LINE + "\n", ""))
 check("exact: every other mirror byte unchanged", mi == expected_mi)
 
 # --- every optional sub-bullet leaves with the block ---
@@ -402,7 +401,6 @@ check("last item: other domain heading stays", "### Delta" in wl)
 mi = read(p, "worklog-titles.md")
 check("last item: mirror category heading gone", "### Other" not in mi)
 check("last item: mirror ledger heading stays", "### Delta" in mi)
-check("last item: mirror Active count decremented", "## Active (0)" in mi)
 ar = read(p, "Worklog-Archive.md")
 new_x = "- [x] `chore` · scope `2` · Apply the board sweep (completed %s, abc1234)" % TODAY
 check("missing archive domain: new section appended",
@@ -498,10 +496,9 @@ check("add active: block is the first block of its domain", wl == expected_wl, w
 check("add active: item date is the add date", "added %s" % TODAY in wl)
 check("add active: archive untouched", read(p, "Worklog-Archive.md") == A1)
 mi = read(p, "worklog-titles.md")
-expected_mi = (M4.replace("## Active (2)", "## Active (3)", 1)
-               .replace("### Alpha\n", "### Alpha\n- chore · 1 · " + T1 + "\n", 1)
+expected_mi = (M4.replace("### Alpha\n", "### Alpha\n- chore · 1 · " + T1 + "\n", 1)
                .replace("Last synced: " + OLD, "Last synced: " + TODAY))
-check("add active: mirror line and count, every other byte unchanged", mi == expected_mi, mi[:600])
+check("add active: mirror line, every other byte unchanged", mi == expected_mi, mi[:600])
 check("add active: history not created", not (p / "history.jsonl").exists())
 
 # --- every optional field ---
@@ -542,7 +539,6 @@ check("add ledger: not in Active", T3 not in wl.split("## Active\n", 1)[1].split
 check("add ledger: When line records the condition", "  - When: after the probe lands\n" in wl)
 mi = read(p, "worklog-titles.md")
 check("add ledger: mirror suffix", T3 in mi and "after: the probe lands" in mi, mi[-400:])
-check("add ledger: ledger count bumped", "## Ledger (2)" in mi and "## Active (2)" in mi)
 check("add ledger: Last synced bumped", "Last synced: %s" % TODAY in mi)
 
 # --- Future Scope: existing sub-heading ---
@@ -585,7 +581,6 @@ check("add new domain: heading ends ## Active, just before ## Ledger",
 mi = read(p, "worklog-titles.md")
 check("add new domain: mirror category appended at the end of Active",
       "### Other\n- chore · 1 · " + T6 + "\n\n## Ledger" in mi, mi[:900])
-check("add new domain: mirror Active count bumped", "## Active (3)" in mi)
 
 # --- a domain is accepted in the table's short form, and the heading keeps the long form ---
 T7 = "Probe the short domain spelling"

@@ -89,11 +89,6 @@ def main():
              "go": reading("go", 30, 6.3 / 7),
              "codex": reading("codex", 77, 5.1 / 7)}
     data = registry(["anthropic", "go", "codex"], pay=("deepseek",))
-    absent = registry(["anthropic", "go", "codex"], pay=())
-    absent["transports"]["anthropic"]["launcher"] = ".claude/scripts/anthropic_sidecar.sh"
-    absent["transports"]["go"]["launcher"] = ".claude/scripts/absent_planted_sidecar.sh"
-    case("a plan whose launcher file is absent is not a live plan; a present or unregistered one is",
-         pb.plan_quota_transports(absent) == ["anthropic", "codex"], repr(pb.plan_quota_transports(absent)))
     got = pb.pick("executor", "anthropic", data=data, read=reader(today), now=NOW)
     rooms = {r["transport"]: r.get("room") for r in got.get("ranked") or []}
     case("today's readings pick anthropic at room 0.90",
@@ -346,7 +341,7 @@ def main():
                    "unusedAtReset": {"pct": 20, "basis": "recent", "daysLeft": 2}}
         even = {"transport": "even", "room": 9.0,
                 "unusedAtReset": {"pct": 0.4, "basis": "average", "daysLeft": 1}}
-        case("among plans whose quota will expire, the most weekly room ranks first, not the earliest reset",
+        case("among plans whose quota will expire, the larger forecast unused share ranks first, not the earliest reset",
              max([slow, earlier, even], key=pb.pick_key)["transport"] == "slow",
              repr([pb.pick_key(r) for r in (slow, earlier, even)]))
         primary = {"transport": "anthropic", "room": 1.21,
@@ -358,16 +353,40 @@ def main():
              repr([pb.pick_key(r) for r in (primary, secondary)]))
         near = {"transport": "near", "room": 8.4,
                 "unusedAtReset": {"pct": 10, "basis": "recent", "daysLeft": 0.08}}
-        case("a near reset with quota left still ranks first, since its room is high",
-             max([near, secondary], key=pb.pick_key)["transport"] == "near",
+        case("a plan forecast to waste most of its week outranks a near reset that wastes a small share, whatever its room",
+             max([near, secondary], key=pb.pick_key)["transport"] == "anthropic-secondary",
              repr([pb.pick_key(r) for r in (near, secondary)]))
+        twin = dict(secondary, transport="twin", room=1.9)
+        case("between equal forecast shares the plan with more room pays",
+             max([secondary, twin], key=pb.pick_key)["transport"] == "twin",
+             repr([pb.pick_key(r) for r in (secondary, twin)]))
+        idle_row = {"transport": "antigravity", "room": 1.0,
+                    "unusedAtReset": {"pct": 100.0, "basis": "idle", "daysLeft": 7.0}}
+        case("an idle plan (all of its allowance forecast unused) outranks a plan forecast to waste less",
+             max([secondary, primary, idle_row], key=pb.pick_key)["transport"] == "antigravity",
+             repr([pb.pick_key(r) for r in (secondary, primary, idle_row)]))
         no_forecast = {"transport": "ahead", "room": 1.8}
         forecast = {"transport": "behind", "room": 1.1,
                     "unusedAtReset": {"pct": 5, "basis": "recent", "daysLeft": 3}}
         case("a plan forecast to leave quota unused still outranks one with none, whatever its room",
              max([no_forecast, forecast], key=pb.pick_key)["transport"] == "behind",
              repr([pb.pick_key(r) for r in (no_forecast, forecast)]))
+        paced = {"transport": "paced", "room": 0.6, "unusedAtReset": {"pct": 0.0, "basis": "pace", "daysLeft": 4}}
+        case("a plan ahead of its pace never joins the forecast group",
+             pb.pick_key(paced)[:2] == pb.pick_key({"transport": "x", "room": 0.6})[:2]
+             and max([paced, forecast], key=pb.pick_key)["transport"] == "behind",
+             repr([pb.pick_key(r) for r in (paced, forecast)]))
         real_facts = pb.facts
+        pb.facts = lambda *a, **k: {"tiers": ["executor"],
+                                    "plans": [dict(no_forecast), dict(primary), dict(secondary), dict(idle_row)],
+                                    "payOptions": [], "capacities": {}}
+        try:
+            order = pb.pick("executor", "anthropic", now=NOW)
+        finally:
+            pb.facts = real_facts
+        case("pick ranks the idle plan, then the forecast plans by share, then the rest by room",
+             [r["transport"] for r in order["ranked"]]
+             == ["antigravity", "anthropic-secondary", "anthropic", "ahead"], repr(order["ranked"]))
         pb.facts = lambda *a, **k: {"tiers": ["executor"], "plans": [dict(no_forecast), dict(forecast)],
                                     "payOptions": [], "capacities": {}}
         try:
@@ -382,7 +401,7 @@ def main():
              max(plain, key=pb.pick_key)["transport"] == "b", repr(plain))
         case("pick_key ranks fitting plans only: it takes no placed count and has no overdrawn tier",
              "placed" not in inspect.signature(pb.pick_key).parameters
-             and pb.pick_key({"transport": "x", "headroom": 1.0, "room": 9.0}) == (1, 0, 9.0),
+             and pb.pick_key({"transport": "x", "headroom": 1.0, "room": 9.0})[:2] == (1, 0),
              repr(inspect.signature(pb.pick_key)))
 
     # A short window binds the pick: a plan with weekly room but a nearly spent 5-hour window
@@ -432,14 +451,16 @@ def main():
         row["quota"]["windows"].append({"name": "five_hour", "usedPercent": 0, "windowDurationMins": five})
         return row
 
+    # The comparator is forecast to waste less of its week (room 1.02, ~2% unused) than the near-reset plan (~28%),
+    # so the near-reset plan wins only while its short window demotes neither its forecast nor its room.
     for label, short in (("dormant", with_dormant), ("exactly even", lambda r: with_short(r, 50, 0.5))):
-        expiring = {"secondary": short(reading("secondary", 68, 32 / 568)), "codex": reading("codex", 29, 0.55)}
+        expiring = {"secondary": short(reading("secondary", 68, 32 / 568)), "codex": reading("codex", 40, 0.59)}
         got = pb.pick("executor", "anthropic", data=registry(["secondary", "codex"]), read=reader(expiring), now=NOW)
         sec = next((r for r in got.get("ranked") or [] if r["transport"] == "secondary"), {})
-        case("a plan at room 5.68 with a %s 5-hour window outranks a plan at 1.29" % label,
+        case("a plan at room 5.68 with a %s 5-hour window outranks a plan forecast to waste less" % label,
              got.get("transport") == "secondary" and round(got.get("room") or 0, 2) == 5.68
              and sec.get("binding") is None, repr(got))
-    below = {"secondary": with_short(reading("secondary", 68, 32 / 568), 70, 0.5), "codex": reading("codex", 29, 0.55)}
+    below = {"secondary": with_short(reading("secondary", 68, 32 / 568), 70, 0.5), "codex": reading("codex", 40, 0.59)}
     got = pb.pick("executor", "anthropic", data=registry(["secondary", "codex"]), read=reader(below), now=NOW)
     sec = next((r for r in got.get("ranked") or [] if r["transport"] == "secondary"), {})
     case("a 5-hour window below even pace keeps its plan's weekly rank",
@@ -451,13 +472,13 @@ def main():
     # under codex at 1.30, while its weekly share expired unused within hours).
     for label, used, short_room in (("0.98 at 58% used", 58, 0.98), ("0.994", 50, 0.994)):
         near = {"secondary": with_short(reading("secondary", 68, 32 / 587), used, (100 - used) / (100 * short_room)),
-                "codex": reading("codex", 35, 0.5)}
+                "codex": reading("codex", 40, 0.59)}
         got = pb.pick("executor", "anthropic", data=registry(["secondary", "codex"]), read=reader(near), now=NOW)
         sec = next((r for r in got.get("ranked") or [] if r["transport"] == "secondary"), {})
-        case("a plan at room 5.87 with a 5-hour room of %s outranks a plan at 1.30" % label,
+        case("a plan at room 5.87 with a 5-hour room of %s outranks a plan forecast to waste less" % label,
              got.get("transport") == "secondary" and round(got.get("room") or 0, 2) == 5.87
              and sec.get("binding") is None and "bound by" not in (got.get("reason") or ""), repr(got))
-    late = {"secondary": with_short(reading("secondary", 68, 32 / 587), 83, 0.2), "codex": reading("codex", 35, 0.5)}
+    late = {"secondary": with_short(reading("secondary", 68, 32 / 587), 83, 0.2), "codex": reading("codex", 40, 0.59)}
     got = pb.pick("executor", "anthropic", data=registry(["secondary", "codex"]), read=reader(late), now=NOW)
     sec = next((r for r in got.get("ranked") or [] if r["transport"] == "secondary"), {})
     case("a 5-hour window 83% used with an hour to reset keeps its plan's weekly rank",
@@ -466,6 +487,7 @@ def main():
 
     plan_cases(case)
     pace_cases(case)
+    idle_cases(case)
     drain_cases(case)
     credit_cases(case)
     facts_cases(case)
@@ -529,7 +551,7 @@ def cli_plan_case(case):
     env.pop("ANTHROPIC_BASE_URL", None)
     env.pop("CLAUDE_CODE_TRANSPORT", None)
     r = subprocess.run([sys.executable, TOOL, "pick", "executor", "--json"], capture_output=True,
-                       text=True, encoding="utf-8", timeout=120, env=env)
+                       text=True, encoding="utf-8", env=env)
     try:
         got = json.loads(r.stdout)
     except ValueError:
@@ -683,6 +705,58 @@ def pace_cases(case):
                                          for p in g.get("plans", [])]), text[:400])
     finally:
         pb._samples = saved
+
+
+def idle_cases(case):
+    """A window 0% used on a plan whose own samples show no use over the last day forecasts its whole allowance
+    unused: a start-on-use window (it reads 0% with a reset a full window away) loses the week it idles. A window
+    that just rolled on a plan that spent in the day before keeps no forecast."""
+    def rows(pairs, plan="antigravity", window="seven_day"):
+        return [{"plan": plan, "provider": plan, "window": window, "ts": float(t), "used": u,
+                 "resets_at": r} for t, u, r in pairs]
+
+    # Live shape (2026-12-21 samples): antigravity seven_day read 0% every ~37 minutes for a day, and each read
+    # moved its reset to a full week after the read.
+    start_on_use = {"name": "seven_day", "usedPercent": 0.0, "resetsAt": SAMPLE_NOW + WEEK_MIN * 60,
+                    "windowDurationMins": WEEK_MIN}
+    quiet = rows([(SAMPLE_NOW - 86000 + h * 2220, 0.0, SAMPLE_NOW - 86000 + h * 2220 + WEEK_MIN * 60)
+                  for h in range(39)])
+    got = pb.unused_at_reset("antigravity", start_on_use, SAMPLE_NOW, samples=quiet, windows=[start_on_use])
+    case("a start-on-use window at 0% on a plan idle all day forecasts its whole allowance unused",
+         got is not None and got.get("basis") == "idle" and pb.spare_pct(got) == 100, repr(got))
+    dormant = {"name": "seven_day", "usedPercent": 0.0, "resetsAt": None, "windowDurationMins": WEEK_MIN}
+    got = pb.unused_at_reset("antigravity-claude", dormant, SAMPLE_NOW, samples=[], windows=[dormant])
+    case("a dormant window (0% used, no reset) forecasts its whole allowance unused",
+         got is not None and got.get("basis") == "idle" and pb.spare_pct(got) == 100, repr(got))
+    rolled = dict(start_on_use, resetsAt=SAMPLE_NOW + WEEK_MIN * 60 - 600)
+    busy = rows([(SAMPLE_NOW - 86000 + h * 3600, 40.0 + h, SAMPLE_NOW - 600) for h in range(24)], plan="anthropic")
+    got = pb.unused_at_reset("anthropic", rolled, SAMPLE_NOW, samples=busy, windows=[rolled])
+    case("a window that just rolled on a plan that spent the day before has no forecast", got is None, repr(got))
+    got = pb.unused_at_reset("anthropic", rolled, SAMPLE_NOW, samples=[], windows=[rolled])
+    case("a window that just rolled on a plan with no samples has no forecast: no use is not observed",
+         got is None, repr(got))
+    other = rows([(t, u, r) for t, u, r in ((SAMPLE_NOW - 7200, 0.0, None), (SAMPLE_NOW - 600, 0.0, None))],
+                 plan="anthropic-secondary")
+    got = pb.unused_at_reset("anthropic", rolled, SAMPLE_NOW, samples=other, windows=[rolled])
+    case("another plan's idle samples never make this plan idle", got is None, repr(got))
+    fixed = dict(start_on_use, resetsAt=SAMPLE_NOW + WEEK_MIN * 60 - 5 * 3600)
+    still = rows([(SAMPLE_NOW - 86000 + h * 3600, 0.0, fixed["resetsAt"] - WEEK_MIN * 60 * (h < 19))
+                  for h in range(24)], plan="go")
+    got = pb.unused_at_reset("go", fixed, SAMPLE_NOW, samples=still, windows=[fixed])
+    case("a fixed window five hours in at 0% on a plan idle all day forecasts its whole allowance unused",
+         got is not None and got.get("basis") == "idle" and pb.spare_pct(got) == 100, repr(got))
+
+    saved = pb._samples
+    pb._samples = lambda: quiet
+    try:
+        row = pb.plan_room("antigravity", {}, reader({"antigravity": {
+            "status": "available", "quota": {"routingWindow": "seven_day", "windows": [start_on_use]}}}), SAMPLE_NOW)
+    finally:
+        pb._samples = saved
+    week_ahead = {"transport": "anthropic-secondary", "room": 1.6,
+                  "unusedAtReset": {"pct": 45.0, "basis": "recent", "daysLeft": 5.3}}
+    case("the idle plan's row outranks a plan forecast to leave 45% unused (12-16: anthropic-secondary paid instead)",
+         max([week_ahead, row], key=pb.pick_key)["transport"] == "antigravity", repr((row, pb.pick_key(row))))
 
 
 LEDGER_ROW = {"label": "plan-board-home", "transport": "anthropic-secondary", "costModel": "plan-quota",
@@ -1115,18 +1189,18 @@ def cli_case(case):
     env = dict(os.environ, PROVIDER_CAPACITY_CACHE=cache, CLAUDE_CODE_TRANSPORT="anthropic")
     env.pop("ANTHROPIC_BASE_URL", None)
     r = subprocess.run([sys.executable, TOOL, "room", "executor"], capture_output=True, text=True,
-                       encoding="utf-8", timeout=120, env=env)
+                       encoding="utf-8", env=env)
     crashed = r.returncode not in (0, 2) or "Traceback" in (r.stderr or "")
     case("CLI `room executor` is retired, exits 2 and names `for-role`", not crashed and r.returncode == 2
          and "retired" in r.stderr and "for-role" in r.stderr and not r.stdout.strip(),
          (r.stdout + r.stderr)[-400:])
     r = subprocess.run([sys.executable, TOOL, "room", "executor", "--json"], capture_output=True,
-                       text=True, encoding="utf-8", timeout=120, env=env)
+                       text=True, encoding="utf-8", env=env)
     case("CLI `room executor --json` is retired too, naming its `plansLow` replacement",
          r.returncode == 2 and "plansLow" in r.stderr and not r.stdout.strip(),
          (r.stdout + r.stderr)[-400:])
     r = subprocess.run([sys.executable, TOOL, "pick", "executor", "--json"], capture_output=True,
-                       text=True, encoding="utf-8", timeout=120, env=env)
+                       text=True, encoding="utf-8", env=env)
     try:
         got = json.loads(r.stdout)
     except ValueError:
@@ -1134,11 +1208,11 @@ def cli_case(case):
     case("CLI `pick executor --json` still serves a tool choosing a plan for a fixed row",
          got.get("transport") == "anthropic" and isinstance(got.get("ranked"), list), (r.stdout + r.stderr)[-400:])
     r = subprocess.run([sys.executable, TOOL, "pick", "executor"], capture_output=True, text=True,
-                       encoding="utf-8", timeout=120, env=env)
+                       encoding="utf-8", env=env)
     case("CLI `pick` without --json prints no pick for a reader", r.returncode == 2 and not r.stdout.strip(),
          (r.stdout + r.stderr)[-300:])
     r = subprocess.run([sys.executable, TOOL, "room", "bogus"], capture_output=True, text=True,
-                       encoding="utf-8", timeout=120, env=env)
+                       encoding="utf-8", env=env)
     case("CLI `room` names its replacement whatever the tier",
          r.returncode == 2 and "for-role" in r.stderr and "Traceback" not in r.stderr, r.stderr[-300:])
 
@@ -1255,8 +1329,7 @@ def retired_cli_cases(case):
     folder = tempfile.mkdtemp(prefix="retired_cli_")
     for argv, replacement in ((["lean", "architect"], "for-role <tier>"),
                               (["room", "architect"], "for-role")):
-        r = subprocess.run([sys.executable, TOOL, *argv], capture_output=True, text=True, encoding="utf-8",
-                           timeout=60, env=dict(os.environ, PROVIDER_CAPACITY_CACHE=os.path.join(folder, "none.json")))
+        r = subprocess.run([sys.executable, TOOL, *argv], capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, PROVIDER_CAPACITY_CACHE=os.path.join(folder, "none.json")))
         case("CLI `%s` exits 2 naming its replacement" % argv[0],
              r.returncode == 2 and "retired" in r.stderr and replacement in r.stderr
              and "Traceback" not in r.stderr, (r.stdout + r.stderr)[-300:])

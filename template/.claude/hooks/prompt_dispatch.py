@@ -3,8 +3,7 @@
 """
 Hook: UserPromptSubmit dispatcher. One process runs the CHAIN members concurrently.
 
-Replaces one hook command per member. `runaway_scan_reaper` keeps its own registration and is not
-a member. Each member stays a standalone script with its own main().
+Replaces one hook command per member. Each member stays a standalone script with its own main().
 
 Sub-hook contract (what a CHAIN member may assume and must guarantee):
   - The module is imported inside its own thread, so an import fault is that member's alone.
@@ -80,6 +79,7 @@ CHAIN = (
     ("task_goal_prompt", 10),
     ("budget_posture", 15),
     ("overnight_ask_guard", 5),
+    ("runaway_scan_reaper", 10),
     ("skill_load_marker", 5),
 )
 
@@ -94,6 +94,7 @@ AUDIENCE = {
     "task_goal_prompt": "any",           # the goal a wake's turn reports against; a wake is never typed
     "budget_posture": "owner",           # the quota line an orchestrating session reads before a fan-out
     "overnight_ask_guard": "owner",      # the owner's `/overnight off`; a delegate has no run to end
+    "runaway_scan_reaper": "any",        # an autonomous drive sends no typed prompt for hours
     "skill_load_marker": "any",          # records a typed `/name` skill load as state, text only for orchestration
 }
 

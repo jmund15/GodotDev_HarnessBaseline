@@ -1,6 +1,5 @@
 ---
 allowed-tools: Bash(bash:*), Bash(node:*), Bash(.claude/scripts/fetch_source.sh:*), Bash(python:*), Glob, Grep, Read, Write, Workflow, Skill, WebFetch, mcp__ai-worker__read_web, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs
-disable-model-invocation: true
 description: Answer listed external-fact questions with tiered citations and a version-keyed vault artifact.
 ---
 
@@ -36,7 +35,7 @@ Name the pages before dispatching, seeded from the P1 lists in `source_trust.md`
 
 ### Shape A — deterministic fetch, then digest
 
-Land the bytes first. A question the project's version-pinned local docs cache covers resolves against that cache, at the path and with the builder the stack sibling of `source_trust.md` names. Everything else goes through `.claude/scripts/fetch_source.sh --dir <scratch> <1d urls...>`, which writes the artifacts and the TSV manifest Phase 3 verifies against. Answer `QUESTIONS` by quoting the landed artifacts with bounded `Grep`/`Read`, in `source_trust.md`'s claim shape — `file` = the URL cited, `artifact` = the local path quoted from.
+Land the bytes first. A question the project's version-pinned local docs cache covers resolves against that cache, at the path and with the builder the stack sibling of `source_trust.md` names. Everything else goes through `.claude/scripts/fetch_source.sh --dir <scratch> <1c urls...>`, which writes the artifacts and the TSV manifest Phase 3 verifies against. Answer `QUESTIONS` by quoting the landed artifacts with bounded `Grep`/`Read`, in `source_trust.md`'s claim shape — `file` = the URL cited, `artifact` = the local path quoted from.
 
 Use `mcp__ai-worker__read_web(urls=[...], question=...)` when the answer needs cross-page synthesis. Consume its bounded answer and per-URL preflight; a summary is not a verbatim citation. The tool cannot write an arbitrary requested artifact. Preserve quotable page bytes through `fetch_source.sh` first.
 
@@ -54,7 +53,7 @@ The lenses are fan-out jobs, dispatched exactly as `/explore` Phase 2 does (`pre
 
 Consume the result per [`orchestrator_action_protocol.md`](agents/orchestrator_action_protocol.md) Step 1.5, except that Phase 3 step 1 rules UNCHECKED external claims.
 
-Write each resolved mandate below to its own scratchpad file and name it as the seat's `brief`. Each lens's `tier` is the model tier its pin serves (`orchestration` §5), not the source-class tier in the table. The CONTEXT file carries `QUESTIONS`, the 1d URL set, and the version pins (engine and runtime per `.claude/reference/project_stack.md`) — seeds, never caps.
+Write each resolved mandate below to its own scratchpad file and name it as the seat's `brief`. Each lens's `tier` is the model tier its pin serves (`orchestration` §5), not the source-class tier in the table. The CONTEXT file carries `QUESTIONS`, the 1c URL set, and the version pins (engine and runtime per `.claude/reference/project_stack.md`) — seeds, never caps.
 
 | Lens | Source class | Tier |
 |---|---|---|
@@ -72,7 +71,7 @@ You are res-official. You establish what the OFFICIAL documentation says about e
 **RULES: Do NOT use TodoWrite. End your final message with the claims object as one ```` ```json ```` fence, nothing else. Read `.claude/reference/source_trust.md` and follow it — every claim cites a fetched P1 URL in `file`, names the local path it was quoted from in `artifact` when one exists, quotes verbatim in `evidence`, and ends its `claim` text with `[P1]` plus the version. Never answer from memory; unfetched is a gap, not an inference.**
 
 ## Your Scope
-1. For each question, fetch the documentation that owns it: the version-pinned local docs cache where it covers the question (its path is in the stack sibling of `source_trust.md`), `mcp__plugin_context7_context7__query-docs` for a resolved library id, otherwise `.claude/scripts/fetch_source.sh <url>...` to land the bytes. `WebFetch` for a single page it cannot reach; `read_web` only when the answer needs synthesis across pages.
+1. For each question, fetch the documentation that owns it: the version-pinned local docs cache where it covers the question (its path is in the stack sibling of `source_trust.md`), `mcp__plugin_context7_context7__query-docs` for a resolved library id, otherwise `.claude/scripts/fetch_source.sh <url>...` to land the bytes. `WebFetch` for a single page it cannot reach.
 2. Quote the sentence that answers the question. If the page discusses the API but not the behavior asked about, that is `polarity: "unclear"` — silence in the docs is not permission to assume.
 3. Note deprecations and behavior changes across versions that touch the question.
 
@@ -136,7 +135,7 @@ You are res-field. You establish what practitioners REPORT — issues, proposals
 
 ## Phase 3: Verify & Record
 
-1. **Audit the citations.** Run `python .claude/tools/verify_claims.py <claims.json> --manifest <manifest.tsv>` over the Phase 2 fetch manifest. VERIFIED needs nothing further. **UNVERIFIED is escalate-and-read, never auto-gap** — a composed or cross-element quote fails a substring test exactly as a fabrication does, so open that artifact yourself and settle it. UNCHECKED (context7, WebSearch, no local artifact) has no machine verdict and is not a defect; it is never VERIFIED either (`reference/evidence_contract.md`). A citation that lands on a summary of the thing rather than the thing means the run failed at its one job — re-dispatch, do not report.
+1. **Audit the citations.** Run `python .claude/tools/verify_claims.py <claims.json> --manifest <manifest.tsv>` over the Phase 2 fetch manifest. VERIFIED proves the quote is in the fetched bytes, not that it supports the claim: read it at its source before acting on it. **UNVERIFIED is escalate-and-read, never auto-gap** — a composed or cross-element quote fails a substring test exactly as a fabrication does, so open that artifact yourself and settle it. UNCHECKED (context7, WebSearch, no local artifact) has no machine verdict and is not a defect; it is never VERIFIED either (`reference/evidence_contract.md`). A citation that lands on a summary of the thing rather than the thing means the run failed at its one job — re-dispatch, do not report.
 2. **Adjudicate contradictions.** Read both sides, settle first-party, and name the losing lens. Tier breaks the tie: a P1 quote beats any number of P3 reports, and a P3 that survives contradiction by P1 is a gap, not a winner.
 3. **Check the stopping criterion.** Every question in `QUESTIONS` is P1/P2-answered or recorded as a gap. An unanswered question that is neither is the failure this command exists to prevent.
 

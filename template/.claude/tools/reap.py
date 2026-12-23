@@ -34,11 +34,11 @@ beside the whole transcript. The tool reads no transcript for it, no stop verb, 
               refuses every stop and cannot prove a target unclaimed.
   never       a session host, an MCP server, a shared
               transport proxy, a codex.exe whose parent is ChatGPT.exe (the app runs it headless, with
-              no window). A registered pid, a claude/claude.exe image or the node-launched host row
+              no window), a terminal host (`TERMINAL_HOSTS`: one serves every window it draws).
+              A registered pid, a claude/claude.exe image or the node-launched host row
               (`host_kind`) is a seat only when its own environment carries SIDECAR_SEAT_LAUNCH_ID, which
               every harness launcher sets on its seat, and a host otherwise, an unreadable environment
-              included: a host is never a target, and the owner's word stops one through kill_guard's
-              HARNESS_ALLOW_KILL bypass. A proxy is shared when its EXECUTABLE (the image name, never argument text)
+              included: a host is never a target. A proxy is shared when its EXECUTABLE (the image name, never argument text)
               is claude-code-proxy and its environment carries no SIDECAR_LAUNCH_ID; a text-only shim is
               never a transport proxy.
               A never-kill member INSIDE a target's tree is spared and the rest of the tree dies;
@@ -60,10 +60,9 @@ beside the whole transcript. The tool reads no transcript for it, no stop verb, 
               Killing (or dry-running) a process that carries X and is not itself a dispatch server
               also kills every dispatch server carrying X that the ownership proof covers, printed as
               `KILLED <pid> ... (dispatch server of launch X)` (`DRY` under --dry-run).
-  launchers   a launcher of X is a live `*_sidecar.sh` bash that carries X, or that is an ancestor of the
-              target: a direct launch exports X after its own bash started, and an MSYS process's block
-              holds only what its native parent gave it, so only a fan-out's launchers carry it. One
-              carrying SIDECAR_SEAT_LAUNCH_ID=X runs inside the seat and is not its launcher.
+  launchers   a job's launcher is its own process, read from its environment (`runner_launch`): it carries
+              SIDECAR_LAUNCH_ID=X and not SIDECAR_SEAT_LAUNCH_ID=X, which everything its seat starts carries too.
+              A live launcher of X is such a process, a dispatch server aside.
   dead        `orphan` also reaches a process of ANOTHER session when it is not a launcher, its owning
   session     session (SIDECAR_PARENT_SESSION_ID, else CLAUDE_CODE_SESSION_ID) has no live host, and it
               has no live launcher (a launch id) or no live parent (none): nothing can consume its
@@ -87,30 +86,6 @@ beside the whole transcript. The tool reads no transcript for it, no stop verb, 
               a leftover: a live host's processes from before its `/clear` still carry the old id. One decider
               (`leftover_check`) serves this path, the stray path and the shell census.
   ledger      every kill (and every refusal) is appended to .claude/logs/reap_ledger.jsonl.
-
-    python3 .claude/tools/reap.py live-launch [--prompt <file>] [--label <name>] [--record <file>]
-                                              [--resume <sid>] [--self <winpid>] [--launch <id>] [--fanout <id>]
-
-The sidecar duplicate-launch scan (scripts/lib/sidecar_common.sh, tools/sidecar_fanout.py): every live
-launcher whose -f names <file> or whose -r is <sid>, and every seat child whose CLAUDE_CODE_SIDECAR_PROMPT_FILE
-is <file> or whose command line resumes <sid>, printed with its launch id, age and the reap command that
-stops it. A prompt match is a duplicate only for the same JOB when the caller names one: a launcher whose -l
-is <name> or whose -R is <file>, or a seat child whose CLAUDE_CODE_SIDECAR_LABEL is <name>. Jobs that share a
-brief under their own label and record (an A/B's arms) are not duplicates; with neither flag the prompt alone
-is the key, and a seat child carrying no label cannot be matched to a named job.
-Never a match: <winpid> with its ancestors and descendants, this scan's own ancestors, a process
-carrying launch <id>, a bash -c wrapper whose launcher's -R record's .pid names launch <id>, and a job of
-fan-out <id> (SIDECAR_FANOUT_ID; siblings share a brief by design). The record exemption covers only -c
-wrappers, never launcher or seat processes: a second launch reusing -R must still refuse.
-Exit 0 none, 3 at least one, 4 process table unreadable (a warning; the caller launches), 2 bad usage.
-
-    python3 .claude/tools/reap.py end-seat <launch id>
-
-A launcher's own stop of its ended seat (scripts/lib/sidecar_common.sh, after the terminal-result grace): every
-process carrying SIDECAR_SEAT_LAUNCH_ID=<launch id> dies, with a ledger row; never-kill members, dispatch servers
-and a nested launch's launcher (its own job) are spared with their subtrees. It finds the seat by tag, not by tree: a seat process whose Windows parent exited (claude.exe after
-the subshell that ran env) is outside every tree walk. Exit 0 none left, 1 a kill failed or the table is
-unreadable, 2 bad usage.
 
 The kill stops the target's verified tree member by member, deepest first (`taskkill /PID <pid> /F`, never `/T`,
 which walks reused OS parent pids; a child belongs to a parent only if the parent started no later). A launcher
@@ -149,10 +124,8 @@ import _win_processes  # noqa: E402
 from _win_path import drive_path, native_path  # noqa: E402
 
 LEDGER = REPO / ".claude" / "logs" / "reap_ledger.jsonl"
-STOPPED_LAUNCHES_KEY = "sidecar_stopped_launches"  # session hook state; watch_records.py reads it
 sys.path.insert(0, str(REPO / ".claude" / "tools"))
 import _logins  # noqa: E402
-import sidecar_argv  # noqa: E402
 import cli_usage  # noqa: E402
 
 PROJECTS_ROOT = Path(_logins.session_projects_dir())
@@ -206,33 +179,25 @@ NEVER_SIGNATURES = (
 # A Claude Code process is its image: the binary a launcher or a user starts. A running binary the auto-updater
 # renamed keeps its launch-time name in the process table, so no renamed form joins the set.
 CLAUDE_IMAGES = frozenset({"claude", "claude.exe"})
+TERMINAL_HOSTS = frozenset({"windowsterminal.exe", "openconsole.exe"})
 # The one text row: a client up to 2.1.112 runs the host as a node script (an npm install), and the image `node` is
 # every node process's. The script is the first argument not starting with `-`: `claude-code/cli.js` (the shim, either
 # separator) or a file named `claude` (the shebang). Deleted when no supported client runs the host through node.
 NODE_IMAGES = frozenset({"node", "node.exe"})
 NODE_HOST_SCRIPT = re.compile(r"(?:claude-code[\\/]cli\.js|(?:^|[\\/])claude)$", re.I)
-SEAT_RESUME = re.compile(r"--resume[=\s]+\"?([A-Za-z0-9_-]+)")
-LAUNCHER_SCRIPT = re.compile(r"[\w.-]*_sidecar\.sh\b", re.I)
 PROXY_IMAGE = re.compile(r"^claude-code-proxy[\w.-]*$", re.I)
 SHIM_SCRIPT = re.compile(r"text_only_shim\.py\b", re.I)
 NOHUP_PROXY = re.compile(r"claude-code-proxy[\w.-]*(?:\.exe)?\"?\s+serve\b", re.I)
 LAUNCH_ENV = b"SIDECAR_LAUNCH_ID="
 # Per-invocation caches (environment blocks, `ps -W`, the launch census); None outside main().
 _RUN = None
-# The launcher's -R takes ANY path (docs: "run-record path"), so the matcher must not demand a
-# suffix. 2026-09-18: it required ".record.json" while every real dispatch passed
-# "-R .claude/scratch/plancheck/rec_arch.json", so the record proof never ran and two hung sidecars
-# could not be reaped.
-RECORD_RE = re.compile(r"(?:-R|--record)\s+\"?([^\s\"]+)")
 SID_ENV = b"CLAUDE_CODE_SESSION_ID="
 # A sidecar launcher scrubs CLAUDE_* from its child and detaches it, so the child carries neither this
 # session's id nor its ancestry. The launcher tags the child with its parent session instead; a child
 # launched before the tag existed still names its prompt file, which this session's transcript launched.
 PARENT_ENV = b"SIDECAR_PARENT_SESSION_ID="
 PROMPT_ENV = b"CLAUDE_CODE_SIDECAR_PROMPT_FILE="
-LABEL_ENV = b"CLAUDE_CODE_SIDECAR_LABEL="
 SEAT_ENV = b"SIDECAR_SEAT_LAUNCH_ID="
-FANOUT_ENV = b"SIDECAR_FANOUT_ID="
 
 
 # ----------------------------------------------------------------- process table
@@ -492,7 +457,7 @@ def _claude_process(row):
 def host_kind(table, pid):
     """`host`, `seat` or None. A pid with a live registry row, a claude image or the node-launched host row is a
     SEAT only when its own environment carries SIDECAR_SEAT_LAUNCH_ID (every harness launcher sets it on its seat,
-    and `end-seat` reads the same fact), and a HOST otherwise: an unreadable environment included, since an
+    and `launch_scan.py end-seat` reads the same fact), and a HOST otherwise: an unreadable environment included, since an
     identity that cannot be read is never a target. The registry row's `kind` and `entrypoint` decide nothing."""
     row = table.get(pid)
     if row is None or not (pid in (registered_sessions(table) or {}) or _claude_process(row)):
@@ -508,13 +473,13 @@ def _host_reason(table, pid):
             "its script argument is the node-launched host row")
     lacks = ("its environment carries no SIDECAR_SEAT_LAUNCH_ID, which every harness seat has" if launch_block(pid)
              else "its environment cannot be read, so it cannot be shown to be a seat")
-    return ("a Claude Code session HOST (%s; %s); only the owner's word stops it, through `HARNESS_ALLOW_KILL=%d`"
-            % (made, lacks, pid))
+    return ("a Claude Code session HOST (%s; %s); the owner closes it"
+            % (made, lacks))
 
 
 def never_reason(row, table):
     """Why `row` is never a target, else None: a session host (`host_kind`), an MCP/LSP server, a transport
-    proxy, a codex.exe run by ChatGPT.exe. A harness seat (`host_kind` seat) is the thing the reaper stops.
+    proxy, a terminal host, a codex.exe run by ChatGPT.exe. A harness seat (`host_kind` seat) is the thing the reaper stops.
 
     A codex.exe is protected by its parent, which only the process table shows.
     """
@@ -523,11 +488,17 @@ def never_reason(row, table):
     image = (row.get("name") or "").lower()
     if mcp_interpreter(image):
         args = [t.strip('"') for t in re.findall(r'"[^"]*"|\S+', (row.get("cmd") or "").lower())[1:]]
-        if any(signature.search(arg) for signature in NEVER_SIGNATURES for arg in args):
+        if args[:1] == ["-m"]:
+            args = args[:2]  # the module is the program; what follows is its input, such as a test file's name
+        # A job's own process names the servers its seat gets; it is no server.
+        if (any(signature.search(arg) for signature in NEVER_SIGNATURES for arg in args)
+                and not runner_launch(row["pid"])):
             return "shared INFRA (an MCP/LSP server other sessions use)"
     if PROXY_IMAGE.match(row.get("name") or "") and not launch_of(row.get("pid")):
         return "a transport PROXY other sessions may route through (no SIDECAR_LAUNCH_ID)"
-    if (row.get("name") or "").lower() == "codex.exe" and any(
+    if image in TERMINAL_HOSTS:
+        return "a terminal host (every window or tab it draws is a session or the owner's shell); ask the owner to close it"
+    if image == "codex.exe" and any(
             (table[p].get("name") or "").lower() == "chatgpt.exe" for p in parents(table, row)):
         return "a codex.exe run by ChatGPT.exe"
     return None
@@ -744,7 +715,7 @@ def launch_environ(pid):
     """The block a launch id is read from: the process's PEB. SIDECAR_LAUNCH_ID is inherited at spawn, so
     the PEB holds it for an MSYS process a native one spawned, and the census reads every process, where
     environ_of's per-process bash spawn is too slow for a whole-table read. An MSYS process another MSYS
-    process exec'd (a launcher's snapshot re-exec) has a bare PEB; `_ids_block` reads its MSYS block."""
+    process exec'd has a bare PEB; a reader that needs its tags reads its MSYS block (`msys_environ`)."""
     return native_environ(pid)
 
 
@@ -764,23 +735,18 @@ def launch_of(pid):
     return _env_value(launch_block(pid), LAUNCH_ENV)
 
 
-def is_launcher(row):
-    """A bash running a `*_sidecar.sh` launcher, or a snapshot copy or fork of one."""
-    return (row.get("name") or "").lower().startswith("bash") and bool(LAUNCHER_SCRIPT.search(row.get("cmd") or ""))
+def runner_launch(pid):
+    """The launch id when `pid` is a delegated job's own process (module docstring, `launchers`), else None: the job's
+    facts are its process's own environment, never the name of the program that runs it."""
+    launch = launch_of(pid)
+    return launch if launch and _env_value(launch_block(pid), SEAT_ENV) != launch else None
 
 
 def launchers_of(table, launch, pid):
     """Live launchers of `launch` outside `pid`'s own subtree (module docstring, `launchers`)."""
     below = set(descendants(table, pid)) | {pid}
-    above = set(ancestors(table, pid))
-    out = []
-    for k in sorted(table):
-        if k in below or not is_launcher(table[k]):
-            continue
-        block = launch_block(k)
-        if k in above or (_env_value(block, LAUNCH_ENV) == launch and _env_value(block, SEAT_ENV) != launch):
-            out.append(k)
-    return out
+    return [k for k in launch_census(table).get(launch, [])
+            if k in table and k not in below and not is_server_image(table[k]) and runner_launch(k)]
 
 
 def session_registry_dirs():
@@ -896,12 +862,8 @@ def host_gone(sid):
         return False
 
 
-# What withheld a leftover proof, as data: a caller maps the code to its own label and never reads the text.
-CENSUS_LABEL = {"own": "own", "live": "other", "other-project": "other"}  # every other code: unknown (silent)
-
-
 def leftover_check(table, pid, sid, exclude=frozenset()):
-    """Return (proof, None) or (None, (code, reason)) for the explicit, stray and census routes.
+    """Return (proof, None) or (None, (code, reason)) for the explicit and stray routes.
 
     A known foreign project refuses; a missing transcript does not. A live parent alone does not block proof:
     the pane wrapper can outlive its owner."""
@@ -936,7 +898,7 @@ def leftover_check(table, pid, sid, exclude=frozenset()):
     owner_key = project_key_of_session(owner)
     if owner_key and mine and not same_project(owner_key, mine):
         return None, ("other-project", "its owner session %s belongs to another project (%s)" % (owner[:8], owner_key))
-    if is_launcher(table[pid]):
+    if runner_launch(pid) and not is_server_image(table[pid]):
         return None, ("launcher", "the target is a launcher, which is stopped as its own launch's orphan, never "
                                   "as a leftover")
     launch = launch_of(pid)
@@ -1039,6 +1001,23 @@ def launch_census(table):
     return census
 
 
+def _job_runs():
+    """(session, Run) for every job any session's index names."""
+    import job_state
+    return ((session, run) for session, _line, run in job_state.indexed_runs())
+
+
+def _same_process(row, run):
+    """True when the table row started no later than the journal stamped its pid; False when either cannot be read,
+    since a later start is another process on a reused pid."""
+    import job_state
+    try:
+        started = datetime.datetime.strptime(row.get("start") or "", "%Y-%m-%d %H:%M:%S").timestamp()
+    except ValueError:
+        return False
+    return bool(run.stamp) and started <= run.stamp + job_state.START_SLACK_S
+
+
 def ownership(table, pid, session_pid, sid):
     """Return (proof, None), (None, (code, reason)) or (None, None) when no session claims the target.
 
@@ -1084,18 +1063,14 @@ def ownership(table, pid, session_pid, sid):
     if prompt:
         return None, ("peer", "its sidecar prompt file %s was not launched by this session: a sidecar belongs to the "
                               "session that launched it, a DIFFERENT one" % os.path.basename(prompt))
-    # A record on disk is second-hand (a stale -R path can name us while the process is a peer's),
-    # so it is consulted only when the environment was unreadable.
-    cmd = table[pid].get("cmd") or ""
-    m = RECORD_RE.search(cmd)
-    if m and sid:
-        path = m.group(1)
-        named = _read_json(_resolve(path)).get("parentSessionId")
-        if named == sid:
-            return "its dispatch record %s names parentSessionId %s (this session)" % (os.path.basename(path), sid[:8]), None
-        if named:
-            return None, ("peer", "its dispatch record %s names a DIFFERENT parent session (%s)"
-                          % (os.path.basename(path), str(named)[:8]))
+    # A job's journal names its process, and the index holding its line names the session. Second-hand beside the
+    # process's own environment, so it is read only when that decided nothing.
+    owners = {session for session, run in _job_runs() if run.pid == pid and _same_process(table[pid], run)}
+    if owners and sid:
+        if sid in owners:
+            return "its job record is in this session's index (%s)" % sid[:8], None
+        return None, ("peer", "its job record is in a DIFFERENT session's index (%s)"
+                      % ", ".join(sorted(s[:8] for s in owners)))
     return None, None
 
 
@@ -1113,33 +1088,9 @@ def _same_path(a, b):
 
 
 def launched_prompt(sid, prompt):
-    """True when this session's transcript holds a sidecar launch whose -f resolves to `prompt`."""
-    transcript = session_transcript(sid)
-    if not transcript:
-        return False
-    sys.path.insert(0, str(REPO / ".claude" / "tools"))
-    import orchestration_metrics as om
-    import sidecar_argv
-    name = os.path.basename(prompt)
-    with open(transcript, encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            if name not in line or "_sidecar.sh" not in line:
-                continue
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            message = entry.get("message") if entry.get("type") == "assistant" else None
-            for item in (message or {}).get("content") or []:
-                command = (item.get("input") or {}).get("command") if isinstance(item, dict) else None
-                if item.get("type") != "tool_use" or not isinstance(command, str):
-                    continue
-                run_cwd, calls = om._resolved_launcher_calls(command, entry.get("cwd") or str(REPO))
-                for kind, _script, args in calls:
-                    value = sidecar_argv.sidecar_flags(args).get("f") if kind == "sidecar" else None
-                    if isinstance(value, str) and _same_path(os.path.join(run_cwd, value), prompt):
-                        return True
-    return False
+    """True when this session launched a job whose brief is `prompt`."""
+    import job_state
+    return any(line.get("brief") and _same_path(line["brief"], prompt) for line in job_state.book(sid).lines)
 
 
 def session_transcript(sid):
@@ -1161,7 +1112,7 @@ def orphan_evidence(table, pid):
             return False, "launch %s is still live: pid %d (%s)" % (launch, k, (table[k].get("cmd") or "")[:60])
         return True, "no launcher or seat child of launch %s is alive" % launch
     launch = launch_of(pid)
-    if launch and not is_launcher(row):
+    if launch and not runner_launch(pid):
         live = launchers_of(table, launch, pid)
         if live:
             k = live[0]
@@ -1234,17 +1185,14 @@ def record(entry):
 
 
 def remember_stop(sid, launch):
-    """Add `launch` to this session's `sidecar_stopped_launches`, so the session watcher reads the end of that
-    job as the session's own stop. Called only after a kill landed; a failed write warns and keeps the kill."""
+    """Write `launch` into this session's index as stopped, so its waits read the end of that job as the session's own
+    stop. Called only after a kill landed; a failed write warns and keeps the kill."""
     if not sid or launch == "unknown":
         return
-
-    def add(state):
-        launches = state.get(STOPPED_LAUNCHES_KEY) or []
-        if launch not in launches:
-            state[STOPPED_LAUNCHES_KEY] = (launches + [launch])[-50:]  # the sidecar_watchers cap
-    written, _ = _hook_state.update_json_locked(_hook_state.state_path(sid), add)
-    if not written:
+    import job_state
+    try:
+        job_state.append(sid, {"stopped": launch})
+    except OSError:
         print("WARN: could not record launch %s as stopped by this session; its end will wake the session" % launch)
 
 
@@ -1279,13 +1227,12 @@ def seats_of(table, session_pid, sid, tree, reason=None):
     launches = set()
     for k in tree:
         if k in table and not is_server_image(table[k]):
-            block = launch_block(k)
-            x = _env_value(_ids_block(k, block) if is_launcher(table[k]) else block, LAUNCH_ENV)
+            x = launch_of(k)
             if x and _env_value(launch_block(k), SEAT_ENV) != x:
                 launches.add(x)
     census = launch_census(table)
     found = {k: x for x in launches for k in census.get(x, [])
-             if k in table and k not in tree and not is_launcher(table[k]) and not is_server_image(table[k])
+             if k in table and k not in tree and not is_server_image(table[k])
              and _env_value(launch_block(k), SEAT_ENV) == x}
     out = []
     for k in sorted(found):
@@ -1371,203 +1318,9 @@ def main(argv=None, env=None):
         return _main(argv, env)
 
 
-def live_launches(table, prompt=None, resume=None, self_pid=None, launch=None, fanout=None, label=None, record=None):
-    """[(pid, what)] for each live launcher or seat child already running `prompt` as this job (`label` or
-    `record`; neither means the prompt alone) or resuming `resume` (module docstring, `live-launch`)."""
-    record = _resolve(record) if record else None
-    mine = {os.getpid()} | set(ancestors(table, os.getpid()))
-    if self_pid in table:
-        mine |= {self_pid} | set(ancestors(table, self_pid)) | set(descendants(table, self_pid))
-    hits = []
-    for pid in sorted(table):
-        row = table[pid]
-        if pid in mine:
-            continue
-        cmd = row.get("cmd") or ""
-        if is_launcher(row):
-            block = launch_block(pid)
-            flags = sidecar_argv.sidecar_flags(launcher_args(cmd))
-            path, session = flags.get("f"), flags.get("r")
-            theirs, their_record = flags.get("l"), flags.get("R")
-        elif host_kind(table, pid) == "seat":
-            block = launch_block(pid)  # the PEB read only for a candidate, never for every process
-            path = _env_value(block, PROMPT_ENV)
-            found = SEAT_RESUME.search(cmd)
-            session = found.group(1) if found else None
-            theirs, their_record = _env_value(block, LABEL_ENV), None
-        else:
-            continue
-        same_job = (not (label or record)
-                    or bool(label and theirs == label)
-                    or bool(record and their_record and _same_path(_resolve(their_record), record)))
-        if prompt and same_job and isinstance(path, str) and _same_path(_resolve(path), prompt):
-            what = "runs prompt %s" % path
-        elif resume and session == resume:
-            what = "resumes session %s" % resume
-        else:
-            continue
-        ids = _ids_block(pid, block)
-        if (launch and _env_value(ids, LAUNCH_ENV) == launch) or (fanout and _env_value(ids, FANOUT_ENV) == fanout):
-            continue
-        # Tool wrappers predate the id export; a reused record must not exempt an actual launcher.
-        if (launch and is_launcher(row) and re.match(r'^(?:"[^"]+"|\S+)\s+-c(?:\s|$)', cmd)
-                and _launch_label(table, pid) == launch):
-            continue
-        # The table is a snapshot taken seconds ago: a launcher's command-substitution fork carries the
-        # launcher's command line but exits within moments, and an exiting process's environment reads
-        # empty, so it would not show it a sibling. A process that has exited is no live launch.
-        if process_exited(pid, row.get("start")):
-            continue
-        hits.append((pid, what))
-    return hits
-
-
-def _ids_block(pid, block):
-    """`block` when it carries a launch id, else the process's MSYS block: a snapshot re-exec's PEB is bare
-    (launch_environ). Read only for a matching process, so the per-process bash spawn stays rare."""
-    if _env_value(block, LAUNCH_ENV) or _env_value(block, FANOUT_ENV):
-        return block
-    return msys_environ(pid) or block
-
-
-def launcher_args(cmd):
-    """The arguments after the `*_sidecar.sh` token of a launcher's command line."""
-    tokens = [tok.strip('"') for tok in re.findall(r'"[^"]*"|\S+', cmd or "")]
-    for index, tok in enumerate(tokens):
-        if LAUNCHER_SCRIPT.search(tok):
-            return tokens[index + 1:]
-    return []
-
-
-def _age(row):
-    try:
-        started = datetime.datetime.strptime(row.get("start") or "", "%Y-%m-%d %H:%M:%S")
-    except ValueError:
-        return "?"
-    minutes = max(0, int((datetime.datetime.now() - started).total_seconds() // 60))
-    return "%dm" % minutes if minutes < 120 else "%dh%02dm" % divmod(minutes, 60)
-
-
-def _launch_label(table, pid):
-    """The process's launch id, else the one its launcher's `-R` record names in `<record>.pid`."""
-    launch = launch_of(pid)
-    if launch or not is_launcher(table[pid]):
-        return launch or "unknown"
-    record = sidecar_argv.sidecar_flags(launcher_args(table[pid].get("cmd"))).get("R")
-    try:
-        with open(_resolve(record) + ".pid", encoding="utf-8", errors="replace") as fh:
-            found = re.findall(r"\blaunch=(\S+)", fh.read())
-    except (OSError, TypeError):
-        found = []
-    return found[-1] if found else "unknown"
-
-
-def describe_launches(table, hits):
-    """Each live PID with its launch id and age, then one reap command per process tree root."""
-    pids = [pid for pid, _ in hits]
-    lines = ["  pid=%d launch=%s age=%s %s (%s) :: %s" % (pid, _launch_label(table, pid), _age(table[pid]),
-                                                        table[pid].get("name"), what, (table[pid].get("cmd") or "")[:140])
-             for pid, what in hits]
-    roots = [pid for pid in pids if not any(a in pids for a in ancestors(table, pid))]
-    for pid in roots:
-        ok, _evidence = orphan_evidence(table, pid)
-        lines.append("  stop: python3 .claude/tools/reap.py %d%s" % (
-            pid, ' --reason orphan --why "a relaunch replaces this run"' if ok else ""))
-    return "\n".join(lines)
-
-
-def live_launch_main(argv):
-    ap = argparse.ArgumentParser(prog="reap.py live-launch")
-    ap.add_argument("--prompt")
-    ap.add_argument("--resume")
-    ap.add_argument("--self", type=int, dest="self_pid")
-    ap.add_argument("--launch")
-    ap.add_argument("--fanout")
-    ap.add_argument("--label")
-    ap.add_argument("--record")
-    args = ap.parse_args(argv)
-    if not args.prompt and not args.resume:
-        print("live-launch needs --prompt or --resume", file=sys.stderr)
-        return 2
-    table = snapshot()
-    if not table:
-        print("[sidecar] WARN: process table unreadable; the duplicate-launch check is skipped", file=sys.stderr)
-        return 4
-    # A tool's `bash -c` wrapper names this launch's command line; only the `ps -W` link shows it is an ancestor.
-    if links_unknown(table):
-        print("[sidecar] WARN: the ps -W link view is unreadable; the duplicate-launch check is skipped", file=sys.stderr)
-        return 4
-    hits = live_launches(table, args.prompt, args.resume, args.self_pid, args.launch, args.fanout,
-                         args.label, args.record)
-    if not hits:
-        return 0
-    subject = ("prompt %s%s" % (args.prompt, " as job %s" % (args.label or args.record) if args.label or args.record else "")
-               if args.prompt else "session %s" % args.resume)
-    print("DUPLICATE LAUNCH refused: a live launch already runs %s.\n%s\n"
-          "Stop the previous attempt's whole tree (fan-out driver, launchers, seat, servers), confirm none "
-          "remain, then relaunch." % (subject, describe_launches(table, hits)))
-    return 3
-
-
-def end_seat_main(argv, env=None):
-    """`end-seat <launch>` (module docstring): stop every process carrying SIDECAR_SEAT_LAUNCH_ID=<launch>.
-    The launcher runs it, so `env` holds the job id the launcher inherited; a seat member carrying another is a job
-    the seat detached on purpose (a bench roster, a nested launch's proxy) and outlives the seat."""
-    if len(argv) != 1 or not argv[0]:
-        print("usage: reap.py end-seat <launch id>", file=sys.stderr)
-        return 2
-    launch = argv[0]
-    table = snapshot()
-    if not table:
-        print("end-seat: the process table is unreadable", file=sys.stderr)
-        return 1
-    if links_unknown(table):
-        print("end-seat: the ps -W link view is unreadable, so the seat's tree cannot be bounded; nothing stopped",
-              file=sys.stderr)
-        return 1
-    if registered_sessions(table) is None:
-        why = (_RUN or {}).get("registry_error")
-        print("end-seat: the session registry is unreadable%s; nothing stopped" % (" (%s)" % why if why else ""),
-              file=sys.stderr)
-        return 1
-    seat = {p for p in table if _env_value(launch_block(p), SEAT_ENV) == launch}
-    killed, failed, spared = [], [], []
-    inherited = (os.environ if env is None else env).get("REAP_JOB_ID")
-
-    def own_job(pid):
-        block = launch_block(pid)
-        return (_env_value(block, b"REAP_JOB_ID=") not in (None, inherited)
-                or _env_value(block, LAUNCH_ENV) not in (None, launch))
-
-    def kept(row):  # shared infra, a dispatch server, or a nested launch (its own job, ended by its own launcher)
-        return bool(never_reason(row, table)) or is_server_image(row) or is_launcher(row)
-
-    roots = [p for p in seat if table[p].get("ppid") not in seat
-             or _starts_after(table[table[p]["ppid"]], table[p])]  # a reused number is no parent
-    for root in sorted(roots):
-        if kept(table[root]) or own_job(root):
-            spared.append(root)
-            continue
-        never = [m for m in descendants(table, root) if kept(table[m])]
-        k, f, s = kill_subtree_sparing_infra(table, root, never)
-        killed += k
-        failed += f
-        spared += s
-    if seat:
-        record({"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), "reason": "end-seat",
-                "launch": launch, "result": "kill-failed" if failed else "killed",
-                "killed": sorted(killed), "spared": sorted(spared)})
-    print("end-seat %s: killed %s; failed %s; spared %s" % (launch, sorted(killed), sorted(failed), sorted(spared)))
-    return 1 if failed else 0
-
-
 def _main(argv=None, env=None):
     env = os.environ if env is None else env
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] == "live-launch":
-        return live_launch_main(argv[1:])
-    if argv and argv[0] == "end-seat":
-        return end_seat_main(argv[1:], env)
     if argv and argv[0] in RETIRED_COMMANDS:
         print("REFUSED: `%s` is retired; %s" % (argv[0], RETIRED_COMMANDS[argv[0]]))
         return 2
@@ -1673,8 +1426,10 @@ def _main(argv=None, env=None):
             entry["result"] = "refused-unjustified"; record(entry); refused += 1
             continue
         base = {k: entry[k] for k in ("ts", "session", "reason", "why")}
-        # Read before the kill: a dead launcher's environment names no launch.
-        stop_launch = _launch_label(table, pid)
+        # Read before the kill: a dead launcher's environment names no launch. A wrapper may hold no id of its own,
+        # where the job's runner it started does.
+        stop_launch = launch_of(pid) or next((found for k in children_of(table).get(pid, [])
+                                              if (found := runner_launch(k))), "unknown")
         strays = launch_strays(table, pid, session_pid, sid, tree, args.reason)
         if args.dry_run:
             print("DRY %s\n   owned: %s\n   %s: %s\n   tree: %s" % (head, proof, args.reason or "default", evidence, tree))

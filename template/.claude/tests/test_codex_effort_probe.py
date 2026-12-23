@@ -155,7 +155,7 @@ def c_exit_parity():
         with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(src)
         codes.append(subprocess.run([sys.executable, tmp, *extra], env=env,
-                                    capture_output=True, text=True, timeout=30).returncode)
+                                    capture_output=True, text=True).returncode)
     return codes == [3, 3]
 
 
@@ -168,7 +168,7 @@ def c_actionable():
     tmp = os.path.join(root, "probe_copy.py")
     with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(src)
-    out = subprocess.run([sys.executable, tmp], capture_output=True, text=True, timeout=30,
+    out = subprocess.run([sys.executable, tmp], capture_output=True, text=True,
                          env=dict(os.environ, PYTHONIOENCODING="utf-8"))
     t = out.stdout
     return ("CCP_CODEX_EFFORT" in t and "CCP_TRAFFIC_LOG=1" in t and "CCP_CODEX_MODEL" in t

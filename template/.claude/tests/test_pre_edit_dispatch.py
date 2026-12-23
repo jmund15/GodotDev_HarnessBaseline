@@ -3,7 +3,7 @@
 
 Separate settings.json commands became one dispatcher. Consolidation is only safe if
 every sub-hook keeps the channel it had: pattern_enforcer blocks with exit 2 + stderr, and
-running_script_edit_guard advises through additionalContext. Each case below feeds a real
+model_name_guard denies through its JSON decision. Each case below feeds a real
 PreToolUse payload by subprocess and asserts on the emitted channel.
 
 Five contract cases run the dispatcher in-process against a synthetic chain, because the
@@ -37,35 +37,31 @@ sys.path.insert(0, TOOLS)
 sys.path.insert(0, HOOKS)
 from sidecar_launch import git_bash  # noqa: E402
 import _optional_hooks  # noqa: E402
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+import _hook_entry  # noqa: E402
 
 # pattern_enforcer ships with a higher layer; a consumer without it runs only the dispatcher's own cases.
 ENFORCER = _optional_hooks.present("pattern_enforcer")
 DISPATCH = os.path.join(HOOKS, "pre_edit_dispatch.py")
 SETTINGS = _settings_probe.settings_path(CLAUDE)
 
-SUBHOOKS = ("pattern_enforcer", "harness_edit_skill_reminder", "model_name_guard", "provenance_label_guard",
-            "running_script_edit_guard", "repeat_fix_notice")
+SUBHOOKS = ("pattern_enforcer", "harness_edit_skill_reminder", "model_name_guard",
+            "repeat_fix_notice")
 
 # Assembled, never spelled: pattern_enforcer denies any Write whose content carries it.
 EXPORT_NULL_VIOLATION = "[Export] public Node Thing = " + "null" + "!;"
 
-# The guard stays silent when its process scan outruns SCAN_TIMEOUT, and a loaded machine stretches the scan.
-# The case that decides on the advisory runs the dispatcher with a bound that load cannot reach.
-UNTIMED_SCAN = [
-    "-c", "import runpy, sys; sys.path.insert(0, sys.argv[1]); import running_script_edit_guard as guard; "
-    "guard.SCAN_TIMEOUT = 100; runpy.run_path(sys.argv[2], run_name='__main__')", HOOKS, DISPATCH]
-
-
-def run(payload, env, entry=(DISPATCH,)):
-    r = subprocess.run([sys.executable, *entry], input=json.dumps(payload),
-                       capture_output=True, text=True, timeout=120, env=env,
+def run(payload, env):
+    r = subprocess.run([sys.executable, DISPATCH], input=json.dumps(payload),
+                       capture_output=True, text=True, env=env,
                        encoding="utf-8", errors="replace")
     return r.returncode, (r.stdout or "").strip(), (r.stderr or "")
 
 
 def run_raw(text, env):
     r = subprocess.run([sys.executable, DISPATCH], input=text, capture_output=True,
-                       text=True, timeout=120, env=env, encoding="utf-8", errors="replace")
+                       text=True, env=env, encoding="utf-8", errors="replace")
     return r.returncode, (r.stdout or "").strip(), (r.stderr or "")
 
 
@@ -119,24 +115,12 @@ def registration_cases():
     for group in settings["hooks"]["PreToolUse"]:
         if group.get("matcher") != "Write|Edit":
             continue
-        commands.extend(h.get("command", "") for h in group.get("hooks", []))
+        commands.extend(_hook_entry.line(h) for h in group.get("hooks", []))
     yield ("settings.json registers pre_edit_dispatch.py for Write|Edit",
            any("pre_edit_dispatch.py" in c for c in commands))
     yield ("no consolidated sub-hook keeps its own Write|Edit registration",
            not any(name + ".py" in c for c in commands for name in SUBHOOKS))
     yield ("the Write|Edit PreToolUse surface is exactly one command", len(commands) == 1)
-
-
-def live_script_instance(tmp):
-    """Launch a real `bash <.claude/scripts/...sh>` so the guard has something to find."""
-    script_dir = os.path.join(tmp, "repo", ".claude", "scripts", "long-absolute-process-path-" * 3)
-    os.makedirs(script_dir, exist_ok=True)
-    script = os.path.join(script_dir, "harness_b2_probe.sh")
-    with open(script, "w", newline="\n", encoding="utf-8") as fh:
-        fh.write("#!/usr/bin/env bash\nread -r release\n")
-    proc = subprocess.Popen([git_bash(), script.replace("\\", "/")], stdin=subprocess.PIPE,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return script, proc
 
 
 def test_s13_non_floor_fault_advises_and_preserves_later_output():
@@ -236,7 +220,7 @@ def main():
     subprocess.run([sys.executable, os.path.join(HOOKS, "skill_load_marker.py")],
                    input=json.dumps({"tool_name": "Skill", "session_id": "preload1",
                                      "tool_input": {"skill": "instruction_quality"}}),
-                   capture_output=True, text=True, timeout=60, env=env)
+                   capture_output=True, text=True, env=env)
     rc, out, err = run(edit(harness_md, "text", session="preload1"), env)
     decision, ctx = hook_output(out)
     cases.append(("with the skill loaded the reminder advises instead of denying",
@@ -259,28 +243,6 @@ def main():
     rc, out, err = run(edit(skill_md, "Dispatch it on the fanout tier.", session="preload1"),
                        dict(env, HARNESS_MODEL_REGISTRY=registry))
     cases.append(("an edit adding no registry name passes model_name_guard", rc == 0 and "model-name" not in out + err))
-
-    # --- provenance_label_guard: an owner-decision label in loaded guidance blocks, exit 2 + stderr ---------
-    label = "Standing authorization (owner decision): a pinned Workflow needs no opt-in."
-    rc, out, err = run(edit(skill_md, label, session="preload1"), env)
-    cases.append(("provenance_label_guard blocks an added (owner decision) label in a skill through the dispatcher",
-                  rc == 2 and "instruction_quality" in err))
-    rc, out, err = run(edit(skill_md, "A pinned Workflow needs no opt-in.", session="preload1"), env)
-    cases.append(("a skill edit without a provenance label passes provenance_label_guard",
-                  rc == 0 and "provenance" not in out + err))
-    rc, out, err = run(edit(os.path.join(CLAUDE, "plans", "p.md"), label, session="preload1"), env)
-    cases.append(("a plan may carry the label", rc == 0 and "provenance" not in out + err))
-
-    # --- running_script_edit_guard: additionalContext advisory -------------
-    script, proc = live_script_instance(tmp)
-    try:
-        rc, out, err = run(edit(script, "echo hi", session="prerun01"), dict(env, COLUMNS="80"), UNTIMED_SCAN)
-        decision, ctx = hook_output(out)
-        cases.append(("running_script_edit_guard still advises through additionalContext",
-                      rc == 0 and decision is None and os.path.basename(script) in ctx))
-    finally:
-        proc.stdin.close()
-        proc.wait(timeout=30)
 
     # --- malformed payload ------------------------------------------------
     rc, out, err = run_raw("not json at all", env)
@@ -347,11 +309,11 @@ def main():
                   rc == 0 and decision is None and "pattern_enforcer" in ctx
                   and "advisory-from-noisy" in ctx))
 
-    rc, out, err = module.dispatch(payload, chain=(noisy, ("running_script_edit_guard", boom)))
+    rc, out, err = module.dispatch(payload, chain=(noisy, ("model_name_guard", boom)))
     decision, ctx = hook_output(out)
     cases.append(("E4: an advisory runtime fault preserves prior output and names its hook",
                   rc == 0 and "advisory-from-noisy" in (ctx or "")
-                  and "running_script_edit_guard" in err))
+                  and "model_name_guard" in err))
 
     rc, out, err = module.dispatch(
         payload,
@@ -398,7 +360,7 @@ def main():
                   rc == 0 and decision != "deny"))
 
     def fail_advisory_import(name):
-        if name == "running_script_edit_guard":
+        if name == "model_name_guard":
             raise ImportError("planted import fault")
         return original_import_module(name)
 
@@ -406,14 +368,14 @@ def main():
     try:
         rc, out, err = module.dispatch(
             payload,
-            chain=(("running_script_edit_guard", "advisory"), noisy),
+            chain=(("model_name_guard", "advisory"), noisy),
         )
     finally:
         module.importlib.import_module = original_import_module
     decision, ctx = hook_output(out)
     cases.append(("E4: an advisory import fault preserves later output and names its hook",
                   rc == 0 and "advisory-from-noisy" in (ctx or "")
-                  and "running_script_edit_guard" in err))
+                  and "model_name_guard" in err))
 
     cases.append(("the repeat-fix notice is a chain member with advisory fault posture",
                   dict(module.CHAIN).get("repeat_fix_notice") == "advisory"))

@@ -4,13 +4,13 @@ Read at [`SKILL.md`](../SKILL.md) Step 5, once every design section is approved.
 
 ## Author Parts for the roadmap
 
-Decompose the design into Parts per the schema in [`_brainstorm_shared/common.md §6`](../../_brainstorm_shared/common.md). Each Part becomes a row in the topic-folder `roadmap.md` (created or updated by `/update_roadmap` in Step 8). Every architectural claim in the design body maps to exactly one of: {a Part on the roadmap, an explicit worklog deferral, abandoned with stated reason}.
+Decompose the design into Parts per the schema in [`_brainstorm_shared/roadmap_schema.md §6`](../../_brainstorm_shared/roadmap_schema.md). Each Part becomes a row in the topic-folder `roadmap.md` (created or updated by `/update_roadmap` in Step 8). Every architectural claim in the design body maps to exactly one of: {a Part on the roadmap, an explicit worklog deferral, abandoned with stated reason}.
 
 For each Part:
 
-- Set **State** per the [common.md §6.3 vocabulary](../../_brainstorm_shared/common.md) (see *Part-readiness gate* below).
+- Set **State** per the [roadmap_schema.md §6.3 vocabulary](../../_brainstorm_shared/roadmap_schema.md) (see *Part-readiness gate* below).
 - Enumerate **Deps** (other Parts; cross-folder via `../<folder>/roadmap.md#<part>`).
-- Provide **Trigger** per [common.md §6.10](../../_brainstorm_shared/common.md) (required for `*-pending` / `*-rework` / `workshop-pending` / `user-owned` States; content shape varies by State — see §6.10 sub-table).
+- Provide **Trigger** per [roadmap_triggers_mvp.md §6.10](../../_brainstorm_shared/roadmap_triggers_mvp.md) (required for `*-pending` / `*-rework` / `workshop-pending` / `user-owned` States; content shape varies by State — see §6.10 sub-table).
 - Set **Source** to the design-doc section that committed this Part.
 - Propose initial **Pos** from the Deps, per [`roadmap_schema.md`](../../_brainstorm_shared/roadmap_schema.md) §6.2 *Pos*.
 
@@ -23,7 +23,7 @@ For each Part:
 5. **Plan-pending cohesion litmus** — after the gate, scan any run of 3+ sequential `plan-pending` Parts and merge adjacent thin + tightly-coupled ones (the plan-tier mirror of the arch-pending consolidation litmus; counter-weight to the Compound-`+` split litmus).
 6. **Downstream-of-fork guard** — after the gate, drop speculative Parts whose shape depends on a `*-pending` sibling's un-decided output.
 7. **Single-concern-split guard** — a cleanup / migration / retirement spanning multiple Parts gets ONE named owner (or explicit sequencing); never leave a slice unowned for a "mechanical" downstream Part to propagate.
-8. **Trigger format** — populate Trigger per common.md §6.10 (content shape per State).
+8. **Trigger format** — populate Trigger per roadmap_triggers_mvp.md §6.10 (content shape per State).
 9. **Integration touch points** — for `plan-pending` Parts only, enumerate cross-subsystem call sites; a touch point that serves a behavior other than the Part's one forces a split or additional Socratic pass.
 10. **API + Test Pin** — for each `plan-pending` Part, write the actual class signatures (fields + key methods) and `[TestCase]` method names into the doc body BEFORE invoking `/update_roadmap`; if you can't, demote to `arch-rework`.
 
@@ -47,7 +47,7 @@ When a single cross-cutting concern — a cleanup, a migration, a retirement of 
 
 ## User-owned question (ask once per Part, BEFORE the 5-criterion gate runs)
 
-Is this Part's execution inherently user-domain (spatial design, manual content authoring, taste-driven tuning) such that no agent phase applies? Explicit yes → mark `user-owned` (per `_brainstorm_shared/common.md §6.3`), Trigger names the user deliverable, skip the 5-criterion gate (orthogonal). No → run the gate as normal. Hard-but-automatable stays `plan-pending`. Escape-hatch litmus: *"inherently user-domain"* (spatial, taste, manual authoring) ≠ *"hard for the agent right now"*.
+Is this Part's execution inherently user-domain (spatial design, manual content authoring, taste-driven tuning) such that no agent phase applies? Explicit yes → mark `user-owned` (per `_brainstorm_shared/roadmap_schema.md §6.3`), Trigger names the user deliverable, skip the 5-criterion gate (orthogonal). No → run the gate as normal. Hard-but-automatable stays `plan-pending`. Escape-hatch litmus: *"inherently user-domain"* (spatial, taste, manual authoring) ≠ *"hard for the agent right now"*.
 
 ## Part-readiness gate (when can a Part be authored with State=`plan-pending`?)
 
@@ -72,7 +72,7 @@ A Part may be marked `plan-pending` (ready for plan production + impl) only when
 
 The 0-2 case catches Parts masquerading as impl-ready when their open work is genuinely design. The 3-4 case is the most common "almost ready" state — a single open piece blocks promotion to `plan-pending`. A feel-fork whose answer shape cannot be stated is not a feel-fork; it stays `arch-pending` or `idea-pending`.
 
-**Trigger format safety-net.** `/update_roadmap` Step 3 emits soft warns for malformed Triggers across every State-category per the [common.md §6.10 sub-table](../../_brainstorm_shared/common.md). This catches standalone transitions and hand-edits that bypass this skill's authoring gate; in-skill authoring (procedural step 8 above) should produce conforming Triggers before the validator fires.
+**Trigger format safety-net.** `/update_roadmap` Step 3 emits soft warns for malformed Triggers across every State-category per the [roadmap_triggers_mvp.md §6.10 sub-table](../../_brainstorm_shared/roadmap_triggers_mvp.md). This catches standalone transitions and hand-edits that bypass this skill's authoring gate; in-skill authoring (procedural step 8 above) should produce conforming Triggers before the validator fires.
 
 **Iterative narrowing.** When a Part is marked `*-pending`, the next brainstorm session for that fork starts the narrowing pass. Stop-condition for the chain: clarifying questions feel forced, or proposed approaches differ only in cosmetic detail — at that point more brainstorming adds Socratic overhead without sharpening the design.
 
@@ -120,12 +120,12 @@ This sub-procedure is the enforcement teeth for the gate. The readiness gate's c
 
 If ALL THREE hold:
 1. The design produced **5 or more Parts**
-2. The target `roadmap.md` is a **top-level roadmap** (frontmatter has NO `parent-roadmap` field per common.md §5.1) — sub-roadmaps are forbidden from carrying MVPs per [common.md §6.11](../../_brainstorm_shared/common.md)
+2. The target `roadmap.md` is a **top-level roadmap** (frontmatter has NO `parent-roadmap` field per doc_conventions.md §5.1) — sub-roadmaps are forbidden from carrying MVPs per [roadmap_triggers_mvp.md §6.11](../../_brainstorm_shared/roadmap_triggers_mvp.md)
 3. The target roadmap has no `## MVP Checkpoints` section yet
 
 …surface the recommendation to the user as the last item in the Parts-approval message:
 
-> *"This brainstorm produced N Parts. Consider authoring MVP Checkpoints via `/mvp_plan` to frame them as playable milestones (per common.md §6.11). Skip if every Part's design-doc section already names its playtest moment."*
+> *"This brainstorm produced N Parts. Consider authoring MVP Checkpoints via `/mvp_plan` to frame them as playable milestones (per roadmap_triggers_mvp.md §6.11). Skip if every Part's design-doc section already names its playtest moment."*
 
 **Do NOT inline-author MVPs here.** Milestone-narrative thinking is a different cognitive mode than per-Part Socratic — separating it preserves Step 5's focus. The recommendation surfaces the option; the user invokes `/mvp_plan` after this brainstorm completes (or defers / declines). For roadmaps with 1-4 Parts, skip the recommendation — MVPs are usually redundant at that scale (the Parts themselves are the milestones). **For sub-roadmaps: never surface the recommendation** — sub-roadmap milestone narrative lives on the parent roadmap's MVPs which reference this sub-roadmap's Parts. If a sub-roadmap appears to need its own milestone framing, that's a signal the parent MVPs need expansion / refinement, not that the sub-roadmap should grow its own MVP section.
 
@@ -145,7 +145,7 @@ Refuse the premise and cite the rule. These rows live here because they arise wh
 | "This Part reaches into a subsystem for a second behavior, but the design is clear enough — mark it `plan-pending`" | The readiness gate's bounded-scope criterion asks whether every subsystem the Part touches serves the Part's one behavior, whatever the count. A subsystem serving another behavior is the canonical scope-creep failure mode. Either split the Part or run an additional Socratic pass — don't sneak it past the gate. |
 | "The design doc has a §5a-style 'recommended session grouping' — port those as the Part list" | Different axes. PR-cohesion groups for review narrative; readiness-gate sizes for impl-units. Author Parts fresh against the gate, item-by-item. A coherent PR may still be too big for one plan-and-build session. |
 | "Compound `+` name reads fine, no need to split" | Compound `+` is a split-candidate signal. When 4-of-N sequenced Parts carry `+` names, the porting axis is wrong — re-author against the gate. `Foundation + Refactor` is the canonical failure: bundling 4 unrelated workstreams under one plan-and-build session fails criterion 5 (bounded-scope). When in doubt, split. |
-| "Existing brainstorm doc predates current gate but I'll just `/update_roadmap` the existing Parts" | Pre-gate Parts need re-gating, not re-importing. See [`common.md §1.2`](../../_brainstorm_shared/common.md) (Stale-roadmap remediation) — the procedure re-runs this Part-authoring phase against the existing design body, then hands the fresh Part list to `/update_roadmap`. Parts inherit the wrong sizing axis silently otherwise. |
+| "Existing brainstorm doc predates current gate but I'll just `/update_roadmap` the existing Parts" | Pre-gate Parts need re-gating, not re-importing. See [`existing_doc_check.md §1.2`](../../_brainstorm_shared/existing_doc_check.md) (Stale-roadmap remediation) — the procedure re-runs this Part-authoring phase against the existing design body, then hands the fresh Part list to `/update_roadmap`. Parts inherit the wrong sizing axis silently otherwise. |
 | "I already know the inventory from grep, so I can pre-list the downstream Parts of the `arch-pending` session to save it work" | Subsystem grouping, file decomposition, and Part shape are the future session's call against ITS gate. Pre-listing pre-empts that decision and locks in inventory groupings (which often change once design questions are answered — e.g., subsystems merge if their patterns are identical). Push inventory into the `*-pending` Part's Trigger per the format spec; let the future session author Parts. |
 | "Each subsystem has its own open question about pattern X, so each gets its own `arch-pending` Part" | Shared higher-order shape ("pattern per class kind?", "injection per type family?", "lifecycle per X?") rolls up to ONE arch session producing a decision matrix. Per-subsystem `arch-pending` Parts pre-decide the matrix axis IS subsystem (when it might be per-class-kind, per-protocol, per-init-timing). Apply the *Arch-pending consolidation litmus* before authoring. |
 | "Type-surface layer decomposition is clean, so each layer earns its own `plan-pending` Part" | Clean dependency ordering ≠ right sizing. Layer-decomposition (data → builder → rules → config → seam → algorithm) front-loads thin declarative Parts before the one behavioral Part — each passes the readiness gate individually yet costs a full plan→TDD→review cycle for little code. Run the *Plan-pending cohesion litmus*: merge thin + tightly-coupled adjacent `plan-pending` Parts. Plan-tier mirror of the arch-pending consolidation litmus; counter-weight to Compound-`+`. |

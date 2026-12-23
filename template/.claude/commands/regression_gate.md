@@ -1,5 +1,5 @@
 ---
-description: Gate C# commits and merges or behavior-coupled Godot data changes
+description: Run and judge the full regression gate on a C# or behavior-coupled Godot data tree
 allowed-tools: Bash, Monitor
 ---
 
@@ -7,12 +7,11 @@ allowed-tools: Bash, Monitor
 
 Single source of truth for regression verification. Called by the main check and `/pr_pipeline`; also standalone. Rationale and non-negotiables: `change_control`. All mechanics live in `.claude/scripts/regression_gate.ps1`, whose header documents each invariant. **This file owns judgment only:** when the gate applies, failure adjudication, verdict rendering.
 
-**Phase order:** the gate holds the checkout through build and tests. After the build, a headless `--import` refreshes the cache (`IMPORT_GATE`). Sanity runs first, alone, as the GdUnit4 recompile pass; a red Sanity ends the gate `FAIL` before the pool. Logic and pending Integration batches then run in one held pool, headless. Logic runs as units (`LOGIC units=<n>`): `regression_gate.ps1` owns the partition (`$script:LogicGroups` plus `Logic_rest` for every test no group names). The gate prints one summed `SUITE Logic` line. A unit that ran no tests or hit the silent-skip signature makes Logic `INVALID`, and the sum is tiered against the baseline, so a test no unit ran cannot `PASS`; `[RequiresRenderer]` classes run windowed as `Render`, the one unit a locked desktop (`SESSION=LOCKED`) slows. §Retry policy owns retry eligibility. Every run writes its TRX under `TestResults/runs/gate-<runId>/`, printed as `TRX_DIR=<path>`; `python3 .claude/tools/test_profile.py <TRX_DIR>` lists the slowest tests.
+**Phase order:** the gate holds the checkout through build and tests. After the build, a headless `--import` refreshes the cache (`IMPORT_GATE`). Sanity runs first, alone, as the GdUnit4 recompile pass; a red Sanity ends the gate `FAIL` before the pool. Logic and pending Integration batches then run in one held pool, headless. Logic runs as units (`LOGIC units=<n>`): `regression_gate.ps1` owns the partition (`$script:LogicGroups` plus `Logic_rest` for every test no group names). The gate prints one summed `SUITE Logic` line. A unit that ran no tests or hit the silent-skip signature makes Logic `INVALID`, and the sum is tiered against the baseline, so a test no unit ran cannot `PASS`; `[RequiresRenderer]` classes run windowed as `Render`, with frames paced by the clock so a locked or powered-off screen does not slow them. §Retry policy owns retry eligibility. Every run writes its TRX under `TestResults/runs/gate-<runId>/`, printed as `TRX_DIR=<path>`; `python3 .claude/tools/test_profile.py <TRX_DIR>` lists the slowest tests.
 
 ## When Required
 
-- **Code commits:** any commit touching `.cs`, including comment- or whitespace-only edits. The cadence is `change_control` §Gate cadence's.
-- **Data commits with code coupling:** `.tres`/`.tscn` changes affecting Logic Domain behavior.
+A `.cs` tree (comment- and whitespace-only edits included), or a `.tres`/`.tscn` change affecting Logic Domain behavior, needs a full-gate verdict. The main check after the land gives it. Run it yourself only where `change_control` §Gate cadence says.
 
 ## When Exempt
 
@@ -44,7 +43,7 @@ It streams the stage lines and the finished-batch transitions with no repeat, th
 
 **The gate has no width knob.** `-Smoke`, `-SmokeImport`, `-Targeted` and `-SkipStatic` are deleted; the guard denies a stale invocation and names the replacement. Narrow runs use `run_test_suite.ps1 -Filter "<raw>"` or `verify.ps1 -Scope <domains>` under `change_control` §Gate cadence. These are different scripts under different verbs, so a narrow result cannot be mistaken for a gate verdict.
 
-**`DOCS`** blocks on XML-doc defects (`CS1587|CS1574|CS1734|CS1570|CS1572|CS1711|CS0419`, vendored trees excluded), parsed from the build the gate already runs — no second build. Scope is the XML-doc warnings emitted by the project build, not a changed-file filter. CS1587 on an `[Export]` is a silently-missing Inspector tooltip, not cosmetic. Full-tree sweep: `.claude/scripts/doc_warning_check.sh`. Doctrine: `rules/csharp_patterns.md` §Core Conventions.
+**`DOCS`** ends the gate `FAIL` on XML-doc defects (`CS1587|CS1574|CS1734|CS1570|CS1572|CS1711|CS0419`, vendored trees excluded), parsed from the build the gate already runs — no second build. The suites still run, so the verdict covers the tests too; each defect prints as `FAILED_TEST=DocComment:<file>:<code>`. Scope is the XML-doc warnings emitted by the project build, not a changed-file filter. CS1587 on an `[Export]` is a silently-missing Inspector tooltip, not cosmetic. Full-tree sweep: `.claude/scripts/doc_warning_check.sh`. Doctrine: `rules/csharp_patterns.md` §Core Conventions.
 
 ## Retry policy
 
@@ -67,7 +66,7 @@ Read [`regression_gate_reference.md`](reference/regression_gate_reference.md) §
 | Exit | Verdict | What it means / what you do |
 |---|---|---|
 | 0 | `PASS` | All tiers clear. `BASELINE action=lowered suite=<s> drop=<n> deleted=<removed> added=<added>` clears that suite's moderate-drop WARN: committed net test deletions explain the drop, and the gate wrote the baseline itself. Proceed; stage any baseline diff. |
-| 1 | `FAIL` | Real failures. Follow §Failure handling. |
+| 1 | `FAIL` | Real failures, a `DOCS` defect included. Follow §Failure handling. |
 | 2 | `INVALID` | Silent-skip signature or below the architectural floor. Untrustworthy results, **not** a regression signal — do not interpret counts; verify the affected surface per `change_control` §Gate cadence before any re-run. |
 | 3 | `WARN` | An unexplained count drop; baseline was not written. The gate lowers a clean drop of either size (WARN band or the smaller PARTIAL one) no greater than the net test attributes deleted in `updated_on_commit..HEAD`, with no failures, complete results and no uncommitted test changes. Integration lowering requires `COMPLETENESS=OK`; a below-baseline aggregate reports `SHORTFALL`, so that path cannot explain its deletion drop. Unreadable history or data-driven cases leave the drop unexplained. Investigate WARN. When committed deletions explain the drop, fix any counting or ratchet defect and re-verify. When a TRX test-name diff against the baseline run shows every real test present, fix the counter, correct the stored count to the real-test total with that diff as evidence, and re-verify without asking the user. Ask the user only to accept lost coverage (a real test missing, or a drop nothing explains); never otherwise lower the baseline by hand. Stamp handling is `change_control` §Stamp trust's. |
 | 4 | `BLOCKED` | Preflight, guard, or build red. Fix and re-run; `gate_last.md` carries each guard's remediation. |
@@ -116,42 +115,7 @@ A pre-existing failure does not waive that block. Record any approval and use `V
 
 ## Report verdict
 
-Two sections, both required.
-
-**7a. Test summary:**
-```
-Regression Gate: PASS
-  Logic:       N passed, 0 failed  (duration)    [delta since baseline]
-  Integration: N passed, 0 failed  (duration)    [delta since baseline]
-  Sanity:      N passed, 0 failed  (duration)    [delta since baseline]
-
-Baseline: Tests/regression_baseline.json (updated | unchanged)
-```
-Example deltas: `[+12]`, `[unchanged]`, `[-3 — drop acknowledged]`.
-
-**7b. Pre-Commit Checklist** (canonical format — also rendered by `/session_end` Phase 7 and `/pr_pipeline` Phase 3a):
-
-```
-## Pre-Commit Checklist
-
-[x] Logic suite: N passing, 0 failing  (Δ baseline: +X / -Y)
-[x] Integration suite: N passing, 0 failing  (Δ: +X / -Y)
-[x] Sanity suite: N passing, 0 failing  (Δ: +X / -Y)
-[x] No silent skips detected (no `GodotRuntimeExecutor failed` / `Connection timeout`)
-[x] No JmoLogger.Error fired during test runs
-[<state>] /session_audit admitted coverage, no critical parity findings
-[<state>] Refactor parity check (only required if files were deleted this session)
-
-Verdict: APPROVE | APPROVE WITH NOTES | REVISE
-```
-
-**Checkbox states:** `[x]` verified true this session · `[ ]` applicable but NOT yet verified (the agent runs the check; if blocked, name the constraint and retain the unverified state) · `[—]` not applicable this session. A suite item satisfied **via REUSE** marks `[x]`.
-
-**Row sources.** The suite rows come from the gate artifact (`gate_last.md`) and its `STATUS` lines. The review and parity rows come from the review ledger (`review_ledger.py rows --task <task id>`, or `--subject session:<id>` without a task):
-- **`/session_audit`:** read the width the close stated (`execution_depth.md` §Candidate width says what it weighs, the checked gate result included). `[—]` when the scope changed nothing; otherwise `[x]` when every admitted mandate is covered over the changed files' hashes with no critical parity finding, and `[ ]` when admitted coverage is missing or a critical parity finding stands. Check coverage with `review_ledger.py uncovered --files <changed paths> --mandates candidate,<each admitted lens name>`. Never admit a review just to fill this row.
-- **Refactor parity:** `[—]` unless `git diff --diff-filter=D` shows deletions this session; `[x]` when the ledger holds a covering `parity` row with no drops; `[ ]` when files were deleted and no such row exists.
-
-**Verdict mapping:** `APPROVE` — all items `[x]` or `[—]`. `APPROVE WITH NOTES` — all suite items `[x]`, advisory items `[ ]` acknowledged by the user. `REVISE` — any suite item failing, or a blocking test-related item `[ ]`.
+Report the `VERDICT=` line with the `SUITE` lines under it and any `BASELINE` change. A reused verdict is reported as §Reading the verdict's REUSE states.
 
 ## Rules
 

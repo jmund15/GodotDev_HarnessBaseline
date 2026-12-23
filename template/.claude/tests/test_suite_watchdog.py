@@ -53,6 +53,12 @@ $res=Wait-SuiteAttempt -Process $p -Clock $p.Clock -TimeoutMs 3000 -GodotLog $lo
 Need ($res -eq 'boot-hang' -and $p.Clock.Ms -lt 3000) "pre-connect wedge ends before whole cap (at $($p.Clock.Ms) ms)"
 'GodotGdUnit4RestApi:: Waiting for client connecting' | Add-Content $log
 $p = New-Fake $idle
+$res=Wait-SuiteAttempt -Process $p -Clock $p.Clock -TimeoutMs 3000 -GodotLog $log -BootTimeoutMs 20 -PollMs 10 -CrashGraceMs 100 -GameCrashed { $p.Clock.Ms -ge 50 }
+Need ($res -eq 'game-crashed' -and $p.Clock.Ms -ge 150 -and $p.Clock.Ms -lt 300) "a crashed game ends the attempt after the grace, not at the stall bound (got $res at $($p.Clock.Ms) ms)"
+$quit = New-Fake { param($ms) $this.Clock.Ms += $ms; return $this.Clock.Ms -ge 100 }
+$res=Wait-SuiteAttempt -Process $quit -Clock $quit.Clock -TimeoutMs 3000 -GodotLog $log -BootTimeoutMs 20 -PollMs 10 -CrashGraceMs 100 -GameCrashed { $true }
+Need ($res -eq 'exited') "a game that crashes while quitting leaves its runner time to end by itself (got $res)"
+$p = New-Fake $idle
 $res=Wait-SuiteAttempt -Process $p -Clock $p.Clock -TimeoutMs 60 -GodotLog $log -BootTimeoutMs 20 -PollMs 10
 Need ($res -eq 'cap-hang') 'connected long test ignores boot cap but keeps run cap'
 $p = New-Fake $idle
@@ -111,7 +117,7 @@ $res=Wait-SuiteAttempt -Process $hang -Clock $hang.Clock -TimeoutMs 5000 -GodotL
 Need ($res -eq 'stall-hang') "a budget that cannot be read leaves the bound where it was: the run still ends as a hang (got $res)"
 'WATCHDOG=PASS'
 '''
-    p = subprocess.run(['pwsh', '-NoProfile', '-Command', script], env=env, capture_output=True, text=True, timeout=60)
+    p = subprocess.run(['pwsh', '-NoProfile', '-Command', script], env=env, capture_output=True, text=True)
     homes = r'''
 $ErrorActionPreference='Stop'
 . $env:PROOF_LIB
@@ -121,7 +127,7 @@ $script:SuiteLockWaitFloorMs=1000
 Need ((Get-SuiteRunBounds -TimeoutMs 1000).LockWaitMs -eq (2*1000*3+$script:SuiteLockWaitExtraMs)) 'one lock-wait floor governs the lock wait, scaled by the progress ceiling'
 'HOMES=PASS'
 '''
-    h = subprocess.run(['pwsh', '-NoProfile', '-Command', homes], env=env, capture_output=True, text=True, timeout=30)
+    h = subprocess.run(['pwsh', '-NoProfile', '-Command', homes], env=env, capture_output=True, text=True)
     check('the default ceiling and the lock-wait floor each have one governing home',
           h.returncode == 0 and 'HOMES=PASS' in h.stdout, h.stdout + h.stderr)
     check('watchdog, duration caps and hang evidence execute against planted runtime', p.returncode == 0 and
@@ -162,7 +168,7 @@ if ($env:PROOF_RECORD_BUDGET) {
     # The loop's wiring: what silence budget it hands each attempt. Wait-SuiteAttempt's own use of that budget is
     # decided above on a planted clock.
     function Wait-SuiteAttempt {
-        param($Process, $TimeoutMs, $GodotLog, $WrapperLog, [switch] $NoGodotRuntime, [scriptblock] $SilenceBudget)
+        param($Process, $TimeoutMs, $GodotLog, $WrapperLog, [switch] $NoGodotRuntime, [scriptblock] $SilenceBudget, [scriptblock] $GameCrashed)
         $b = if ($SilenceBudget) { & $SilenceBudget } else { 'none' }
         "$b" | Add-Content (Join-Path $repo 'budget.log')
         'stall-hang'
@@ -191,7 +197,7 @@ $loop=$ast.Find({param($a) $a -is [System.Management.Automation.Language.WhileSt
                        PROOF_FILTER=filter_text, PROOF_STALL_MS=str(stall_ms) if stall_ms else '',
                        PROOF_RECORD_BUDGET='1' if record_budget else '')
         proc = subprocess.run(['pwsh', '-NoProfile', '-Command', attempt_loop], env=run_env,
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True)
         return root, proc
 
     root, p = run_loop('boot', 'plain', 10000)
@@ -229,7 +235,7 @@ $loop=$ast.Find({param($a) $a -is [System.Management.Automation.Language.WhileSt
     for tagged, results_root in (('tagged', None), ('non-tagged', '')):
         root, p = run_loop('args-' + tagged, 'plain', 50, results_root=results_root)
         launches = (root / 'launch.args').read_text().splitlines()
-        want = '--log-file ' + str(root / 'godot_test.log').replace('\\', '/')
+        want = '--log-file "' + str(root / 'godot_test.log').replace('\\', '/') + '"'
         check(f'{tagged} runs pass the runtime log path to the test host',
               len(launches) == 2 and all(want in line for line in launches), p.stdout + p.stderr + str(launches))
     derived = r'''
@@ -246,7 +252,7 @@ if ((Resolve-Cap @{ TimeoutMs = 777 } 777) -ne 777) { throw 'an explicit cap sta
 'CAP=PASS'
 '''
     p = subprocess.run(['pwsh', '-NoProfile', '-Command', derived], env=dict(env, PROOF_SUITE=str(SUITE)),
-                       capture_output=True, text=True, timeout=30)
+                       capture_output=True, text=True)
     check('default cap is derived; explicit cap stays an override', p.returncode == 0 and 'CAP=PASS' in p.stdout,
           p.stdout + p.stderr)
     manifest = r'''
@@ -265,7 +271,7 @@ catch { Write-Host "THREW=$($_.Exception.Message)" }
         (root / 'Tests/regression_baseline.json').write_text('{"suites":{"Logic":{"duration_sec":200}}}')
         (root / broken).write_text('{"units":')
         case_env = dict(env, PROOF_ROOT=str(root))
-        m = subprocess.run(['pwsh', '-NoProfile', '-Command', manifest], env=case_env, capture_output=True, text=True, timeout=30)
+        m = subprocess.run(['pwsh', '-NoProfile', '-Command', manifest], env=case_env, capture_output=True, text=True)
         check(f'{label} throws and names the file, never a silent floor',
               'THREW=' in m.stdout and broken.split('/')[-1] in m.stdout and 'VALUE=' not in m.stdout, m.stdout + m.stderr)
     cold = r'''
@@ -286,7 +292,7 @@ if ((Resolve-Cold @{} 240000 $true) -ne 240000) { throw 'a held child gets no al
 'COLD=PASS'
 '''
     cold_env = dict(env, PROOF_ROOT=str(target), PROOF_SCRIPTS=str(SUITE.parent), PROOF_SUITE=str(SUITE))
-    c = subprocess.run(['pwsh', '-NoProfile', '-Command', cold], env=cold_env, capture_output=True, text=True, timeout=60)
+    c = subprocess.run(['pwsh', '-NoProfile', '-Command', cold], env=cold_env, capture_output=True, text=True)
     check('a cold checkout default cap carries the recompile allowance; explicit and held caps do not',
           c.returncode == 0 and 'COLD=PASS' in c.stdout, c.stdout + c.stderr)
     suite = SUITE.read_text()

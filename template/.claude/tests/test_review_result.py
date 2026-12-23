@@ -1087,14 +1087,24 @@ class ContentReadsTests(unittest.TestCase):
 
 
 class AntigravityStreamTests(unittest.TestCase):
-    """An Antigravity seat's stream (`agy_seat.py run`) records each call as `step_update` rows, ACTIVE then DONE or
-    ERROR. Rows cut from a captured review seat (2026-11-30), paths moved under the temp root."""
+    """An Antigravity seat's stream (`agy_seat.py`) records each call as `step_update` rows, ACTIVE then DONE or
+    ERROR, and its writer adds the harness's own `call` to a DONE tool row. Rows cut from a captured review seat
+    (2026-11-30), paths moved under the temp root."""
 
     def _rows(self, root):
         def step(index, state, tool, params, **extra):
             info = {"name": tool, "parameters": params, **extra}
-            return {"event": "step_update", "step_update": {"conversation_id": "c0", "step_index": index,
-                    "state": state, "step_type": "tool", "tool_name": tool, "tool_info": info}}
+            row = {"event": "step_update", "step_update": {"conversation_id": "c0", "step_index": index,
+                   "state": state, "step_type": "tool", "tool_name": tool, "tool_info": info}}
+            if state == "DONE" and tool == "read_file":
+                given = {"file_path": params["Path"]}
+                if "StartLine" in params:
+                    given.update(offset=params["StartLine"], limit=params["EndLine"] - params["StartLine"] + 1)
+                row["call"] = {"name": "Read", "input": given, "output": extra.get("output", "")}
+            elif state == "DONE" and tool == "run_command":
+                row["call"] = {"name": "Bash", "input": {"command": params["CommandLine"]},
+                               "output": extra.get("output", "")}
+            return row
         whole = {"Path": (root / "context.md").as_posix()}
         ranged = {"EndLine": 600, "Path": (root / "decisions.json").as_posix(), "StartLine": 1}
         missing = {"Path": (root / "absent.md").as_posix()}
@@ -1122,6 +1132,13 @@ class AntigravityStreamTests(unittest.TestCase):
             self.assertTrue(reads["notes.md"])
             active_only = [r for r in self._rows(root) if r["event"] != "step_update" or r["step_update"]["state"] == "ACTIVE"]
             self.assertEqual(review_result.called_reads(self._stream(root, active_only), root), [])
+
+    def test_the_call_on_the_row_is_read_whatever_the_client_calls_its_tool(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            row = {"event": "step_update", "step_update": {"state": "DONE", "step_type": "tool", "tool_name": "new_name"},
+                   "call": {"name": "Read", "input": {"file_path": (root / "a.md").as_posix()}, "output": "1 line"}}
+            self.assertEqual([path for path, _ in review_result.called_reads(self._stream(root, [row]), root)], ["a.md"])
 
     def test_a_seat_whose_steps_read_its_must_read_entry_engaged(self):
         with tempfile.TemporaryDirectory() as directory:

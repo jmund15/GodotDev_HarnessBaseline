@@ -6,7 +6,7 @@ description: >-
 
 # Prototype Sprite Authoring
 
-Author sprites as **editable text sources** (SVG, pixel-grid scripts, .tres), bake/import them with Godot's own tooling, and judge every revision visually via screenshots. No image generators, no external image libraries — Godot is the only required tool, so the loop works anywhere the engine runs (local, cloud, CI).
+Author sprites as **editable text sources** (SVG, generator scripts, .tres), bake and import them, and judge every revision visually via screenshots.
 
 **Quality bar:** prototype-grade — readable silhouette, immediately understandable role, workable for playtesting. Not production fidelity. Stop iterating when a playtester would recognize the object at game zoom; further polish is wasted.
 
@@ -14,7 +14,8 @@ Author sprites as **editable text sources** (SVG, pixel-grid scripts, .tres), ba
 
 | Asset shape | Track | Source artifact |
 |---|---|---|
-| Items, props, icons, UI, flat-style characters (default) | **SVG** | `.svg` file, imported directly by Godot |
+| Default | **The project's declared pipeline** (§Project-specific style); **SVG** when it declares none | the pipeline's source |
+| Items, props, icons, UI, flat-style characters with no declared pipeline | **SVG** | `.svg` file, imported directly by Godot |
 | Pixel-art aesthetic, tiles, tiny sprites (≤32px) | **Pixel grid** | generator `.gd` (ASCII grid + palette) → baked PNG |
 | Glows, orbs, soft particles, noise blobs | **Procedural** | `.tres` (GradientTexture2D radial fill, NoiseTexture2D, GradientTexture1D ramps) |
 | Animated/procedural surface looks (pulse, swirl, dissolve) | **Shader** | `.gdshader` — see `shader_authoring` |

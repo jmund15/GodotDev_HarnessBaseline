@@ -6,10 +6,8 @@ Three things live here and nothing else does:
   record      probes `nvidia-smi` and records `{gpu, local_tier}`. The tier thresholds live in
               this file alone, in MiB, with their basis beside them: a percentage or a GB figure
               is not what `nvidia-smi` reports, so a conversion anywhere else is a second opinion.
-  ai_worker   NEVER recorded, always read live through `tools/tool_profiles.load_registrations`
-              (the one owner of "is this MCP server registered" across user, local, project and
-              plugin scopes). An installed-or-not fact goes stale the moment `~/.claude.json`
-              changes, and a stale "present" routes bulk I/O at a server that is not there.
+              It also records `absent_plugin_roots`, the configured plugin roots (`adaptation.json`
+              `plugins`) this machine does not have, which `adaptation.plugin` reads as absent.
   stamp       hashes the inputs `commands/workstation_setup.md` declares in its `stamp-inputs:`
               frontmatter, plus those each `commands/reference/workstation_setup_*.md` declares the
               same way, so the list sits beside the procedure that consumes it and a change to
@@ -26,7 +24,7 @@ so this module keeps the prompt-dispatch contract: it never rebinds a stream, wr
 descriptor 1, changes the working directory, or registers an exit or signal handler.
 
 CLI:
-  workstation_profile.py record [--ai-worker present|absent]
+  workstation_profile.py record [--root DIR]
   workstation_profile.py stamp [--root DIR] [--degraded NAME]...
   workstation_profile.py status [--root DIR]
 """
@@ -47,8 +45,8 @@ from _git_run import run as git_run  # noqa: E402
 from _hook_state import replace_path  # noqa: E402
 
 __all__ = [
-    "AI_WORKER_VALUES", "DEFAULT_PROFILE", "FULL_MIN_MIB", "PROFILE_ENV", "SCHEMA", "SMALL_MIN_MIB",
-    "TIERS", "ai_worker", "gpu_tier", "input_hashes", "local_tier", "main_checkout_root", "preflight",
+    "DEFAULT_PROFILE", "FULL_MIN_MIB", "PROFILE_ENV", "SCHEMA", "SMALL_MIN_MIB",
+    "TIERS", "gpu_tier", "input_hashes", "local_tier", "main_checkout_root", "plugin_not_installed", "preflight",
     "profile_key", "profile_path", "read_gpu", "read_profile", "record", "setup_status", "stamp",
     "stamp_inputs", "update_profile", "write_profile",
 ]
@@ -56,7 +54,6 @@ __all__ = [
 SCHEMA = 1
 # Best first: model_registry's local-tier gate ranks by this order, so a new tier goes in its rank's place.
 TIERS = ("full", "small", "none")
-AI_WORKER_VALUES = ("present", "absent")
 
 # The one copy of the tier thresholds, in MiB — the unit `nvidia-smi` reports, never in GB. Full is
 # 15360 MiB, not 16 GiB: a 16 GB card reports 16376 MiB (RTX 4070 Ti SUPER, 2026-09-25), so a
@@ -76,7 +73,6 @@ REFERENCE_PREFIX = "workstation_setup_"
 
 GPU_QUERY = ("nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader")
 
-_TOOL_PROFILES = None
 
 
 # ------------------------------------------------------------------ the GPU tier
@@ -177,31 +173,14 @@ def local_tier():
     return tier if tier in TIERS else None
 
 
-def _tool_profiles():
-    """`tools/tool_profiles.py`, loaded by sibling path so any cwd works. Cached per process."""
-    global _TOOL_PROFILES
-    if _TOOL_PROFILES is None:
-        import importlib.util
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tool_profiles.py")
-        spec = importlib.util.spec_from_file_location("tool_profiles", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        _TOOL_PROFILES = module
-    return _TOOL_PROFILES
+def _path_key(path):
+    return os.path.normcase(os.path.abspath(str(path)))
 
 
-def ai_worker():
-    """`"present" | "absent"`, read live, or None when the registration walk cannot run.
-
-    `tool_profiles.load_registrations` owns the walk; this only names the logical server. A
-    recorded install fact is deliberately not consulted — `~/.claude.json` is the truth and it
-    changes without this file hearing about it.
-    """
-    try:
-        tools = _tool_profiles()
-        return "present" if tools.registered_key("ai-worker", tools.load_registrations()) else "absent"
-    except Exception:
-        return None
+def plugin_not_installed(root):
+    """True when `record` found this plugin root missing on this machine."""
+    recorded = read_profile().get("absent_plugin_roots")
+    return isinstance(recorded, list) and _path_key(root) in {_path_key(p) for p in recorded if isinstance(p, str)}
 
 
 # ------------------------------------------------------------------ the setup stamp
@@ -366,31 +345,36 @@ def preflight(root):
         return ["%s could not load or run: %s: %s" % (name, type(exc).__name__, exc)]
 
 
-def record(ai_worker_value=None):
-    """Probe this machine and record the GPU tier. (ok, message).
+def _missing_plugin_roots(root):
+    """{name: root} of the plugins `root`'s checkout configures that are not on this machine."""
+    if not os.path.isfile(_sibling_path("adaptation")):
+        return {}
+    found = _load_module("adaptation", _sibling_path("adaptation")).plugin_roots(os.path.join(str(root), ".claude"))
+    return {name: str(path) for name, path in found.items() if not os.path.exists(path)}
 
-    The probe and the thresholds are this file's, so a caller passes no count. `ai_worker_value`
-    is the last observation `/workstation_setup` made, kept for the report; nothing routes on it —
-    `ai_worker()` reads live.
+
+def record(root=None):
+    """Probe this machine and record the GPU tier and the plugins `root`'s checkout names that it lacks. (ok, message).
+
+    The probe and the thresholds are this file's, so a caller passes no count.
     """
     name, vram_mib = read_gpu()
     tier = gpu_tier(vram_mib)
-    observed = ai_worker_value if ai_worker_value in AI_WORKER_VALUES else None
+    missing = _missing_plugin_roots(root or _repo_root())
 
     def put(profile):
+        kept = [p for p in profile.get("absent_plugin_roots") or [] if isinstance(p, str) and not os.path.exists(p)]
+        profile["absent_plugin_roots"] = sorted({_path_key(p): p for p in kept + list(missing.values())}.values())
         profile["gpu"] = {"name": name, "vram_mib": vram_mib}
         profile["local_tier"] = tier
-        if observed:
-            profile["ai_worker"] = observed
-        else:
-            profile.setdefault("ai_worker", None)
         profile["recorded_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         profile.setdefault("setup", {})
         return True
 
     if not update_profile(put):
         return False, "could not write %s" % profile_path()
-    return True, "local_tier=%s (gpu=%s, %s MiB)" % (tier, name or "none", vram_mib)
+    return True, "local_tier=%s (gpu=%s, %s MiB)" % (tier, name or "none", vram_mib) + "".join(
+        "\nplugin %s is not installed here: %s" % row for row in sorted(missing.items()))
 
 
 def stamp(root, preflight_failures=None, degraded=()):
@@ -434,8 +418,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
 
     rec = commands.add_parser("record", help="probe this machine and record the GPU tier")
-    rec.add_argument("--ai-worker", choices=AI_WORKER_VALUES, default=None,
-                     help="the registration /workstation_setup observed (never routed on)")
+    rec.add_argument("--root", default=None, help="the checkout whose plugins to look for (default: this repo)")
 
     stp = commands.add_parser("stamp", help="record the declared setup inputs' hashes")
     stp.add_argument("--root", default=None, help="the checkout to stamp (default: this repo)")
@@ -448,7 +431,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     if args.command == "record":
-        ok, message = record(ai_worker_value=args.ai_worker)
+        ok, message = record(root=args.root)
         print(message)
         return 0 if ok else 1
     if args.command == "stamp":

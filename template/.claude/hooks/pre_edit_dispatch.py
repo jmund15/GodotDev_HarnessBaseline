@@ -12,15 +12,13 @@ Order (the first block wins; advisories emit after all checks):
      tres_format_guard.process           — scene and resource file normalization and unresolved-reference advice
      edit_line_break.process             — an Edit deleting a line's tail keeps the line break (updatedInput)
   2. composed_output_guard.process       — direct edit of composed or generated text → exit 2 + stderr
-  3. provenance_label_guard.process      — provenance label added to loaded guidance → exit 2
-     model_name_guard.process            — registry model name added to a mechanism-layer file → deny;
+  3. model_name_guard.process            — registry model name added to a mechanism-layer file → deny;
                                            silent where the machine has no model registry
   4. harness_edit_skill_reminder.process — harness edit → deny until instruction_quality is in context,
                                            then a once-per-compaction advisory
-     reach_observer.process              — logs whether the declared reference units are in context; silent, never
-                                           denies (after the last deny member, so a denied edit is never logged)
-  5. running_script_edit_guard.process   — live script instance → advisory
-     repeat_fix_notice.process           — first edit of a runtime harness file with a repeat of counted fixes
+     reach_carry.process              — delivers pending reference units; never denies (after the last deny
+                                           member, so a denied edit consumes none)
+  5. repeat_fix_notice.process           — first edit of a runtime harness file with a repeat of counted fixes
                                            → advisory naming them and the redesign route
 
 Sub-hook contract: `process(payload)` returns one of
@@ -43,7 +41,7 @@ Output contract:
   - Advisories merge into one hookSpecificOutput.additionalContext payload (exit 0) —
     the only model-visible advisory channel on PreToolUse (archive_hook_gotchas.md). `_hook_parts.join_contexts` bounds
     it at `HOOK_TEXT_CAP`: a context that does not fit drops whole and names its hook on stderr, so a unit
-    `reach_observer` recorded as delivered is never displaced by a member after it.
+    `reach_carry` recorded as delivered is never displaced by a member after it.
   - A sub-hook fault blocks only when its module sets `FAIL_CLOSED = True` (floor),
     the same contract as pre_bash_dispatch. Other faults allow with additionalContext
     naming the fault and preserve later checks. No edit sub-hook is floor today.
@@ -65,11 +63,9 @@ CHAIN = (
     ("tres_format_guard", "advisory"),
     ("edit_line_break", "advisory"),
     ("composed_output_guard", "enforcement"),
-    ("provenance_label_guard", "enforcement"),
     ("model_name_guard", "advisory"),
     ("harness_edit_skill_reminder", "advisory"),
-    ("reach_observer", "advisory"),
-    ("running_script_edit_guard", "advisory"),
+    ("reach_carry", "advisory"),
     ("repeat_fix_notice", "advisory"),
 )
 CHAIN = _optional_hooks.adopted(CHAIN)  # a sub-hook of a layer this project did not adopt is absent
@@ -124,7 +120,7 @@ def dispatch(input_data, chain=None):
         fail_closed = getattr(member, "FAIL_CLOSED", False)
         try:
             result = process(
-                with_held(input_data, [text for _, text in contexts]) if name == "reach_observer" else input_data) or {}
+                with_held(input_data, [text for _, text in contexts]) if name == "reach_carry" else input_data) or {}
             if not isinstance(result, dict):
                 raise TypeError("process result is not an object")
         except Exception as exc:

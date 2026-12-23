@@ -192,7 +192,7 @@ if ($ownsRunDir) { $RunId = 'verify-{0}' -f (Get-Date -Format 'yyyyMMdd-HHmmss')
 $runsParent = Join-Path $repo 'TestResults\runs'
 $runsRoot = New-RunDir -RunsRoot $runsParent -RunId $RunId
 if ($ownsRunDir) { Remove-OldRunDirs -RunsRoot $runsParent }
-$passThroughPattern = '^(FAILED_TEST|FAILED_MSG|OVERLAP_SIGNATURE|SLOT)='
+$passThroughPattern = '^(FAILED_TEST|FAILED_MSG|OVERLAP_SIGNATURE|SLOT|RETRY)='
 
 # ---------------------------------------------------------------- run batches, one at a time
 # Ordinary lock-taking children only: standalone runs take no held checkout, so no child skips its build (owner ruling 2026-09-29).

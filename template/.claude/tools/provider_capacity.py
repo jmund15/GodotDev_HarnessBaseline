@@ -583,35 +583,6 @@ def floor_refusal(reading, now=None):
             (reading["transport"], name, row["usedPercent"], row["dispatchFloorPercent"], when, minutes))
 
 
-def host_band_fields(reading, min_band=None):
-    """The host-band gate's facts, in the launcher's own band vocabulary.
-
-    `{status, band, pressure, satisfies}`: `band` is the window that routes, `pressure` its
-    number (or the word that says why a spent allowance reads Hot), and `satisfies` is the
-    floor comparison -- 0 at or above, 1 below, 2 a band name the roster does not know, empty
-    when the reading names no band to compare. The launcher prints its refusals; this reduces
-    the reading so the shell no longer carries a copy of the schema.
-    """
-    quota = reading.get("quota") or {}
-    windows = quota.get("windows") or []
-    window = (next((w for w in windows if w.get("name") == quota.get("routingWindow")), None)
-              or next((w for w in windows if w.get("name") == quota.get("bindingWindow")), {}))
-    status = reading.get("status") or ""
-    band = quota.get("routingBand") or ""
-    pressure = window.get("pressure") if window.get("pressure") is not None else ""
-    if status == "exhausted":
-        band, pressure = "Hot", "spent"
-    elif status == "dispatch-floor":
-        band, pressure = "Hot", "dispatch-floor"
-    satisfies = ""
-    if min_band is not None and status in ("available", "exhausted", "dispatch-floor") and band:
-        try:
-            satisfies = 0 if model_registry.band_satisfies(band, min_band) else 1
-        except model_registry.RegistryError:
-            satisfies = 2
-    return {"status": status, "band": band, "pressure": pressure, "satisfies": satisfies}
-
-
 def capacity_fields(reading):
     """The amount gate's facts: `{status, band, amount, source, unreadable, detail}`.
 
@@ -692,29 +663,6 @@ def cached(transport, data=None, now=None, cache_path=None):
     if not isinstance(cfg, dict):
         return None
     return _fresh(cache_path or _cache_path(), transport, cfg.get("costModel"), now)
-
-
-def confirmed_blocking(transport, data, timeout, run, cwd=None):
-    """The cached reading, with a BLOCKING one re-read live through this CLI under `timeout` seconds.
-
-    `run(argv, timeout, cwd=, env=)` is a bounded runner returning `returncode` and `stdout`. No cache or an
-    open cached reading spawns nothing. A blocking reading the live read fails to confirm (no time, a failed
-    or timed-out run, an invalid reading) returns None: an unconfirmed refusal decides nothing.
-    """
-    got = cached(transport, data=data)
-    if got is None or got.get("status") not in BLOCKING:
-        return got
-    if timeout < 1:
-        return None
-    result = run([sys.executable, str(Path(__file__).resolve()), transport], timeout,
-                 cwd=cwd or str(TOOLS), env=dict(os.environ, PYTHONIOENCODING="utf-8"))
-    if result.returncode != 0:
-        return None
-    try:
-        live = json.loads(result.stdout)
-    except ValueError:
-        return None
-    return None if validate_reading(live, transport, model_registry.cost_model_for(transport, data)) else live
 
 
 def _observed_before(entry, newer_than):
@@ -964,15 +912,6 @@ def write_capacity_cache(path, data=None):
     return path
 
 
-def _host_band_parser():
-    ap = ShapeParser(prog="provider_capacity.py host-band", add_help=False)
-    ap.accepts = "<plan> [--min-band <band>]"
-    ap.example = "provider_capacity.py host-band my-plan --min-band Hot"
-    ap.add_argument("plan")
-    ap.add_argument("--min-band")
-    return ap
-
-
 def _transport_parser():
     ap = ShapeParser(prog="provider_capacity.py", add_help=False)
     ap.accepts = "<transport> [--fields]"
@@ -983,20 +922,6 @@ def _transport_parser():
 
 
 def main(argv):
-    if argv[:1] == ["host-band"]:
-        args = _host_band_parser().parse_args(argv[1:])
-        try:
-            value = reading(args.plan)
-        except CapacityError as exc:
-            print("provider capacity failed: %s" % exc, file=sys.stderr)
-            return 2
-        try:
-            row = host_band_fields(value, args.min_band)
-        except (AttributeError, TypeError) as exc:
-            print("provider capacity output is malformed: %s" % exc, file=sys.stderr)
-            return 3
-        model_registry.print_launch_facts(row)
-        return 0
     args = _transport_parser().parse_args(argv)
     try:
         value = reading(args.transport)

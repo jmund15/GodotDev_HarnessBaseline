@@ -159,13 +159,15 @@ function New-CommentGateSnapshot {
 }
 
 function Get-CommentOnlyRoute {
-    param([string] $Repo, $Tree, [string] $LedgerDir)
+    param([string] $Repo, $Tree, [string] $LedgerDir, [string] $GateIdentity)
     $no = [pscustomobject]@{ eligible = $false; reason = 'no-prior-full-green'; base = ''; files = @() }
     try {
         $best = $null; $bestTime = [datetime]::MinValue
         foreach ($file in @(Get-ChildItem -LiteralPath $LedgerDir -Filter '*.result.json' -ErrorAction SilentlyContinue)) {
             $rec = Get-Content -LiteralPath $file.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
             if ($rec.status -ne 'PASS' -or $rec.exitCode -ne 0 -or -not $rec.PSObject.Properties['coverage'] -or $rec.coverage -ne 'full') { continue }
+            # Equal game code proves nothing about gate code that changed since: only this gate's own green is a base.
+            if (-not $rec.PSObject.Properties['gateIdentity'] -or -not (Test-DigestMatch ([string]$rec.gateIdentity) $GateIdentity)) { continue }
             if ($rec.PSObject.Properties['reusedFrom'] -and $rec.reusedFrom) { continue }
             $time = ([datetime]$rec.finishedAt).ToUniversalTime()
             if ($time -ge $bestTime) { $best = $rec; $bestTime = $time }

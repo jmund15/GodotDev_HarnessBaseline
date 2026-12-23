@@ -75,19 +75,6 @@ Light fills + dark strokes stay legible in both Obsidian themes. If a fill ever 
 - *Roadmap Parts* — `plan`→primary, `arch`→pending, `idea`→info, `workshop`→neutral, `complete`→success, `rework`→pending + dasharray, `abandoned`→muted, `user`→user.
 - *Memory graph* — `gotcha`→alert, `pattern`→success, `preference`→info.
 
-## Anti-patterns
-
-| Rationalization | Reality |
-|---|---|
-| "I'll just re-state the no-click-links rule inline" | That re-encoding is exactly the drift this skill exists to kill. Cite the skill. |
-| "Single-letter node IDs are quicker to type" | Only in generated diagrams. Hand-authored `A[Component]` is unmaintainable — the #1 documented mistake. |
-| "`classDef` with `fill` only is fine" | Fill-only nodes float without definition. Stroke is mandatory. |
-| "A `gantt` chart will make the status table look richer" | `gantt` encodes *time*. Status is not time. Wrong type = misleading diagram. |
-| "Big diagram, but splitting it is effort" | >25 nodes is unreadable regardless of effort saved. Split by boundary. |
-| "I'll style each node a different color for variety" | Color is semantic, not decorative. ≤7 classes, each meaning something. |
-
 ## Cross-references
 
-- `obsidian_conventions` skill — Obsidian vault rules; cites this skill for mermaid specifics.
-- `instruction_quality` skill §3 — the single-source-of-truth principle this skill operationalizes for diagrams.
 - `ai-worker prompts/modifier.mermaid.md` — worker-side output-affecting subset, auto-applied to vault `write_doc` calls. Lives with the ai-worker server (separate host, not in this repo — provenance/availability: `environment_bootstrap` skill); sync when either changes *and* the server is reachable.

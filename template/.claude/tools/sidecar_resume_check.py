@@ -33,11 +33,6 @@ provider usage limit. It reads both result shapes: Claude's `type: result` and t
 `event: result` with the provider payload nested under `result`.
 
 Usage:  sidecar_resume_check.py < stream.jsonl   (or a path as argv[1])
-        sidecar_resume_check.py --watch <path|-> <offset> <run> <limit>
-            fold the complete lines after byte <offset>; prints
-            <new_offset>\\t<work 0|1>\\t<429 run>\\t<usage_limited 0|1>\\t<resets_at>\\t<session_id>\\t<result>
-            where <result> is the chunk's terminal result (0 success, 1 error) or empty
-        sidecar_resume_check.py --work < stream.jsonl   (tool calls in this attempt)
         sidecar_resume_check.py --selftest
 """
 import json
@@ -225,41 +220,16 @@ def terminal_result(lines):
     that is not a usage limit (`watch` owns that one). The launcher ends a child still alive past it."""
     found = None
     for d in iter_stream_events(lines):
-        if d.get("type") == "result" and not is_usage_limit_result(d):
+        if is_usage_limit_result(d):
+            continue
+        agy = _agy_result(d)
+        if agy is not None:
+            found = 0 if agy.get("status") == "SUCCESS" else 1
+        elif d.get("type") == "result":
             found = 1 if d.get("is_error") else 0
     return found
 
 
-def _watch_cli(args):
-    if len(args) != 4:
-        return 2
-    source, offset, run, limit = args[0], int(args[1] or 0), int(args[2] or 0), int(args[3] or 0)
-    if source == "-":
-        chunk, consumed = sys.stdin.read(), offset
-        lines = chunk.splitlines()
-    else:
-        try:
-            with open(source, "rb") as fh:
-                fh.seek(offset)
-                raw = fh.read()
-        except OSError:
-            raw = b""
-        end = raw.rfind(b"\n") + 1
-        consumed = offset + end
-        lines = raw[:end].decode("utf-8", "replace").splitlines()
-    work, run, limited, resets, sid = watch(lines, run, limit)
-    ended = terminal_result(lines)
-    print("%d\t%d\t%d\t%d\t%s\t%s\t%s" % (consumed, work, run, limited, resets or "", sid or "",
-                                          "" if ended is None else ended))
-    return 0
-
-
-# Seconds a live run's stream may sit on its terminal result before watch_records.py and
-# sidecar_fanout.py --status call the run lingering: above the launcher's default
-# SIDECAR_RESULT_GRACE_SEC (30) plus one 10 s watch poll, so a run the launcher is ending never reads lingering.
-# What the launcher does after the child is gone grows with the stream, so no number covers it: its `child-ended`
-# journal row does (watch_records.result_lingering).
-RESULT_LINGER_S = 120
 
 
 def _tail_events(path):
@@ -282,15 +252,6 @@ def _ending_result(events):
         if kind != "system":
             return d if kind == "result" else None
     return None
-
-
-def terminal_result_age(path, now):
-    """Seconds since the stream's last write when it ends on a result; None otherwise or unreadable."""
-    try:
-        events, mtime = _tail_events(path)
-    except OSError:
-        return None
-    return None if _ending_result(events) is None else max(0, now - mtime)
 
 
 def stream_status(path, now, stall_sec=900, limit=10):
@@ -452,11 +413,6 @@ def _selftest() -> int:
 def main() -> int:
     if "--selftest" in sys.argv:
         return _selftest()
-    if len(sys.argv) > 1 and sys.argv[1] == "--watch":
-        return _watch_cli(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "--work":
-        print(recovery_work(sys.stdin))
-        return 0
     src = open(sys.argv[1], encoding="utf-8") if len(sys.argv) > 1 else sys.stdin
     sid, reason = classify(src)
     if sid:

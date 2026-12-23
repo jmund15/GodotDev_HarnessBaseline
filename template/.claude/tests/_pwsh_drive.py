@@ -22,10 +22,10 @@ def run_proof(main, prefix):
 
 
 def pwsh(args, cwd, extra_env=None):
-    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_SIDECAR", "HARNESS_WIDE_RUN_ADMITTED")}
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_SIDECAR",)}
     env.update(extra_env or {})
     done = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", *args], cwd=cwd, env=env,
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
     return done.returncode, done.stdout, done.stderr
 
 
@@ -57,7 +57,7 @@ $results = foreach ($job in $jobs) {
 """
 
 
-def drive_many(cases, tmp, tool=None, timeout=900):
+def drive_many(cases, tmp, tool=None, timeout=None):
     """Run each `(body, env)` of `cases` through one pwsh; returns `[(rc, stdout, stderr)]` in order, as `drive` would
     per case. Keep one `drive` case where the proof is about a spawned process itself (its exit code, its pipes)."""
     work, jobs = tempfile.mkdtemp(prefix="many-", dir=tmp), []
@@ -72,7 +72,7 @@ def drive_many(cases, tmp, tool=None, timeout=900):
     runner, results = os.path.join(work, "runner.ps1"), os.path.join(work, "results.json")
     with open(runner, "w", encoding="utf-8", newline="\n") as f:
         f.write(_MANY)
-    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_SIDECAR", "HARNESS_WIDE_RUN_ADMITTED")}
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_SIDECAR",)}
     done = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", runner, manifest, results, ISOLATED],
                           cwd=tmp, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
                           timeout=timeout)

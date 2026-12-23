@@ -26,7 +26,7 @@ REAL_HOOK = os.path.join(fx.REAL_HOOKS, HOOK_NAME)
 def run_hook(hook_path, command):
     payload = {"tool_name": "Bash", "tool_input": {"command": command}}
     r = subprocess.run([sys.executable, hook_path], input=json.dumps(payload),
-                       capture_output=True, text=True, timeout=30)
+                       capture_output=True, text=True)
     return r.stdout.strip(), r.stderr.strip(), r.returncode
 
 

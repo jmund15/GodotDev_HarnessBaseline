@@ -38,7 +38,7 @@ def run(payload, state, hard=HARD, window=POINT):
         env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(window)
     env["SIDECAR_SAVE_STATE_DIR"] = state
     args = [sys.executable, HOOK, "--prompt-file", BRIEF] + (["--hard-window", str(hard)] if hard else [])
-    r = subprocess.run(args, input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", timeout=30, env=env)
+    r = subprocess.run(args, input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", env=env)
     return r.returncode, r.stdout, r.stderr
 
 

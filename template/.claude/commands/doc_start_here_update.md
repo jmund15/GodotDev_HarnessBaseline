@@ -53,9 +53,9 @@ Where `{SystemPath}` is either `{SystemName}` (flat) or `{DomainFolder}/{SystemN
 
 ### 2b. Classify domain
 Use the System Overview text and Related Systems callout to classify into one of these domains,
-plus the project's own rows from `adaptation.json` `content_domains` (each `{name, description}` —
-typically the project's central content pipeline, e.g. ability/projectile/item spawn → collision →
-reaction → propagation); the table below is stack-generic.
+plus the project's own rows from `adaptation.json` `content_domains` (each has a `name` and a
+`description`, typically naming the project's central content pipeline, e.g. ability/projectile/item
+spawn → collision → reaction → propagation). The table below is stack-generic.
 
 | Domain | Signals |
 |--------|---------|
@@ -69,8 +69,6 @@ reaction → propagation); the table below is stack-generic.
 If a system could plausibly fit two domains, ask the user:
 > "I'm placing `{SystemName}` in **{DomainA}** because [one-sentence reason]. Does that
 > sound right, or should it go in **{DomainB}**?"
-
-Do NOT silently pick and proceed when genuinely ambiguous.
 
 ### 2d. Determine available docs
 For each new system, note which of these files exist in the folder:
@@ -123,9 +121,6 @@ Apply all changes in memory, then write the full updated file in a single
 ---
 
 ## Constraints
-- If diff is empty, do NOT rewrite the file (avoids spurious modification timestamps)
 - Never invent descriptions — derive them from the Quick Reference System Overview
-- Never change the section order in Start Here
 - Archived table is append-only — stale system removal does NOT touch archived entries
-- Keep this lightweight — no sub-agents needed. Total tool calls: 3-10.
-- Supports both flat (`Documentation/{SystemName}/`) and domain-nested (`Documentation/{DomainFolder}/{SystemName}/`) folder structures. Domain-nested systems inherit their domain from the parent folder name.
+- Keep this lightweight — no sub-agents needed.

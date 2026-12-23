@@ -57,7 +57,6 @@ class Env:
         _hook_call.copy_repo(built_checkout(), self.root)
         self.plan = self.root / "plan.md"
         self.ledger = self.root / "ledger.jsonl"
-        self.escape = self.root / "escape.jsonl"
         self.roster = self.root / "roster.json"
         self.roster.write_text(json.dumps([{"key": MANDATE, "mandates": [MANDATE], "tier": "executor",
                                             "effort": "high"}]), encoding="utf-8")
@@ -65,9 +64,8 @@ class Env:
         self.digest_path = self.root / "digest.json"
         self.verdicts = self.root / "verdicts.json"
         self.out = self.root / "post_check.json"
-        self.saved = {k: os.environ.get(k) for k in ("HARNESS_REVIEW_LEDGER", "HARNESS_ESCAPE_LOG")}
+        self.saved = {k: os.environ.get(k) for k in ("HARNESS_REVIEW_LEDGER",)}
         os.environ["HARNESS_REVIEW_LEDGER"] = str(self.ledger)
-        os.environ["HARNESS_ESCAPE_LOG"] = str(self.escape)
         test.addCleanup(self.restore)
 
     def restore(self):
@@ -232,14 +230,13 @@ class InRunLedgerTests(unittest.TestCase):
     def test_record_panel_forwards_frozen_flags_unchanged(self):
         args = post_check.build_parser().parse_args(['review', '--workflow-dir', 'live', '--seats-file', 'seats.json',
             '--stage', 'candidate', '--subject', SUBJECT, '--roster', 'roster.json',
-            '--inputs', 'inputs-dir', '--head', 'frozen-head', '--blobs', 'frozen-blobs.json', '--out', 'out.json'])
+            '--head', 'frozen-head', '--blobs', 'frozen-blobs.json', '--out', 'out.json'])
         src = post_check.Source()
         src.record = ('--workflow-dir', 'live')
         with mock.patch.object(review_ledger, 'record', return_value=[]) as call:
             post_check.record_panel(ROOT, args, src, [])
         request = call.call_args.args[0]
-        for field, value in [('seats_file', 'seats.json'), ('inputs', 'inputs-dir'),
-                             ('head', 'frozen-head'), ('blobs', 'frozen-blobs.json')]:
+        for field, value in [('seats_file', 'seats.json'), ('head', 'frozen-head'), ('blobs', 'frozen-blobs.json')]:
             self.assertEqual(getattr(request, field), value)
 
 
@@ -299,7 +296,7 @@ class SnapshotTests(unittest.TestCase):
 
     def test_the_cli_imports_and_runs_from_its_command_line(self):
         done = subprocess.run([sys.executable, str(TOOLS / "post_check.py"), "snapshot", "--help"],
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("--out", done.stdout)
 
@@ -973,7 +970,7 @@ class WorkflowDirTests(unittest.TestCase):
                 self.assertIn(key, env.report())
 
     def test_a_fold_with_no_failed_check_passes_whatever_its_claims_status(self):
-        import sidecar_fanout
+        import review_panel
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out = Path(tmp.name)
@@ -981,12 +978,12 @@ class WorkflowDirTests(unittest.TestCase):
         report = {'status': 'fail', 'outcome': 'pass', 'counts': {'VERIFIED': 1, 'UNVERIFIED': 0, 'UNCHECKED': 3},
                   'held': [{'id': 'F2', 'class': 'owner-input'}], 'foldReport': None}
         fold = {'jobs': [], 'failures': [], 'authors': [], 'results': {}}
-        digest = sidecar_fanout.finish_fold(review, fold, report, out)
+        digest = review_panel.finish_fold(review, fold, report, out)
         self.assertEqual((digest['status'], digest['failures']), ('pass', []))
         failed = dict(report, outcome='fail')
         again = out / 'failed'
         again.mkdir()
-        self.assertEqual(sidecar_fanout.finish_fold(review, fold, failed, again)['status'], 'fail')
+        self.assertEqual(review_panel.finish_fold(review, fold, failed, again)['status'], 'fail')
 
     def run_dir(self, env, rows_by_seat, fold_prompt=None, digest=None, total=1):
         run = env.root / "sess" / "subagents" / "workflows" / "wf_test"

@@ -16,7 +16,9 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS.parent / "hooks"))
+import _bounded_run  # noqa: E402
 import sidecar_fanout as sf  # noqa: E402
+import job_state  # noqa: E402
 import watch_records  # noqa: E402
 
 
@@ -32,9 +34,9 @@ class ArmLine(unittest.TestCase):
             jobs.write_text("{}", encoding="utf-8")
             env = {"HARNESS_HOOK_STATE_DIR": str(state), "CLAUDE_CODE_SESSION_ID": sid}
             out = io.StringIO()
-            with mock.patch.dict(os.environ, env), mock.patch.object(sf.subprocess, "Popen") as popen, \
+            with mock.patch.dict(os.environ, env), mock.patch.object(_bounded_run, "start_outside_tree") as start, \
                     contextlib.redirect_stdout(out):
-                popen.return_value.pid = 4242
+                start.return_value.pid = 4242
                 self.assertEqual(sf.detach_driver([str(jobs), "--detach"], str(jobs), tmp), 0)
             return out.getvalue()
 
@@ -44,7 +46,7 @@ class ArmLine(unittest.TestCase):
         self.assertIn(watch_records.ARM_COMMAND, out)
 
     def test_a_live_session_watcher_prints_no_arm_call(self):
-        out = self.detach([{"process": watch_records.process_line(), "records": [], "session": True}])
+        out = self.detach([{"process": job_state.process_line(), "records": [], "session": True}])
         self.assertIn("fan-out detached: driver pid 4242;", out)
         self.assertNotIn(watch_records.ARM_COMMAND, out)
         self.assertIn("session watcher of yours is armed", out)

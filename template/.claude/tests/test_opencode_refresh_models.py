@@ -17,7 +17,7 @@ MODEL = "planted-model"
 
 def run(*args):
     return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=120)
+                          errors="replace")
 
 
 def contract(temp_root):

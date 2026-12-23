@@ -11,8 +11,7 @@
   },
   "shared_state_hook_skip": [
     "session_context_loader.py",
-    "tres_script_strip_guard.py",
-    "tres_nullstrip_guard.py"
+    "tres_script_strip_guard.py"
   ],
   "session_start_skip": {
     "tres_script_strip_guard.py": "repairs .tres files in place (--repair-inplace); its output depends on the worktree's .tres files; it keeps its own proof"

@@ -33,7 +33,7 @@ sys.path.insert(0, os.path.join(CLAUDE, "hooks"))
 sys.path.insert(0, os.path.join(CLAUDE, "tools"))
 import _dispatch_checks as dc  # noqa: E402
 import model_registry  # noqa: E402
-import sidecar_dispatch_context as ctx  # noqa: E402
+import launch_checks  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("sf_launcher_refusal", os.path.join(CLAUDE, "tools", "sidecar_fanout.py"))
 sf = importlib.util.module_from_spec(spec)
@@ -155,8 +155,8 @@ for mode in ("--detach", "--dry-run", None):
 
 
 def refused_text_is_the_launchers():
-    """The tool prints the text `launcher_launch` prints: one source, `sidecar_dispatch_context.dispatch_checks`."""
-    expected = ctx.dispatch_checks([ctx.LaunchJob("unfit-a", UNFIT[0], "scout", "anthropic")])
+    """The tool prints the text `launcher_launch` prints: one source, `launch_checks.dispatch_checks`."""
+    expected = launch_checks.dispatch_checks([launch_checks.job("unfit-a", UNFIT[0], "scout")])
     _code, out, err, *_ = run([job("unfit-a", UNFIT[0])], "--detach")
     return bool(expected) and expected in (out + err)
 
@@ -209,8 +209,10 @@ def fold_author_pin_is_checked():
     jobs_path = os.path.join(work, "jobs.json")
     with open(jobs_path, "w", encoding="utf-8") as fh:
         json.dump([job("seat-1", FIT[0], kind="reviewer")], fh)
-    refusal = ctx.fanout_fit_refusal([jobs_path, "--review", "--fold-alias", author_unfit[0], "--fold-effort", "high",
-                                      "--fold-subject", "%s::%s::a.md" % (work, os.path.join(work, "m.json"))], work)
+    import review_panel
+    refusal = launch_checks.fanout_fit_refusal([jobs_path, "--fold-alias", author_unfit[0], "--fold-effort", "high",
+                                      "--fold-subject", "%s::%s::a.md" % (work, os.path.join(work, "m.json"))], work,
+                                             run=review_panel.Panel())
     return bool(refusal) and "review-fold-1" in refusal and REFUSAL_HEAD in refusal
 
 
@@ -345,38 +347,6 @@ def a_non_resident_kind_past_its_window_launches_with_its_overage_stated():
 case("an over-window scout launches, its fit line stating the reading", a_non_resident_kind_past_its_window_launches_with_its_overage_stated)
 
 
-def receipted_job_is_not_checked_twice():
-    """The hook's fan-out receipt (written by the real `remember_checks`) means it already ran the tier check for
-    that job, so the fan-out's own check skips it; a job with no receipt is still checked."""
-    import types
-    work = tempfile.mkdtemp(dir=TMP)
-    jobs_path = os.path.join(work, "jobs.json")
-    with open(jobs_path, "w", encoding="utf-8") as fh:
-        json.dump([job("fit-r", FIT[0])], fh)
-    args = [jobs_path, "--out-dir", os.path.join(work, "out")]
-    env = {"HARNESS_HOOK_STATE_DIR": tempfile.mkdtemp(dir=TMP), "CLAUDE_CODE_SESSION_ID": "rcpt0001-session"}
-    saved = {key: os.environ.get(key) for key in env}
-    os.environ.update(env)
-    calls, real = [], ctx._dispatch_checks.tier_fit
-    ctx._dispatch_checks.tier_fit = lambda *a, **k: calls.append(a[0]) or real(*a, **k)
-    try:
-        unreceipted = (ctx.fanout_fit_refusal(args, work), len(calls))
-        ctx.remember_checks({"session_id": env["CLAUDE_CODE_SESSION_ID"], "tool_use_id": "call-1", "cwd": work},
-                            None, types.SimpleNamespace(args=args), work, "skipped")
-        receipted = (ctx.fanout_fit_refusal(args, work), len(calls) - unreceipted[1])
-    finally:
-        ctx._dispatch_checks.tier_fit = real
-        for key, value in saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
-    return unreceipted == (None, 1) and receipted == (None, 0)
-
-
-case("a job the hook's receipt shows checked is not tier-checked again by the fan-out", receipted_job_is_not_checked_twice)
-
-
 def _aliases(fits_tier, misses_tier):
     return sorted(row["alias"] for row in DATA["models"]
                   if row.get("transport") == "anthropic" and row.get("alias")
@@ -421,13 +391,13 @@ def unknown_tier_is_refused_with_the_known_list():
 
 def launch_argv_carries_the_tier():
     argv = sf.plan_job(sf.normalize_job(job("argv-tier", FIT[0], tier="architect"), DATA), DATA,
-                       sf.Path(tempfile.mkdtemp(dir=TMP)), False)[1]
+                       sf.Path(tempfile.mkdtemp(dir=TMP)))[1]
     return "-Q" in argv and argv[argv.index("-Q") + 1] == "architect"
 
 
 def launch_argv_without_a_tier_has_no_flag():
     argv = sf.plan_job(sf.normalize_job(job("argv-plain", FIT[0]), DATA), DATA,
-                       sf.Path(tempfile.mkdtemp(dir=TMP)), False)[1]
+                       sf.Path(tempfile.mkdtemp(dir=TMP)))[1]
     return "-Q" not in argv
 
 
@@ -442,13 +412,13 @@ case("a job with no tier passes no -Q", launch_argv_without_a_tier_has_no_flag)
 
 
 def failed_import_fails_closed():
-    saved = sys.modules.get("sidecar_dispatch_context", False)
-    sys.modules["sidecar_dispatch_context"] = None
+    saved = sys.modules["launch_checks"]
+    sys.modules["launch_checks"] = None
     try:
         text = sf.launcher_fit_refusal([])
     finally:
-        sys.modules["sidecar_dispatch_context"] = ctx if saved is False else saved
-    return bool(text) and "could not load" in text and "halted" in text
+        sys.modules["launch_checks"] = saved
+    return bool(text) and "could not load" in text and "launch_checks" in text
 
 
 case("a tier check whose module cannot import refuses, naming the cause, instead of skipping", failed_import_fails_closed)

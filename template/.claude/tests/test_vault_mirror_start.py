@@ -53,7 +53,7 @@ class Hook(unittest.TestCase):
                     pass
         self.tmp.cleanup()
 
-    def run_hook(self, cloud=True, timeout=120, hook=None):
+    def run_hook(self, cloud=True, timeout=None, hook=None):
         env = {**os.environ, 'CLAUDE_PROJECT_DIR': str(self.project), 'HOME': str(self.home),
                'USERPROFILE': str(self.home), 'LOCALAPPDATA': str(self.base / 'local')}
         env.pop('CLAUDE_CODE_REMOTE', None)

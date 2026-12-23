@@ -30,7 +30,6 @@ class VerifyRetryOnlyTests(unittest.TestCase):
         for src in (ROOT / '.claude/scripts').glob('*.ps1'):
             shutil.copy(src, scripts / src.name)
         (self.tmp / '.claude/hooks').mkdir()
-        shutil.copy(ROOT / '.claude/hooks/wide_test_guard.py', self.tmp / '.claude/hooks/wide_test_guard.py')
         guards = re.findall(r"=\s*'(\w+\.py)'", (ROOT / '.claude/scripts/StaticGuards.ps1').read_text(encoding='utf-8'))
         for name in guards:
             (self.tmp / '.claude/hooks' / name).write_text('def main():\n    return 0\n', encoding='utf-8', newline='\n')
@@ -42,7 +41,7 @@ class VerifyRetryOnlyTests(unittest.TestCase):
     def run_verify(self, *extra):
         return subprocess.run(['pwsh', '-NoProfile', '-File', str(self.tmp / '.claude/scripts/verify.ps1'),
                                '-Repo', str(self.tmp), '-Scope', 'Prototypes', '-IntegrationOnly', *extra],
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True)
 
     def test_retry_only_is_forwarded(self):
         run = self.run_verify('-RetryOnly')

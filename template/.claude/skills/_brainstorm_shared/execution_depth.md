@@ -92,7 +92,6 @@ Each element's depth is the sizing's call (`drive_spine.md` §Sizing), except a 
 | Candidate review | the unit is stable at drive close or `/session_end` Phase 1 and changed something; its width is the sizing's call, weighed through §Candidate width against the rigor (§Conditions Rigor). Skip mandates the review ledger covers | `/session_audit`, from `drive_close.md` §Close and `/session_end` Phase 1 |
 | Harness-quality review seat | a `decision` change to harness text, weighed against how far it reaches (standing text reaches every session) and the rigor (§Conditions Rigor); a `mechanical` change carries no decision to judge | `/session_audit` |
 | Later round after a fold | a revision that meets `later_rounds.md`'s blast-radius criterion | `orchestration` §2 *Later rounds* |
-| Premises block | the change rests on a claim (a cause, count or ruling); verified by `verify_claims.py` when a reviewer or command runs it (floor) | `reference/evidence_contract.md` §Load-bearing premises |
 | Instruction-quality load and focused audit | a `decision` edit to a rule, guard or model-facing string (floor) | `instruction_quality` §5 |
 | Owner acceptance | oracle = owner | the owner's playtest or review |
 | Owner approval | the action is of the none class, whether or not the sizing names reversibility (floor) | §Reversibility |
@@ -179,7 +178,7 @@ Conditions describe the run, not the work. They adjust when an admitted review r
 
 ### Rigor
 
-Recording and reading the level, the bar, every panel's rule and the shared stages are `orchestration` reference `rigor.md`'s. The floor (§Boundary) never scales with it, and the Do-now gate's "declined with a reason and an offer" (`worklog_reference`) is the close of a below-bar finding. What rigor changes at each stage this layer adds is [`rigor_stages.md`](rigor_stages.md)'s table.
+Recording and reading the level, the bar and every panel's rule are `orchestration` reference `rigor.md`'s. The floor (§Boundary) never scales with it, and the Do-now gate's "declined with a reason and an offer" (`worklog_reference`) is the close of a below-bar finding. What rigor changes at each stage this layer adds is [`rigor_stages.md`](rigor_stages.md)'s table.
 
 ### Mode
 
@@ -194,7 +193,7 @@ Mode orders the owner touchpoints and the merge tier, nothing else; rigor keeps 
 ### Other conditions
 
 - **Room:** room is low when `python3 .claude/tools/model_registry.py for-role <tier> --json` returns `plansLow: true`, read across every plan paying for the tier's rows, never from the transport an agent chose. Low room narrows a panel (`orchestration` §2) and waits for a window with room; work that does not depend on the waiting review proceeds. Room never moves an admitted pre-code review after the code and never lowers a lens's tier or effort.
-- **Models:** the review a model's work gets follows its evidence, keyed by the declared tier and the domain (the triage tag names, or `untagged`). The evidence is its ladder row and its rated dispatch verdicts (`/orchestration_metrics`) and, for inline work, its ledger outcomes and escape rows by author model (`review_ledger.py rows`, `escape_log.py list`). A driver note or rail tier compensates a recorded weakness, and a weakness admits the mandate that covers it. Probation (`orchestration` reference `model_evidence.md`) runs the spine's spec verifier. The same evidence sizes delegation: a thinner brief and fewer handoffs for work the evidence covers.
+- **Models:** the review a model's work gets follows its evidence, keyed by the declared tier and the domain (the triage tag names, or `untagged`). The evidence is its ladder row and its rated dispatch verdicts (`/orchestration_metrics`) and, for inline work, its ledger outcomes by author model (`review_ledger.py rows`). A driver note or rail tier compensates a recorded weakness, and a weakness admits the mandate that covers it. Probation (`orchestration` reference `model_evidence.md`) runs the spine's spec verifier. The same evidence sizes delegation: a thinner brief and fewer handoffs for work the evidence covers.
 - **Urgency:** an owner-stated deadline trades latency, never coverage. An admitted pre-code review runs beside execution, and the commit waits on its verdict.
 - **Owner requests:** an explicit owner request to add or drop process overrides admission, except floor elements and owner approvals.
 - **Spend:** the owner's lean condition makes cost the row bar; it changes pins, never fields, admission or width (`orchestration` reference `spend_lean.md`).

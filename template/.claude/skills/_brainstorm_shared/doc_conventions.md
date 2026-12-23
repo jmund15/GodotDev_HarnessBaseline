@@ -1,7 +1,6 @@
 # Doc path, frontmatter and spawn placement (§5)
 
-> Detail body of the brainstorming shared surface, read at the step named in [`common.md`](common.md).
-> Section numbers are stable across the split; a § cited here that is not in this file is mapped to its file by the `common.md` index.
+> Cited below from sibling files: §6.3 in [`roadmap_schema.md`](roadmap_schema.md), §8 in [`flow_and_frontier.md`](flow_and_frontier.md).
 
 ---
 
@@ -83,4 +82,4 @@ Criterion 3 is the **submap-vs-sibling distinguisher**, NOT a gate the submap ou
 - ❌ **Over-spawning subfolders for sub-component forks** that fail criterion 1 (just an extension paragraph). Those belong as same-folder siblings.
 - ❌ **Promoting a submap to sibling-folder because the design doc feels reusable.** Reusability requires concrete *anticipated consumers* outside the parent topic, not just doc generality.
 
-**Important — child roadmap.md ownership:** for *deeper-scope* outcomes, `/update_roadmap` creates the child subfolder's `roadmap.md` on its second invocation; [`update_roadmap.md`](../../commands/update_roadmap.md) owns the single-executor rule.
+**Important — child roadmap.md ownership:** for *deeper-scope* outcomes, `/update_roadmap` creates the child subfolder's `roadmap.md` on its second invocation ([`doc_and_review.md` §*Step 8 — procedure*](../architecture_brainstorm/reference/doc_and_review.md#step-8--procedure)); [`update_roadmap.md`](../../commands/update_roadmap.md) owns the single-executor rule.

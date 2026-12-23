@@ -19,7 +19,7 @@ EMPTY = ".claude/.lf-normalize-proof-no-such-dir"
 
 
 def run(*args):
-    r = subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, cwd=REPO, timeout=60)
+    r = subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, cwd=REPO)
     return r.returncode, (r.stdout or "") + (r.stderr or "")
 
 

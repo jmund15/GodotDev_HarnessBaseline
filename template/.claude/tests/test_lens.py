@@ -214,30 +214,6 @@ def unshipped_registry_checks():
             lens.AGENTS, lens.REGISTRIES = saved
 
 
-def rule_hash_checks():
-    """review_ledger.rule_hash is the catalog's one hash, and lens carries no second name for it."""
-    import review_ledger
-    check("lens.py carries no rule_hash wrapper", not hasattr(lens, "rule_hash"))
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        checklist = root / "commands" / "checklists"
-        checklist.mkdir(parents=True)
-        body = "# Code Quality\n\n## Compliance (C)\n- c1\n\n## Design (D)\n- d1\n\n## Semantics (S)\n- s1\n"
-        (checklist / "code_quality.md").write_text(body, encoding="utf-8")
-        catalog = {
-            "cq.C": {"home": "commands/checklists/code_quality.md#Compliance (C)", "interaction": False},
-            "cq.D": {"home": "commands/checklists/code_quality.md#Design (D)", "interaction": False},
-        }
-        before = {k: review_ledger.rule_hash(k, root, catalog) for k in catalog}
-        check("rule_hash returns a sha256 per catalog key",
-              all(v and v.startswith("sha256:") for v in before.values()), before)
-        (checklist / "code_quality.md").write_text(body.replace("- c1", "- c1 changed"), encoding="utf-8")
-        after = {k: review_ledger.rule_hash(k, root, catalog) for k in catalog}
-        check("a Compliance edit changes cq.C", after["cq.C"] != before["cq.C"])
-        check("a Compliance edit leaves cq.D unchanged", after["cq.D"] == before["cq.D"])
-        check("a key outside the catalog has no hash", review_ledger.rule_hash("nope", root, catalog) is None)
-
-
 def tier_checks():
     """A lens header's `tier:` line names its seat tier; a lens without one takes its registry's tier."""
     text = (
@@ -406,7 +382,6 @@ def main():
     mandate_checks()
     registry_checks()
     unshipped_registry_checks()
-    rule_hash_checks()
     tier_checks()
     prefix_checks()
     companion_checks()

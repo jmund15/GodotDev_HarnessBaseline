@@ -49,15 +49,6 @@ def main() -> int:
         for name, text in (("test_user.py", "x\n"), ("_test_engine_helper.py", "x\n"),
                            ("test_mentions.py", "engine.py\n"), ("test_engine_core.py", "x\n")):
             (tests / name).write_text(text, encoding="utf-8")
-        shipped = getattr(ht, "shipped_proofs", None)
-        got = shipped(str(root), ".claude/tools/engine.py") if shipped else None
-        cases += [
-            ("shipped_proofs binds by name and by importer, as repo-relative paths",
-             got is not None and {".claude/tests/test_engine_core.py", ".claude/tests/test_user.py",
-                                  ".claude/tests/test_engine_more.py"} <= set(got)),
-            ("shipped_proofs skips a mention and a `_` fixture",
-             got is not None and not {".claude/tests/test_mentions.py", ".claude/tests/_test_engine_helper.py"} & set(got)),
-        ]
         from unittest.mock import patch
         from _proof_runner import catalog
 
@@ -77,10 +68,10 @@ def main() -> int:
             ".claude/tools/none.py": [],
         }
         cases += [
-            ("shipped_proofs_by_tool scans modules and discovers proofs once for three tools",
-             many is not None and calls == {"discover": 1, "sources": 1}),
-            ("shipped_proofs_by_tool returns each tool's literal proof list",
-             many is not None and {t: sorted(v) for t, v in many.items()} == literal),
+            ("one catalog scans modules and discovers proofs once for three tools",
+             calls == {"discover": 1, "sources": 1}),
+            ("`shipped_for` binds by name and by importer, and skips a mention and a `_` fixture",
+             {t: sorted(v) for t, v in many.items()} == literal),
         ]
         for label, ok in cases:
             print(("ok   " if ok else "FAIL ") + label + ("" if ok else "   bound=%s" % bound))

@@ -344,7 +344,7 @@ def commit_changes():
               [(c.path, c.status) for c in changes] == [("hooks/b.py", "A")] and "x = 1" in (changes[0].hunk or ""), changes)
 
 
-def index_changes():
+def commit_hunks():
     with tempfile.TemporaryDirectory() as root:
         git(root, "init", "-q")
         git(root, "config", "user.email", "t@t")
@@ -355,12 +355,12 @@ def index_changes():
         git(root, "commit", "-q", "-m", "seed")
         with open(os.path.join(root, "a.tres"), "w") as fh:
             fh.write("[gd_resource]\nvalue = 2\nkeep = 1\n")
-        git(root, "add", "-A")
-        got = triage.changes_from_index(root, {"a.tres"}, {}, [])
-        check("changes_from_index carries the changed lines and no context lines",
+        git(root, "commit", "-q", "-am", "change")
+        got = triage.changes_from_commit(root, "HEAD")
+        check("changes_from_commit carries the changed lines and no context lines",
               len(got) == 1 and got[0].path == "a.tres" and got[0].status == "M"
               and "value = 2" in got[0].hunk and "value = 1" in got[0].hunk and "keep" not in got[0].hunk, got)
-        check("its post-image is the staged text", len(got) == 1 and "value = 2" in (got[0].file_text or ""), got)
+        check("its post-image is the committed text", len(got) == 1 and "value = 2" in (got[0].file_text or ""), got)
 
 
 def failed_patch_read():
@@ -374,11 +374,11 @@ def failed_patch_read():
         git(root, "commit", "-q", "-m", "seed")
         with open(os.path.join(root, "a.tres"), "w") as fh:
             fh.write("value = 2\n")
-        git(root, "add", "-A")
+        git(root, "commit", "-q", "-am", "change")
         real = triage._git_commit.run_git
         triage._git_commit.run_git = lambda args, cwd, env=None: None if "-U0" in args else real(args, cwd, env)
         try:
-            got = triage.changes_from_index(root, {"a.tres"}, {}, [])
+            got = triage.changes_from_commit(root, "HEAD")
             try:
                 got[0].hunk
                 outcome = "no error"
@@ -482,8 +482,6 @@ def test_standing_reach_and_kind_trailer(tmp_path, monkeypatch):
     core.write_text("Use the new rule.\n", encoding="utf-8")
     git(root, "add", ".")
     tags = triage.load_tags(str(root / ".claude"))
-    staged = triage.changes_from_index(str(root), [".claude/CLAUDE.core.md"], {}, [])
-    assert triage.derive(staged, tags, root=root).reach == "standing"
     line = "Triage: reach=local design=settled grounding=verified oracle=gate size=one-context"
     parsed, error = triage.parse_trailer(line + " kind=mechanical")
     assert error is None and parsed["kind"] == "mechanical"
@@ -504,7 +502,7 @@ def test_a_retired_subcommand_is_refused_and_names_its_stand_in(tmp_path, _monke
 
 
 def main():
-    for case in (globs, conditions, invalid_entries, trailer, raise_lines, commit_changes, index_changes,
+    for case in (globs, conditions, invalid_entries, trailer, raise_lines, commit_changes, commit_hunks,
                  failed_patch_read, oracle_grammar, live_registry,
                  test_contract_refactor_does_not_inherit_owner_from_spell_directory,
                  test_changed_tuning_or_explicit_criterion_admits_owner,

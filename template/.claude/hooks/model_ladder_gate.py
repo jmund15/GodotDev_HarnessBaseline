@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compaction-scoped ladder markers, and the doctrine check both dispatch hooks deny on.
 
-dispatch_mechanism_guard (Workflow) and sidecar_dispatch_context (sidecar launches) deny a dispatch until the
+dispatch_mechanism_guard (Workflow) and tools/launch_checks.py (sidecar launches) deny a dispatch until the
 orchestration skill and the ladder are in this context. Which other skills a brief's job follows is the briefing
 session's judgment (orchestration §0 Governing skills); no reading of the brief decides it. The ladder is read in full, or printed as the per-tier slice
 (`model_registry.py for-role <tier>...`) for every tier the call implies; a deny that reaches the session
@@ -9,15 +9,9 @@ carries the whole `for-role` text for every tier the registry claims and records
 names each missing tier with its dispatch consumer. A slice credits when the run's own stdout appears whole
 inside the delivered output: the Bash PostToolUse entry (`--bash-credit`) compares against the text the run
 staged, so a command joined with `&&` earns credit and one cut by a pipe, filter or redirect earns none.
-Each recorded load is keyed by the digest of the text it delivered (the body of the SKILL.md read, or for a Skill
-call the session project's copy, which the client delivers; the ladder file read; the ladder a `for-role` run or an
-embedded deny cut from), and a checkout is credited by any load whose digest equals its own copy's, whichever
-checkout or route delivered it. So a session moving between checkouts whose copies match loads the doctrine once, one
-holding a copy the file has since left behind is denied until it reloads, and one that loaded two checkouts'
-differing copies is current against each (`ladder_credit`, `_hook_state.skill_in_context`). The checkout judged, named by the deny and cut into
-its embedded slice is the one the call runs in (`_root`), never the one the session started in. A deny names only
-the load that can credit the checkout it gates: only a Skill delivery known to match that checkout's copy earns a
-Skill route, so an unknown or differing delivery names the full Read of it (`skill_step`).
+One load since the session started or last compacted is enough, whichever checkout's copy it read
+(`ladder_credit`, `_hook_state.skill_in_context`). A deny names the paths, and embeds the slice, of the checkout
+the call runs in (`_root`), never the one the session started in.
 Class: process guard, blocking because the advisory that replaced it let the skip recur (instruction_quality §3)."""
 import json
 import os
@@ -30,9 +24,9 @@ from typing import NamedTuple
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _checkout_root  # noqa: E402
 from _shell_lex import is_python  # noqa: E402
-from _hook_state import (fire_once_since_compaction, ladder_loads, ladder_text_digest, record_ladder_load,  # noqa: E402
-                         mark_ladder_slice, read_json_salvage, state_path, update_json_locked, skill_in_context, consume_ladder_receipt, fail_ladder_receipt,
-                         ladder_receipt_failure, normalize_stdout, skill_delivery_root, stdout_sha256)
+from _hook_state import (fire_once_since_compaction, ladder_load, record_ladder_load, mark_ladder_slice,  # noqa: E402
+                         read_json_salvage, state_path, update_json_locked, skill_in_context, consume_ladder_receipt,
+                         fail_ladder_receipt, ladder_receipt_failure, normalize_stdout, stdout_sha256)
 
 SLICE_COMMAND = "python3 .claude/tools/model_registry.py for-role"
 RELATIVE_PATH = Path(".claude") / "reference" / "model_ladder_evidence.md"
@@ -57,29 +51,13 @@ def _root(payload):
 
 def expected_path(payload):
     """The absolute ladder path a denial names as its next step, in the checkout the call runs in and printed
-    absolute so a worktree cwd cannot misresolve it; a Read credits by the text's digest, never by the path."""
+    absolute so a worktree cwd cannot misresolve it."""
     return os.path.realpath(_root(payload if isinstance(payload, dict) else {}) / RELATIVE_PATH)
 
 
-def _digest_under(root):
-    return ladder_text_digest(Path(root) / RELATIVE_PATH)
-
-
-def ladder_digest(payload):
-    """The digest of the ladder file the session's next Read would deliver (line endings normalized), else None
-    when there is none: a load records it, and a session whose recorded digest differs holds older text."""
-    return _digest_under(_root(payload if isinstance(payload, dict) else {}))
-
-
-NONE, STALE, CURRENT = "none", "stale", "current"
-STALE_CAUSE = "the ladder file changed since this session loaded it"
-
-
 class LadderCredit(NamedTuple):
-    """`status` is NONE (no load since the session started or last compacted), STALE (every recorded load was cut
-    from text the ladder file has since left behind, so it credits nothing) or CURRENT; `full` is a whole-file Read
-    and `tiers` the tiers a slice printed, both empty unless CURRENT."""
-    status: str
+    """The ladder loads since the session started or last compacted: `full` a whole-file Read, `tiers` the tiers
+    slices printed."""
     full: bool
     tiers: frozenset
 
@@ -87,24 +65,12 @@ class LadderCredit(NamedTuple):
         return self.full or tier in self.tiers
 
 
-def ladder_credit(session_id="", root=None, state=None):
-    """The one reading of a session's ladder loads, for every gate, notice and tool: its `LadderCredit` against the
-    ladder file under `root` (default: `_root`, the checkout the call runs in), so a tool passes the checkout it
-    reads. `state` is the session state a caller already holds, else it is read for `session_id`;
-    unreadable state reads as NONE. Only the loads of that file's current text count, so loads of two checkouts'
-    differing ladders each credit their own; a load with no digest cannot be told stale and stands."""
+def ladder_credit(session_id="", state=None):
+    """The one reading of a session's ladder loads, for every gate, notice and tool. `state` is the session state
+    a caller already holds, else it is read for `session_id`; unreadable state reads as no load."""
     if state is None:
         state = read_json_salvage(state_path(session_id or ""))
-    loads = {digest: load for digest, load in ladder_loads(state).items() if load["full"] or load["tiers"]}
-    if not loads:
-        return LadderCredit(NONE, False, frozenset())
-    now = _digest_under(root if root is not None else _root({}))
-    held = [load for digest, load in loads.items() if digest in ("", now)]
-    if not held:
-        # No ladder under `root` (digest None) means no text was left behind, so the load cannot be told stale.
-        return LadderCredit(NONE if now is None else STALE, False, frozenset())
-    return LadderCredit(CURRENT, any(load["full"] for load in held),
-                        frozenset(tier for load in held for tier in load["tiers"]))
+    return LadderCredit(*ladder_load(state))
 
 
 def _full_read_succeeded(payload):
@@ -129,9 +95,9 @@ def _full_read_succeeded(payload):
 
 def mark_loaded(payload):
     """Arm readiness from a delivery that reached context: a successful Read covering a whole ladder file (any
-    checkout's, credited for that file's text), or a `for-role` run whose staged stdout appears whole inside the
-    delivered output (credited for the ladder that run cut from). A Bash result that was piped, filtered,
-    redirected, persisted, interrupted or failed credits nothing, and records why for the next deny."""
+    checkout's), or a `for-role` run whose staged stdout appears whole inside the delivered output. A Bash result
+    that was piped, filtered, redirected, persisted, interrupted or failed credits nothing, and records why for
+    the next deny."""
     if not isinstance(payload, dict):
         return False
     if payload.get("tool_name") == "Bash":
@@ -153,12 +119,11 @@ def mark_loaded(payload):
         return False
     if [os.path.normcase(part) for part in actual.parts[-3:]] != [os.path.normcase(part) for part in RELATIVE_PATH.parts]:
         return False
-    digest = ladder_text_digest(actual)
-    if digest is None:
+    if not actual.is_file():
         return False
 
     def update(state):
-        record_ladder_load(state, digest, full=True)
+        record_ladder_load(state, full=True)
         return True
 
     written, marked = update_json_locked(state_path(payload.get("session_id") or ""), update)
@@ -226,17 +191,7 @@ def _credit_delivered_slice(payload):
         fail_ladder_receipt(session_id, reason)
         return False
     tiers = [tier for tier in receipt.get("tiers") or [] if isinstance(tier, str) and tier]
-    ladder = receipt.get("ladder")
-    if ladder is None:
-        # A receipt staged before receipts named their ladder falls back to the hook's root, the one record it can
-        # have.
-        ladder = ladder_digest(payload)
-    elif not isinstance(ladder, str) or not ladder:
-        # No key can name the text it was cut from, and the no-digest key stands current under every checkout, so a
-        # receipt naming no digest credits nothing rather than every root.
-        fail_ladder_receipt(session_id, "the receipt's ladder is no digest")
-        return False
-    return bool(tiers and mark_ladder_slice(session_id, tiers, clear_receipt_failure=True, digest=ladder))
+    return bool(tiers and mark_ladder_slice(session_id, tiers, clear_receipt_failure=True))
 
 
 FAULT_NOTE = ("Dispatch doctrine check could not read its session state, so this call is allowed without it. "
@@ -245,56 +200,19 @@ FAULT_NOTE = ("Dispatch doctrine check could not read its session state, so this
 
 # The load steps the deny names and the post-compaction rule (`doctrine_rule`) states: one string per step.
 # One string names both routes, since a caller cannot always tell which it holds: a delegate has no Skill tool, and
-# a full SKILL.md Read records the same load (`skill_load_marker.py`). Only a Skill delivery known to match the
-# gate's checkout credits a Skill route; an unknown or differing delivery names the Read alone (`SKILL_READ_STEP`).
+# a full SKILL.md Read records the same load (`skill_load_marker.py`).
 SKILL_STEP = ('invoke Skill(skill="{name}"), or without the Skill tool Read `{path}` in full with the Read tool, '
               'no offset or limit ({rule})')
-SKILL_READ_STEP = ('Read `{path}` in full with the Read tool, no offset or limit ({rule}): the copy this checkout '
-                   'holds, which a Skill call does not deliver')
 SLICE_STEP = 'print the doctrine for {which}: `' + SLICE_COMMAND + ' {tiers}` (orchestration §5)'
 SLICE_BELOW_STEP = 'read the ladder slice for {which} below (orchestration §5)'
 READ_STEP = 'Read `{path}` in full, no offset or limit (orchestration §5)'
 
 
-def _delivery_root(payload):
-    """The checkout a `Skill` call delivers from: this process's project when it has one, else the root the
-    session's last Skill load recorded. None when neither is known, so no route is ruled out: a launcher child
-    has no `CLAUDE_PROJECT_DIR`, and its cwd is the checkout it launches in, not the session's."""
-    project = os.environ.get('CLAUDE_PROJECT_DIR')
-    if project:
-        return os.path.realpath(project)
-    recorded = skill_delivery_root(payload.get('session_id') or '') if isinstance(payload, dict) else ''
-    return os.path.realpath(recorded) if recorded else None
-
-
-def _skill_delivers_elsewhere(name, root, payload):
-    """True unless a Skill call is known to deliver the copy at `root`: the delivery root is known and is `root`, or
-    both checkouts carry a `SKILL.md` whose bodies are equal. An unknown delivery root names the Read alone: a
-    launcher child has no project env and its first deny has no prior Skill load to say where the client delivers
-    from, so a Skill call would load the session's copy and the caller would have to be denied twice to learn the
-    route that credits this checkout."""
-    project = _delivery_root(payload)
-    if not project:
-        return True
-    if os.path.normcase(project) == os.path.normcase(root):
-        return False
-    try:
-        import _compaction_record
-        here = _compaction_record.skill_file_digest(name, root)
-        there = _compaction_record.skill_file_digest(name, project)
-    except Exception:
-        return True
-    return here is None or there is None or here != there
-
-
 def skill_step(name, payload, rule):
-    """The one load step for skill `name` that credits this checkout: the Skill route and the full Read while a
-    Skill call is known to deliver this checkout's copy (the same delivery root, or equal bodies), else only the
-    Read, whose path is absolute so a worktree cwd cannot misresolve it."""
+    """The one load step for skill `name`: the Skill call, or a full Read of the call checkout's copy, whose path is
+    absolute so a worktree cwd cannot misresolve it."""
     root = os.path.realpath(_root(payload if isinstance(payload, dict) else {}))
     path = os.path.realpath(os.path.join(root, '.claude', 'skills', name, 'SKILL.md'))
-    if _skill_delivers_elsewhere(name, root, payload):
-        return SKILL_READ_STEP.format(path=path, rule=rule)
     return SKILL_STEP.format(name=name, path=path, rule=rule)
 
 
@@ -331,9 +249,8 @@ def _call_tiers(tiers):
 def _embedded_slice(session_id, payload):
     """The whole `for-role` text for every tier the call checkout's registry claims, recorded as loaded for all of
     them in one write, else None when it cannot be produced or recorded (the deny then names the command and
-    records nothing). Both the cut and the recorded digest are the ladder under `_root(payload)`: the text printed
-    is the doctrine that checkout's own `for-role` prints, and the credit is the one the re-issued call, judged
-    against the same checkout, is met by. One write means a later call pinning a different tier is already
+    records nothing). The text printed
+    is the doctrine the call checkout's own `for-role` prints (`_root`). One write means a later call pinning a different tier is already
     covered. When the plan cannot be resolved or the ladder cut fails, the ladder alone is embedded: the same
     doctrine, minus the room lines, and the only text an unidentified session can be given."""
     root = _root(payload if isinstance(payload, dict) else {})
@@ -360,11 +277,7 @@ def _embedded_slice(session_id, payload):
             text = model_registry.ladder_slice(claimed, path=str(ladder), data=data)
         except Exception:
             return None
-    try:
-        digest = ladder_text_digest(ladder)
-    except Exception:
-        return None
-    return text if digest and mark_ladder_slice(session_id, claimed, digest=digest) else None
+    return text if mark_ladder_slice(session_id, claimed) else None
 
 
 def _skill_held(session_id, payload):
@@ -382,17 +295,16 @@ def advance_notice(payload, tiers=None):
     session_id = payload.get('session_id') or ''
     if not session_id:
         return ''
-    credit = ladder_credit(session_id, _root(payload))
+    credit = ladder_credit(session_id)
     unmet = []
     if not _skill_held(session_id, payload):
         unmet.append(skill_step('orchestration', payload, 'orchestration §0'))
-    stale = ' (%s)' % STALE_CAUSE if credit.status == STALE else ''
     if tiers and not credit.full:
         missing = [tier for tier in tiers if not credit.covers(tier)]
         if missing:
-            unmet.append(SLICE_STEP.format(which='each tier the jobs pin', tiers=' '.join(missing)) + stale)
-    elif not tiers and credit.status != CURRENT:
-        unmet.append(SLICE_STEP.format(which='each tier the jobs pin', tiers='<tier>...') + stale)
+            unmet.append(SLICE_STEP.format(which='each tier the jobs pin', tiers=' '.join(missing)))
+    elif not tiers and not (credit.full or credit.tiers):
+        unmet.append(SLICE_STEP.format(which='each tier the jobs pin', tiers='<tier>...'))
     if not unmet or not fire_once_since_compaction(session_id, NOTICE_ONCE):
         return ''
     return '%s a dispatch is denied until you %s.' % (NOTICE_TAG, ' and '.join(unmet))
@@ -403,9 +315,8 @@ def doctrine_check(payload, tiers=None, embed_slice=False):
     one load route: the orchestration skill (orchestration §0) and the ladder (orchestration §5). The step after
     the load is to check the call against them and re-issue it, because they exist to change the call. Both are
     observed state, never the route or pin they inform. A compaction clears the ladder, and the skill unless the
-    client re-attached it whole (`_hook_state.skill_in_context` reads that attachment from the payload's transcript). A full SKILL.md Read marks the skill loaded
-    too (skill_load_marker.py). Each deny names the load that credits this checkout: the Skill route and the full Read
-    while a Skill delivery is known to deliver this checkout's copy, else the full Read alone (`skill_step`). State the lock cannot write fails open with the fault note
+    client re-attached it whole (`_hook_state.skill_in_context` reads that attachment from the payload's transcript).
+    A full SKILL.md Read marks the skill loaded too (skill_load_marker.py). State the lock cannot write fails open with the fault note
     (instruction_quality §16): no load could be recorded.
 
     The ladder is met by a full Read or by `model_registry.py for-role` for every tier the call implies.
@@ -421,10 +332,9 @@ def doctrine_check(payload, tiers=None, embed_slice=False):
     written, state = update_json_locked(state_path(session_id), dict)
     if not written:
         return None, FAULT_NOTE
-    credit = ladder_credit(session_id, _root(payload), state)
+    credit = ladder_credit(session_id, state)
     unmet, slice_text = [], None
-    skill_held = _skill_held(session_id, payload)
-    if not skill_held:
+    if not _skill_held(session_id, payload):
         unmet.append(skill_step('orchestration', payload, 'orchestration §0'))
     if not credit.full:
         needed = _call_tiers(tiers)
@@ -440,10 +350,7 @@ def doctrine_check(payload, tiers=None, embed_slice=False):
                              else SLICE_STEP.format(which=named, tiers=' '.join(missing)))
     if not unmet:
         return None, None
-    stale = credit.status == STALE and len(unmet) > (0 if skill_held else 1)
-    causes = ((['is not in context since the session started or last compacted'] if not (stale and skill_held) else [])
-              + (['is out of date: ' + STALE_CAUSE] if stale else []))
-    reason = ('Dispatch DENIED: the dispatch doctrine ' + ' and '.join(causes) + '. '
+    reason = ('Dispatch DENIED: the dispatch doctrine is not in context since the session started or last compacted. '
               'Load it: ' + '; '.join(unmet) + '. Then check this call against it (route, jobs, '
               'models, efforts, reading) and re-issue it with any change it calls for.')
     failure = ladder_receipt_failure(session_id) if session_id else None

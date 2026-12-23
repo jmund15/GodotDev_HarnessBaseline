@@ -97,6 +97,8 @@ def case_retired_keys_are_named_with_where_and_replacement():
     assert "drive_commands" in by_key and "delete" in by_key["drive_commands"], lines
     assert adaptation.retired_keys({"memory_domains": [{"name": "New", "paths": []}], "tests_root": "T"}) == []
     assert adaptation.retired_keys({}) == [] and adaptation.retired_keys({"memory_domains": "wrong"}) == []
+    assert [line.split()[0] for line in adaptation.retired_keys({"proof_serial": {}})] == ["proof_serial"]
+    assert [line.split()[0] for line in adaptation.retired_keys({"content_scopes": []})] == ["content_scopes"]
 
 
 def case_a_table_row_is_one_path_and_walks_nested_lists():
@@ -135,6 +137,7 @@ def case_the_relative_form_and_the_vault_root_come_from_the_same_key():
         _claude_dir_with(tmp, None)
         assert adaptation.vault_project_rel(tmp).as_posix() == "DevProjects/Sample/Claude", adaptation.vault_project_rel(tmp)
         assert adaptation.vault_root(tmp).as_posix() == "/vault", adaptation.vault_root(tmp)
+        assert adaptation.expanded_vault("~/vault").as_posix() == os.path.expanduser("~/vault").replace("\\", "/")
         _claude_dir_with(tmp, json.dumps({"vault_project_dir": "Notes/{project}/Agent"}))
         assert adaptation.vault_project_rel(tmp).as_posix() == "Notes/Sample/Agent", adaptation.vault_project_rel(tmp)
         assert adaptation.vault_project_dir(tmp) == adaptation.vault_root(tmp) / adaptation.vault_project_rel(tmp)
@@ -165,17 +168,14 @@ def case_the_vault_verb_prints_the_absolute_and_the_relative_form():
         adaptation._CACHE.clear()
         got = {}
         for form in ("dir", "relative"):
-            run = subprocess.run([sys.executable, "-B", tool, "vault", form], capture_output=True, text=True,
-                                 timeout=60)
+            run = subprocess.run([sys.executable, "-B", tool, "vault", form], capture_output=True, text=True)
             assert run.returncode == 0, (form, run.returncode, run.stderr)
             got[form] = run.stdout.strip()
         assert got == {"dir": "/vault/DevProjects/Sample/Claude", "relative": "DevProjects/Sample/Claude"}, got
-        bad = subprocess.run([sys.executable, "-B", tool, "vault", "nowhere"], capture_output=True, text=True,
-                             timeout=60)
+        bad = subprocess.run([sys.executable, "-B", tool, "vault", "nowhere"], capture_output=True, text=True)
         assert bad.returncode == 2, (bad.returncode, bad.stderr)
         os.remove(os.path.join(root, ".claude", "baseline.lock.json"))
-        unknown = subprocess.run([sys.executable, "-B", tool, "vault", "dir"], capture_output=True, text=True,
-                                 timeout=60)
+        unknown = subprocess.run([sys.executable, "-B", tool, "vault", "dir"], capture_output=True, text=True)
         assert unknown.returncode == 1 and "baseline.lock.json" in unknown.stderr, (unknown.returncode, unknown.stderr)
     finally:
         adaptation._CACHE.clear()
@@ -194,20 +194,20 @@ def case_the_retired_proof_timeouts_key_is_named_and_no_longer_a_key():
     assert "proof_timeouts" not in adaptation.DEFAULTS and "proof_timeouts" not in adaptation._TYPES, "still a key"
 
 
-def case_proof_skip_base_copies_defaults_off_and_rejects_a_wrong_type():
+def case_proof_skip_base_copies_defaults_on_and_rejects_a_wrong_type():
     tmp = tempfile.mkdtemp(prefix="adaptation_skip_base_copies_")
     try:
         assert adaptation._TYPES.get("proof_skip_base_copies") is bool, adaptation._TYPES.get("proof_skip_base_copies")
         claude_dir = _claude_dir_with(tmp, None)
-        assert adaptation.DEFAULTS.get("proof_skip_base_copies") is False, \
+        assert adaptation.DEFAULTS.get("proof_skip_base_copies") is True, \
             adaptation.DEFAULTS.get("proof_skip_base_copies")
-        assert adaptation.get(claude_dir, "proof_skip_base_copies") is False
-        claude_dir = _claude_dir_with(tmp, json.dumps({"proof_skip_base_copies": True}))
+        assert adaptation.get(claude_dir, "proof_skip_base_copies") is True
+        claude_dir = _claude_dir_with(tmp, json.dumps({"proof_skip_base_copies": False}))
         result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
-        assert result.get("proof_skip_base_copies") is True and err == "", (result.get("proof_skip_base_copies"), err)
+        assert result.get("proof_skip_base_copies") is False and err == "", (result.get("proof_skip_base_copies"), err)
         claude_dir = _claude_dir_with(tmp, json.dumps({"proof_skip_base_copies": "yes"}))
         result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
-        assert result.get("proof_skip_base_copies") is False, result.get("proof_skip_base_copies")
+        assert result.get("proof_skip_base_copies") is True, result.get("proof_skip_base_copies")
         assert "proof_skip_base_copies" in err and len(err.strip().splitlines()) == 1, err
     finally:
         _rm(tmp)
@@ -229,7 +229,7 @@ def main():
                  case_a_path_ending_in_a_list_names_each_row_and_never_crashes,
                  case_the_retired_free_seat_key_is_named_and_no_longer_a_key,
                  case_the_retired_proof_timeouts_key_is_named_and_no_longer_a_key,
-                 case_proof_skip_base_copies_defaults_off_and_rejects_a_wrong_type,
+                 case_proof_skip_base_copies_defaults_on_and_rejects_a_wrong_type,
                  case_the_shipped_table_is_well_formed_and_no_shipped_adaptation_file_holds_a_retired_key):
         try:
             case()
@@ -315,23 +315,6 @@ def main():
             cases.append(("a wrong-typed " + key + " falls back to []", result.get(key) == []))
             cases.append(("a wrong-typed " + key + " names itself in one stderr line",
                           key in err and len(err.strip().splitlines()) == 1))
-        # --- instruction_scope: the behavior check and duplicate scan's scope ----------
-        default_scope = {"paths": [], "rows_dir": None}
-        claude_dir = _claude_dir_with(tmp, None)
-        cases.append(("instruction_scope defaults to an empty scope",
-                      adaptation.DEFAULTS.get("instruction_scope") == default_scope
-                      and adaptation.get(claude_dir, "instruction_scope") == default_scope))
-        scope = {"paths": ["a/*.md"], "rows_dir": "rows"}
-        claude_dir = _claude_dir_with(tmp, json.dumps({"instruction_scope": scope}))
-        result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
-        cases.append(("an object loads under instruction_scope",
-                      result.get("instruction_scope") == scope and err == ""))
-        claude_dir = _claude_dir_with(tmp, json.dumps({"instruction_scope": ["a"]}))
-        result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
-        cases.append(("a wrong-typed instruction_scope falls back to the empty scope",
-                      result.get("instruction_scope") == default_scope))
-        cases.append(("a wrong-typed instruction_scope names itself in one stderr line",
-                      "instruction_scope" in err and len(err.strip().splitlines()) == 1))
         # --- review_mandates / review_scope: the review ledger's catalog and path scope ----
         for key, value in (("review_mandates", {"cq.C": {"home": "h", "interaction": False}}),
                            ("review_scope", {"exclude_dirs": [".claude"], "exclude_suffixes": [".png"]})):
@@ -388,21 +371,14 @@ def main():
                       result.get("lens_preloads") == {} and "lens_preloads" in err
                       and len(err.strip().splitlines()) == 1))
         # --- gate_cadence: the harness' one cadence data key --------------------------------
-        empty = {"slice": [], "merge": [], "close": [], "wide": []}
+        empty = {"slice": [], "merge": [], "close": []}
         claude_dir = _claude_dir_with(tmp, None)
         cases.append(("gate_cadence defaults to the empty table",
                       adaptation.DEFAULTS.get("gate_cadence") == empty
                       and adaptation.get(claude_dir, "gate_cadence") == empty))
         good = {"slice": ["run the edited unit's proof file"],
                 "merge": ["npm run verify:merge"],
-                "close": ["python3 .claude/scripts/harness_tests.py --close"],
-                "wide": [{"runner": "(?:python3?\\s+)?\\S*harness_tests\\.py\\b", "exempt": ["^--help$"],
-                          "narrow": None},
-                         {"runner": "npm run verify\\b", "exempt": [],
-                          "narrow": {"requires": ["^--reach$", "\\.spec\\.ts$"]}},
-                         {"runner": "runtests\\.ps1", "exempt": [],
-                          "narrow": {"declared": {"arg": "Filter", "glob": "**/*.cs",
-                                                  "decl": ["class\\s+(\\w+)"], "admit": []}}}]}
+                "close": ["python3 .claude/scripts/harness_tests.py --close"]}
         claude_dir = _claude_dir_with(tmp, json.dumps({"gate_cadence": good}))
         result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
         cases.append(("a valid gate_cadence table loads", result.get("gate_cadence") == good and err == ""))
@@ -588,7 +564,7 @@ def main():
         bad_cmd = "%s -c \"import sys; sys.exit(3)\"" % sys.executable.replace("\\", "/")
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"index_prebuild": [bad_cmd, ok_cmd], "tests_root": "T", "ungated_test_dirs": {"Stress": "soak"},
-                       "gate_cadence": good, "regenerable_ignored": ["TreeA", "TreeB"]}, fh)
+                       "gate_cadence": good, "teardown_helpers": ["TreeA", "TreeB"]}, fh)
         tools_copy = os.path.join(cdir, "tools")
         copy_closure(cdir, "tools/adaptation.py", "tools/gate_cadence.py", "hooks/_msys.py")
 
@@ -609,7 +585,7 @@ def main():
         # A `|`-joined reader splits list output on newlines, so a value
         # that crosses the process boundary must carry no platform CR. Read the raw bytes: the text-mode helper
         # above translates newlines and would hide it.
-        raw = subprocess.run([sys.executable, os.path.join(tools_copy, "adaptation.py"), "get", "regenerable_ignored"],
+        raw = subprocess.run([sys.executable, os.path.join(tools_copy, "adaptation.py"), "get", "teardown_helpers"],
                              capture_output=True, cwd=tmp)
         cases.append(("get prints a list with LF endings on this host",
                       raw.returncode == 0 and b"\r" not in raw.stdout
@@ -620,10 +596,10 @@ def main():
         cases.append(("get gate_cadence prints the table as one JSON line",
                       code == 0 and len(out.splitlines()) == 1 and json.loads(out) == good))
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
-            json.dump({"gate_cadence": dict(good, wide=[{"runner": "[", "exempt": [], "narrow": None}])}, fh)
+            json.dump({"gate_cadence": dict(good, slice=[""])}, fh)
         code, _, err = cli("get", "gate_cadence")
         cases.append(("a malformed gate_cadence row exits 1 naming the row",
-                      code == 1 and "wide[0].runner" in err))
+                      code == 1 and "slice[0]" in err))
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"index_prebuild": [bad_cmd, ok_cmd], "tests_root": "T", "ungated_test_dirs": {"Stress": "soak"},
                        "gate_cadence": good}, fh)
@@ -662,7 +638,7 @@ def main():
             cases.append(("run names a missing command and exits 0", code == 0 and "no_such_tool_xyz" in err and "Traceback" not in err))
 
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
-            json.dump({"pr_pipeline": {"gate": ["a b", "/c"]}, "instruction_scope": {"paths": [], "rows_dir": None}}, fh)
+            json.dump({"pr_pipeline": {"gate": ["a b", "/c"]}}, fh)
         code, out, _ = cli("get", "pr_pipeline.gate")
         cases.append(("get pr_pipeline.<point> prints one entry per line", code == 0 and out.splitlines() == ["a b", "/c"]))
         code, out, _ = cli("get", "pr_pipeline.sync")
@@ -675,7 +651,7 @@ def main():
         code, out, _ = cli("get", "post_pull")
         cases.append(("get post_pull prints one entry per line", code == 0 and out.splitlines() == ["a {pre_pull}", "b"]))
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
-            json.dump({"pr_pipeline": {"gate": ["a b", "/c"]}, "instruction_scope": {"paths": [], "rows_dir": None}}, fh)
+            json.dump({"pr_pipeline": {"gate": ["a b", "/c"]}}, fh)
         code, out, _ = cli("get", "post_pull")
         cases.append(("get of an unset post_pull prints nothing and exits 0", code == 0 and out == ""))
         code, _, err = cli("get", "pr_pipeline.gates")
@@ -686,22 +662,24 @@ def main():
             json.dump({"pr_ready": ["a {base}", "b"]}, fh)
         code, out, _ = cli("get", "pr_ready")
         cases.append(("get pr_ready prints one entry per line", code == 0 and out.splitlines() == ["a {base}", "b"]))
-        code, out, _ = cli("get", "instruction_scope.rows_dir")
+        with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"command_validation": {"unset": None}}, fh)
+        code, out, _ = cli("get", "command_validation.unset")
         cases.append(("a dotted entry that holds null prints it rather than exiting 2", code == 0 and out.strip() == "None"))
         # A boundary reader must tell an unset key from a config it could not read: a confinement list
         # is a consumer that cannot proceed on a defaulted answer.
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"tests_root": "T"}, fh)
-        code, out, err = cli("get", "regenerable_ignored")
+        code, out, err = cli("get", "teardown_helpers")
         cases.append(("an unset key prints nothing and exits 0", code == 0 and out == "" and err == ""))
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write("{not json")
-        code, out, err = cli("get", "regenerable_ignored")
+        code, out, err = cli("get", "teardown_helpers")
         cases.append(("an unparseable config exits 1 naming the file, with no value on stdout",
                       code == 1 and out == "" and "unparseable" in err and "adaptation.json" in err))
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
-            json.dump({"regenerable_ignored": "TreeA"}, fh)
-        code, out, err = cli("get", "regenerable_ignored")
+            json.dump({"teardown_helpers": "TreeA"}, fh)
+        code, out, err = cli("get", "teardown_helpers")
         cases.append(("a wrong-typed key exits 1 rather than reading as its default",
                       code == 1 and out == "" and "wrong-typed" in err))
         plugin_cases(cases, tmp)
@@ -792,6 +770,30 @@ def plugin_cases(cases, tmp):
         cases.append(("plugin_entry raises PluginUnreadable: " + label,
                       raised is not None and raised.name == "bench" and raised.error == got.error))
 
+    profile = os.path.join(tmp, "workstation_profile.json")
+    gone = os.path.join(tmp, "not_installed_here")
+    saved = os.environ.get("WORKSTATION_PROFILE_PATH")
+    os.environ["WORKSTATION_PROFILE_PATH"] = profile
+    try:
+        with open(profile, "w", encoding="utf-8") as fh:
+            json.dump({"absent_plugin_roots": [gone]}, fh)
+        claude = _claude_dir_with(tmp, json.dumps({"plugins": {"bench": gone}}))
+        got = adaptation.plugin(claude, "bench")
+        cases.append(("a missing root setup recorded as not installed here is absent, and says so",
+                      got.state == "absent" and gone in got.error))
+        cases.append(("plugin_entry of a plugin not installed here is None", adaptation.plugin_entry(claude, "bench") is None))
+        cases.append(("plugin_list reports no lost check for a plugin not installed here",
+                      adaptation.plugin_list(claude, "usage_markers") == ([], [])))
+        cases.append(("a missing root the record does not name stays unreadable",
+                      state_of({"bench": gone + "_moved"}).state == "unreadable"))
+        os.makedirs(gone)
+        cases.append(("a recorded root that exists is checked, never skipped", state_of({"bench": gone}).state == "unreadable"))
+    finally:
+        if saved is None:
+            os.environ.pop("WORKSTATION_PROFILE_PATH", None)
+        else:
+            os.environ["WORKSTATION_PROFILE_PATH"] = saved
+
     edit_root = _plugin_root(tmp, "edit")
     claude = _claude_dir_with(tmp, json.dumps({"plugins": {"bench": edit_root}}))
     first = adaptation.plugin(claude, "bench").state
@@ -832,10 +834,10 @@ def plugin_cases(cases, tmp):
                   done.returncode == 0 and "state: absent" in done.stdout))
 
     calls = getattr(adaptation, "ENTRY_CALLS", {}).get("bench", {})
-    cases.append(("ENTRY_CALLS names the bench's ten calls with their parameter names",
-                  calls == {"roster_summary": [], "ladder_banner": [], "has_rosters": [], "rosters": ["pid_alive"],
+    cases.append(("ENTRY_CALLS names the bench's six calls with their parameter names",
+                  calls == {"has_rosters": [], "rosters": ["pid_alive"],
                             "running_cells": ["name"], "detached_units": ["session_id", "pid_alive"],
-                            "campaign_of": ["label"], "grid_running": ["campaign"], "wait_call": ["target"],
+                            "wait_call": ["target"],
                             "live_runs": ["process_table"]}))
 
     seen_root = _plugin_root(tmp, "corevar", entry_text="import os\nSEEN = os.environ.get('HARNESS_CORE_ROOT')\n"

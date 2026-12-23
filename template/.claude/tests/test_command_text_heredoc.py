@@ -3,8 +3,7 @@
 
 Arms: bodies are removed (the false-positive class), surrounding commands survive (so a real
 violation on a command line is still matchable), and a violation OUTSIDE a heredoc is never
-dropped -- without that arm a function returning "" would pass the first. The module this file
-first tested, `_command_text.py`, is now a shim that re-exports `_shell_lex`, where `executable_text` lives.
+dropped -- without that arm a function returning "" would pass the first.
 
     python -m pytest .claude/tests/test_command_text_heredoc.py -q
 """

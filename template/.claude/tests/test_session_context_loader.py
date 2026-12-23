@@ -33,28 +33,6 @@ def main():
         if not cond:
             failures.append(label + (": " + str(detail)[:200] if detail else ""))
 
-    class FakeRegistry:
-        @staticmethod
-        def transports():
-            return ["deepseek", "codex", "opencode", "anthropic"]
-
-        @staticmethod
-        def transport_meta(name):
-            return {"launcher": ".claude/scripts/%s_sidecar.sh" % name}
-
-        @staticmethod
-        def available_models():
-            return [
-                {"transport": "codex", "alias": "codex-row"},
-                {"transport": "opencode", "alias": "opencode-row"},
-                {"transport": "anthropic", "alias": "anthropic-row"},
-            ]
-
-    launchers = scl.sidecar_launchers(FakeRegistry, "codex")
-    check("sidecar checks skip the current and unavailable transports",
-          launchers == [("opencode", "opencode_sidecar.sh", "opencode-row"),
-                        ("anthropic", "anthropic_sidecar.sh", "anthropic-row")], str(launchers))
-
     # --- self_improvement_advisory: startup-only, silent when nothing is due -----------
     # Run the live tool against isolated data, without copying its dependency graph.
     due_root = Path(tempfile.mkdtemp(prefix="scl_due_"))
@@ -121,12 +99,7 @@ def main():
         patches = {
             "is_worktree": lambda: False,
             "is_cloud": lambda: False,
-            "sweep_stray_search_indexes": lambda _root: None,
             "setup_submodule": lambda _root: "OK",
-            "sidecar_health": lambda _root: {
-                "sidecar-a": "opus: OK (model=m endpoint=ENDPOINT-DETAIL) window=off-peak until 01:00 UTC",
-                "sidecar-b": "sol: shape rating: none exists"},
-            "roster_health": lambda _root: "OK",
             "get_git_branch": lambda: "main",
             "get_uncommitted_count": lambda: 0,
             "get_upstream_drift": lambda: (24, 3, 30.0),
@@ -136,25 +109,18 @@ def main():
         output = run_main(main_root, patches)
         check("a fresh startup carries no reload reminder (the session_digest listing owns pickup)",
               "<context-reload-reminder>" not in output and "session_digest.py" not in output, output[-600:])
-        check("an OK sidecar prints its model and trailing facts, not its probe detail",
-              "sidecar-a: opus OK window=off-peak until 01:00 UTC" in output
-              and "ENDPOINT-DETAIL" not in output, output[:800])
-        check("a sidecar that is not OK keeps its full status",
-              "sidecar-b: sol: shape rating: none exists" in output, output[:800])
         check("a local session gets no cloud contract", "<cloud-session>" not in output)
         check("a fresh startup repeats no branch or commit block the client already shows, but keeps the upstream drift",
               "Git: main" not in output and "Recent {{PROJECT_NAME}} commits:" not in output
               and "24 ahead, 3 behind" in output and "30h" in output, output[-900:])
         check("a fresh startup in the main checkout prints no Worktree line", "Worktree:" not in output, output[:300])
-        check("a healthy item (an OK step, an OK roster) is silent in the Env line",
-              "rosters OK" not in output and "submodule OK" not in output, output[:600])
+        check("a healthy step is silent in the Env line", "submodule OK" not in output, output[:600])
         compact_out = run_main(main_root, patches, source="compact")
         check("compact prints the branch, drift and commit block",
               "Git: main | clean" in compact_out and "24 ahead, 3 behind" in compact_out
               and "Recent {{PROJECT_NAME}} commits:" in compact_out, compact_out[-900:])
-        check("compact folds the reload reminder into one [compaction] line",
-              "<context-reload-reminder>" not in compact_out
-              and sum(1 for ln in compact_out.splitlines() if ln.startswith("[compaction]")) == 1, compact_out[-500:])
+        check("compact adds no reload reminder or compaction note: CLAUDE.md already says to search memory",
+              "<context-reload-reminder>" not in compact_out and "[compaction]" not in compact_out, compact_out[-500:])
         for quiet_source in ("clear", "resume"):
             quiet_out = run_main(main_root, patches, source=quiet_source)
             check("%s prints the branch and commit block" % quiet_source,
@@ -213,9 +179,9 @@ def main():
         full_text = Path(full_path).read_text(encoding="utf-8") if full_path and os.path.isfile(full_path) else ""
         check("an oversize loader output stays within the client's hook-text cap", big_bytes <= HOOK_TEXT_CAP,
               "%d bytes" % big_bytes)
-        check("an oversize loader output keeps its opening whole lines and its compaction line",
+        check("an oversize loader output keeps its opening whole lines",
               big_out.startswith("<session-context>") and "PLANTED-ENV-000 " in big_out
-              and "[compaction]" in big_out and all(ln.endswith("x" * 60) for ln in big_out.splitlines()
+              and all(ln.endswith("x" * 60) for ln in big_out.splitlines()
                                                     if ln.startswith("  PLANTED-ENV-")), big_out[-500:])
         check("an oversize loader output names the file that holds all of it, absolute",
               os.path.isabs(full_path) and "PLANTED-ENV-399 " in full_text and "STEP-REPORT" in full_text
@@ -226,9 +192,7 @@ def main():
         (main_root / ".claude" / "auto-memory").mkdir(parents=True)
         (main_root / ".claude" / "auto-memory" / "MEMORY.md").write_text(
             "# Memory Index\n- MEMORY-MARKER\n", encoding="utf-8")
-        sidecar_probes = []
-        cloud_patches = dict(patches, is_cloud=lambda: True,
-                             sidecar_health=lambda _root: sidecar_probes.append(1) or {"sidecar-x": "UNAVAILABLE"})
+        cloud_patches = dict(patches, is_cloud=lambda: True)
         cloud_out = run_main(main_root, cloud_patches, source="compact")
         check("cloud session gets the memory index", "MEMORY-MARKER" in cloud_out)
         (main_root / ".claude" / "auto-memory" / "MEMORY.md").write_text(
@@ -237,14 +201,10 @@ def main():
         report_step = types.SimpleNamespace(report_lines=lambda root: ["", "STEP-REPORT"])
         cloud_big = run_main(main_root, cloud_patches, source="compact", step_modules=(report_step,))
         check("an oversize cloud output cuts the bulk memory index before the closing lines, within the cap",
-              len(cloud_big.encode("utf-8")) <= HOOK_TEXT_CAP and "[compaction]" in cloud_big
+              len(cloud_big.encode("utf-8")) <= HOOK_TEXT_CAP
               and "STEP-REPORT" in cloud_big, "%d bytes; %s" % (len(cloud_big.encode("utf-8")), cloud_big[-400:]))
         check("cloud session is not told to load an unprovisioned plugin tool",
               "select:mcp__plugin_semantic-search" not in cloud_out)
-        check("cloud reload reminder names the Grep fallback for memory search",
-              "Grep over .claude/auto-memory/" in cloud_out)
-        check("cloud session probes no sidecar (the contract lists them absent) and prints no status line for one",
-              not sidecar_probes and "sidecar-x" not in cloud_out, (sidecar_probes, cloud_out[:600]))
 
         # An undecodable byte must not crash SessionStart.
         (main_root / ".claude" / "auto-memory" / "MEMORY.md").write_bytes(b"# idx\n\xff\xfe bad\n")
@@ -301,11 +261,9 @@ def main():
     check("--setup-runsettings without the engine module prints SKIPPED and exits 1",
           code == 1 and printed.getvalue().startswith("SKIPPED"), printed.getvalue())
 
-    # A project without the benchmark battery gets the generic context and no roster status.
+    # A project without the engine modules gets the generic context.
     with tempfile.TemporaryDirectory(prefix="scl_plain_") as plain_dir:
         plain_root = Path(plain_dir)
-        check("a project without the benchmark battery reports no roster status",
-              scl.roster_health(plain_root) == "", scl.roster_health(plain_root))
         for is_cloud_session in (False, True):
             plain_out = run_main(plain_root, dict(patches, is_cloud=lambda: is_cloud_session,
                                                   is_worktree=lambda: True), source="compact")
@@ -327,6 +285,43 @@ def main():
             check("sidecar %s: still prints the session-context envelope" % sidecar_source,
                   "<session-context>" in delegate_out and "</session-context>" in delegate_out, delegate_out[-300:])
 
+    # A local delegate's checkout is prepared by whoever launched it, so the loader runs no setup, health or git
+    # step for it: only the step modules' env lines print, beside the locations and fault lines.
+    with tempfile.TemporaryDirectory(prefix="scl_delegate_") as delegate_dir:
+        delegate_root = Path(delegate_dir)
+        (delegate_root / ".claude" / "skills" / "project_subsystems").mkdir(parents=True)
+        (delegate_root / ".claude" / "skills" / "project_subsystems" / "adaptation.json").write_text(
+            json.dumps({"doc_roots": ["D:/Vault/DELEGATE-ROOT"]}), encoding="utf-8")
+        real_step_results = scl._step_results
+        touched = []
+
+        def recording_step_results(name, *args):
+            touched.append(name)
+            return real_step_results(name, *args)
+
+        def touch(name, value):
+            return lambda *args, **kwargs: touched.append(name) or value
+
+        delegate_patches = dict(patches, _step_results=recording_step_results,
+                                setup_submodule=touch("setup_submodule", "OK"),
+                                get_git_branch=touch("get_git_branch", "main"),
+                                workstation_status=touch("workstation_status", "OK"))
+        godot_like = types.SimpleNamespace(env_lines=lambda root, cloud: ["  GODOT_BIN: NOT FOUND"])
+        delegate_out = run_main(delegate_root, delegate_patches, source="compact", sidecar=True,
+                                step_modules=(godot_like,))
+        check("a local delegate calls only its env_lines hook",
+              touched == ["env_lines"], repr(touched))
+        check("a local delegate still gets its env line and locations line",
+              "GODOT_BIN: NOT FOUND" in delegate_out and "D:/Vault/DELEGATE-ROOT" in delegate_out
+              and delegate_out.startswith("<session-context>")
+              and delegate_out.rstrip().endswith("</session-context>"), delegate_out[-700:])
+        check("a local delegate prints no Env, Git or Worktree line",
+              not any(marker in delegate_out for marker in ("Env: ", "Git: ", "Worktree:")), delegate_out[-700:])
+        broken_env = types.SimpleNamespace(env_lines=lambda root, cloud: (_ for _ in ()).throw(ValueError("env bug")))
+        fault_out = run_main(delegate_root, delegate_patches, sidecar=True, step_modules=(broken_env,))
+        check("a local delegate reports a raising step module",
+              "Session step modules: FAILED (env_lines ValueError: env bug)" in fault_out, fault_out[-500:])
+
     # A delegate holds neither ToolSearch/LSP nor the owner's /worklog and rebuild commands, so the lines that steer
     # to them (the step modules' nudge_lines and report_lines, the pending-worklog count) reach an owner session only.
     # What counts as a delegate is `_prompt_provenance.in_delegate`: the launcher env, entrypoint sdk-cli, agent_id.
@@ -336,12 +331,11 @@ def main():
         (owner_root / ".claude" / "worklog-pending.md").write_text("<!-- HEADER -->\n- ADD item\n", encoding="utf-8")
         advisory = types.SimpleNamespace(nudge_lines=lambda results, cloud: ["", "STEP-NUDGE"],
                                          report_lines=lambda root: ["", "STEP-REPORT"])
-        banners = dict(patches, ladder_banner=lambda root: "BANNER-LADDER",
-                       skill_listing_banner=lambda root, data: "BANNER-LISTING")
+        banners = dict(patches, skill_listing_banner=lambda root, data: "BANNER-LISTING")
         owner_out = run_main(owner_root, banners, step_modules=(advisory,))
         check("an owner session gets the nudge, the report, the pending-worklog line and the banners",
               all(text in owner_out for text in ("STEP-NUDGE", "STEP-REPORT", "Cloud worklog: 1 pending",
-                                                 "BANNER-LADDER", "BANNER-LISTING")), owner_out[-500:])
+                                                 "BANNER-LISTING")), owner_out[-500:])
         check("an owner session prints no free-catalog line: the free CLI seat is retired",
               "free catalog" not in owner_out, owner_out[-500:])
         for who, env, extra in (("a launcher child", {"CLAUDE_CODE_SIDECAR": "1"}, {}),
@@ -445,21 +439,6 @@ def main():
             os.chdir(cwd)
         check("the drift reader counts unpushed commits against the upstream",
               drift is not None and drift[:2] == (2, 0) and 0 <= drift[2] < 1, repr(drift))
-
-    # A process hoarding handles pins kernel memory no RAM listing shows: the step names it with its pid.
-    rows = [(20296, "SystemSettings.exe", 3_563_258), (10028, "ServiceShell.exe", 45_661), (4, "System", 9_000)]
-    status = scl.handle_hoarders(rows)
-    check("a hoarder above the floor is named with its pid and count; the processes below it are not",
-          "SystemSettings.exe pid 20296" in status and "3,563,258" in status and "ServiceShell" not in status,
-          status)
-    check("no process above the floor: no status", scl.handle_hoarders(rows[1:]) == "", scl.handle_hoarders(rows[1:]))
-    check("an unreadable process table reads UNKNOWN, never healthy",
-          scl.handle_hoarders(None).startswith("UNKNOWN"), scl.handle_hoarders(None))
-    check("no process table to read (off Windows): no status", scl.handle_hoarders([]) == "")
-    if os.name == "nt":
-        live = scl.process_handle_counts()
-        check("the live process table lists this process with a handle count",
-              any(pid == os.getpid() and count > 0 for pid, _name, count in live or ()), repr((live or [])[:3]))
 
     if failures:
         print("\nFAILED:\n  " + "\n  ".join(failures))

@@ -62,7 +62,7 @@ No subagent can host a review's inner fan-out (`orchestration` §0), so this com
    ```
    python3 .claude/tools/lens_briefs.py prepare --spec <dir>/spec_pr<N>.json --out <dir>
    ```
-   Lens catalogs own no pins: resolve the panel model, its review effort and any per-seat override through `orchestration` §5 *Model & Effort Selection*. Each seat's effort is set in its row's review range from what the seat must read (`orchestration` §5 *Effort*); a panel's seats are the plan's roster keys.
+   Run it with `run_in_background` and `timeout` 7200000: it waits for the panel. Lens catalogs own no pins: resolve the panel model, its review effort and any per-seat override through `orchestration` §5 *Model & Effort Selection*. Each seat's effort is set in its row's review range from what the seat must read (`orchestration` §5 *Effort*); a panel's seats are the plan's roster keys.
 
 **Dispatch — one `prepare` launch per PR (step 3), and one `dispatch.js` run for `conflicts`:** the fold subject is the PR's rev snapshot ([protocol Step 4 *Fold subject*](agents/orchestrator_action_protocol.md#fold-subject)): root `<wt>`, base `<PR head sha>`, files `<the changed files>`, out `<dir>/snapshot_pr<N>.json`. `prepare` passes it to the fan-out as `--fold-subject`. Issue each `NATIVE` Workflow call a launch prints for the seats on this session's plan, then the `--review-close` call it prints once that PR's seats have all ended.
 ```

@@ -8,8 +8,9 @@ a gate writes line by line, so a run that failed or was cut short is in it with 
 - A unit is Sanity, Logic or one Integration batch, timed from its GREEN line; `pool` is the pool stage's seconds.
   A batch restored from a prior green (no elapsed), a RED batch, and a pool that did not time every batch are not timed.
 - A unit is named when its load-normalized time is above every earlier normalized time of it over two or more earlier
-  runs: the judgment `gate_growth.grown` makes for harness proofs, so a machine slower for every unit names nothing
-  and no fixed threshold enters. A run that grew nothing prints nothing.
+  runs (`grown`). A run's load is the median, over its units with history, of run seconds over that unit's fastest
+  recorded run, so a machine slower for every unit names nothing and no fixed threshold enters. A run that grew
+  nothing prints nothing.
 - A grown batch also names the test classes added since the previous recorded run (its `TREE head=`) whose file sits
   under the folder of one of the batch's units (`integration_batches.json` lists them). A class added to an existing
   file, or a file whose folder does not name its unit, is not named; a batch is a repack of units, so its label
@@ -24,12 +25,11 @@ import argparse
 import json
 import os
 import re
+import statistics
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
-import gate_growth  # noqa: E402
 from _git_run import run as git_run  # noqa: E402
 
 LIMIT = 40
@@ -47,7 +47,7 @@ def _ts(name):
 
 
 def parse_out(text, name):
-    """The row of one gate output in the shape `gate_growth.grown` reads: {ts, name, head, proofs: [{proof, status, run_s}]}."""
+    """The row of one gate output in the shape `grown` reads: {ts, name, head, proofs: [{proof, status, run_s}]}."""
     times, head, planned, pool, integration = {}, "", 0, None, False
     for line in (text or "").splitlines():
         if m := _HEAD.match(line):
@@ -85,6 +85,41 @@ def history(directory, run_id, limit=LIMIT):
         if len(rows) >= limit:
             break
     return rows[::-1]
+
+
+def _timed(run):
+    return {p["proof"]: float(p["run_s"]) for p in run["proofs"] if p["run_s"] > 0}
+
+
+def _normalized(run, fastest):
+    """The run's times with its load divided out: the median ratio to `fastest` over its units that have history."""
+    times = _timed(run)
+    ratios = [s / fastest[u] for u, s in times.items() if u in fastest]
+    return {u: s / statistics.median(ratios) for u, s in times.items()} if ratios else {}
+
+
+def grown(row, runs, beyond_spread=lambda unit: False):
+    """Each unit of `row` whose normalized time is above all of its two or more earlier normalized times, as
+    {proof, now_s, before_s, samples}. A unit `beyond_spread` names must top its range by the range's own width: it
+    is one of many that move with a repack, so by chance alone one of them tops its range on most runs."""
+    earlier = [r for r in runs if r["ts"] < row["ts"]]
+    fastest = {}
+    for run in earlier:
+        for unit, seconds in _timed(run).items():
+            fastest[unit] = min(seconds, fastest.get(unit, seconds))
+    ranges = {}
+    for run in earlier:
+        for unit, value in _normalized(run, fastest).items():
+            ranges.setdefault(unit, []).append(value)
+    current, out = _timed(row), []
+    for unit, value in _normalized(row, fastest).items():
+        past = ranges.get(unit, [])
+        if len(past) < 2 or unit not in fastest:
+            continue
+        bar = max(past) + (max(past) - min(past) if beyond_spread(unit) else 0.0)
+        if value > bar and current[unit] > fastest[unit]:
+            out.append({"proof": unit, "now_s": round(value, 1), "before_s": round(max(past), 1), "samples": len(past)})
+    return out
 
 
 def _unit_for(path, units):
@@ -138,15 +173,15 @@ def report(text, run_id, directory, limit=LIMIT, state=None, repo=None):
     """One line per unit of this run above its recorded range; [] when none is."""
     row = parse_out(text, "gate_run_%s.out" % run_id)
     runs = history(directory, run_id, limit)
-    grown = gate_growth.grown(row, runs, beyond_spread=lambda unit: unit.startswith("Integration_B"))
-    if not grown:
+    above = grown(row, runs, beyond_spread=lambda unit: unit.startswith("Integration_B"))
+    if not above:
         return []
     segs = _segs(state, run_id) if state else {}
     prev_head = next((r["head"] for r in reversed(runs) if r["head"]), "")
-    wanted = sorted({s for g in grown for s in segs.get(g["proof"], [])})
+    wanted = sorted({s for g in above for s in segs.get(g["proof"], [])})
     added = added_classes(repo, prev_head, wanted) if wanted else {}
     lines = []
-    for g in sorted(grown, key=lambda g: g["before_s"] - g["now_s"]):
+    for g in sorted(above, key=lambda g: g["before_s"] - g["now_s"]):
         line = "gate_trend: %s %.1fs vs at most %.1fs before, over %d earlier runs (load-normalized)" % (
             g["proof"], g["now_s"], g["before_s"], g["samples"])
         new = ["%s (%s)" % (c, u) for u in segs.get(g["proof"], []) for c in added.get(u, [])]

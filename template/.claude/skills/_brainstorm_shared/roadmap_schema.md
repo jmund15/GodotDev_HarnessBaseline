@@ -1,7 +1,6 @@
 # Roadmap.md schema — table, states, views (§6–§6.9)
 
-> Detail body of the brainstorming shared surface, read at the step named in [`common.md`](common.md).
-> Section numbers are stable across the split; a § cited here that is not in this file is mapped to its file by the `common.md` index.
+> Cited below from sibling files: §5.1 in [`doc_conventions.md`](doc_conventions.md), §6.10–§6.13 in [`roadmap_triggers_mvp.md`](roadmap_triggers_mvp.md).
 > `/update_roadmap` renders this file's derived blocks in its Step 3 generator run; with no generator, Step 4 renders the Mermaid block and Step 5 the derived views by hand.
 
 ---

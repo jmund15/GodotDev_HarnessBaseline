@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`chains:[{name, jobs}]` on the fan-out: the contract of workflows/dispatch_chains.js. Lanes run in parallel,
+"""`chains:[{name, jobs}]` on the fan-out: the chain contract of the fan-out. Lanes run in parallel,
 each lane's jobs in sequence; a later job is told its position and its predecessors; a job that fails ends its
 lane and leaves the lane's later jobs unrun, while other lanes continue."""
 import contextlib
@@ -108,7 +108,6 @@ class ChainRun(unittest.TestCase):
 
         waits = lambda record, *_a: (outcomes.get(Path(record).name.split('.')[0], 0), False)
         with patch.object(sf.subprocess, 'call', side_effect=call), \
-                patch.object(sf, 'supervised_launch', lambda l, child, e=None, a=None: child()), \
                 patch.object(sf, '_wait_detached', side_effect=waits), \
                 patch.object(sf, '_blocked', side_effect=lambda p: 'blocked' if Path(p).name.split('.')[0] in blocked else None), \
                 patch.object(sf, 'freeze_fingerprint', return_value=None), \
@@ -141,17 +140,17 @@ class ChainRun(unittest.TestCase):
         self.assertIsNone(results['b2']['exit'])
         self.assertEqual(results['a3']['exit'], 0)
 
-    def test_an_unrun_job_leaves_the_inventory_so_the_watcher_does_not_wait_for_it(self):
+    def test_an_unrun_job_says_why_on_its_inventory_row_so_the_watcher_reports_it_and_does_not_wait(self):
         _results, _order, out = self.run_lanes({'a1': 1}, self.LANES)
         inventory = json.loads(next(out.glob('fanout-*.inventory.json')).read_text(encoding='utf-8'))
-        self.assertEqual(sorted(j['label'] for j in inventory['jobs']), ['a1', 'b1', 'b2'])
+        self.assertEqual({j['label'] for j in inventory['jobs'] if j.get('refused')}, {'a2', 'a3'})
+        self.assertTrue(all('a1' in j['refused'] for j in inventory['jobs'] if j.get('refused')))
 
     def test_no_lanes_is_the_flat_pool_as_before(self):
         out = Path(tempfile.mkdtemp(prefix='flat_', dir=TMP))
         planned = [(l, ['bash', 'l.sh', '-l', l, '-R', str(out / (l + '.record.json')), '-X'], str(out / (l + '.out.json')))
                    for l in ('x', 'y')]
         with patch.object(sf.subprocess, 'call', return_value=0), \
-                patch.object(sf, 'supervised_launch', lambda l, child, e=None, a=None: child()), \
                 patch.object(sf, '_wait_detached', return_value=(1, False)), \
                 patch.object(sf, 'freeze_fingerprint', return_value=None), \
                 patch.object(sf, '_delivery', return_value={'deliverable': None}), \
@@ -189,10 +188,11 @@ class ChainMain(unittest.TestCase):
         self.assertIn('d2.handoff', text.split('d2\n', 1)[1].splitlines()[0])
 
     def test_chains_do_not_combine_with_review(self):
+        import review_panel
         spec = {'chains': [{'name': 'A', 'jobs': [dict(job('r1'), plan='anthropic')]}]}
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            code = sf.main([self.write(spec), '--review', '--dry-run', '--out-dir', str(TMP / 'rev')])
+            code = review_panel.main([self.write(spec), '--dry-run', '--out-dir', str(TMP / 'rev')])
         self.assertEqual(code, 2)
         self.assertIn('chains', err.getvalue())
 

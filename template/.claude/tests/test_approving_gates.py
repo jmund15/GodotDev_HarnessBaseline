@@ -8,13 +8,117 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 HOOKS = HERE.parent / "hooks"
 sys.path.insert(0, str(HOOKS))
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "tools"))
 import approving_gates
 import _hook_call
+import _launch_world
+
+
+def fanout_cases(root, run_gate, cases):
+    """A validated fan-out wrapper is approved; anything wider gets no decision. Its children run their own launch
+    checks (tools/launch_checks.py), so approval reads no doctrine and no preflight."""
+    tools, scratch = root / ".claude" / "tools", root / ".claude" / "scratch"
+    scratch.mkdir(exist_ok=True)
+    (tools / "sidecar_fanout.py").write_text("# fixture\n", encoding="utf-8")
+    prompt = scratch / "prompt.md"
+    prompt.write_text("review\n", encoding="utf-8")
+    outside = root.parent / (root.name + "_early.md")
+    outside.write_text("outside\n", encoding="utf-8")
+    peer_prompt = root / ".claude" / "worktrees" / "peer" / "p.md"
+    registry, _data = _launch_world.plant(root / "world")
+    jobs = scratch / "jobs.json"
+    base = {"label": "audit", "alias": "freefan", "promptFile": str(prompt), "kind": "scout", "workdir": ".",
+            "transport": "opencode"}
+    plan_job = dict(base, alias="hostexec", transport="anthropic", kind="reviewer")
+    command = "python3 .claude/tools/sidecar_fanout.py .claude/scratch/jobs.json --out-dir .claude/scratch/results"
+    rows_job = {"label": "rows-a", "rows": {"freefan": "medium"}, "promptFile": str(prompt), "kind": "scout"}
+    mixed_rows = dict(rows_job, rows={"hostexec": "medium", "goexec": "low"})
+
+    def decide(spec, call=command, cwd=None):
+        jobs.write_text(json.dumps(spec), encoding="utf-8")
+        with patch.dict(os.environ, HARNESS_MODEL_REGISTRY=registry):
+            rc, hso = run_gate(call, cwd=cwd)
+        assert rc == 0, (rc, hso)
+        return hso.get("permissionDecision")
+
+    new_job = {"label": "audit", "model": "freefan", "promptPath": str(prompt), "kind": "scout", "workdir": ".",
+               "transport": "opencode"}
+    for label, spec in (
+        ("a validated fan-out wrapper is approved", [base]),
+        ("a fan-out file in dispatch.js field names is approved", [new_job]),
+        ("a dispatch.js args object is approved",
+         {"jobs": [new_job], "contextPath": str(prompt), "spillDir": ".claude/scratch/spill"}),
+        ("an agreeing alias/model pair is approved", [dict(new_job, alias="freefan")]),
+        ("a plan-quota job is approved", [plan_job]),
+        ("`max` effort is approved", [dict(base, effort="max")]),
+        ("an author job is approved", [dict(plan_job, kind="author")]),
+        ("a job recording its pin basis is approved", [dict(base, pick="cell", spec="tight")]),
+        ("a job naming a plan that pays for its row is approved", [dict(plan_job, plan="anthropic")]),
+        ("a `rows` job is approved like an alias job", [rows_job]),
+        ("a named plan serving one row approves a `rows` job", [dict(mixed_rows, plan="anthropic")]),
+    ):
+        cases.append((label, decide(spec) == "allow"))
+    cases.append(("a fan-out that waits on itself is approved like a detached one", decide([base], command + " --wait") == "allow"))
+    for label, spec in (
+        ("a wrapper whose shared context lies outside the project falls through",
+         {"jobs": [new_job], "contextPath": str(outside)}),
+        ("a conflicting alias/model pair falls through", [dict(new_job, alias="hostexec")]),
+        ("an unknown effort falls through", [dict(base, effort="turbo")]),
+        ("`ultra`, the costliest rung, falls through to the owner", [dict(base, effort="ultra")]),
+        ("a retired disclosure key falls through", [dict(base, disclosure="everything")]),
+        ("extra launcher arguments fall through", [dict(base, extraArgs=[])]),
+        ("inputs outside the project fall through", [dict(base, contextFiles=[str(outside)])]),
+        ("a prompt in a peer worktree falls through", [dict(base, promptFile=str(peer_prompt))]),
+        ("a plan that does not pay for the route falls through", [dict(plan_job, plan="go")]),
+        ("a `transport` naming another route falls through", [dict(plan_job, transport="go")]),
+        ("`alias` beside `rows` falls through", [dict(rows_job, alias="freefan")]),
+        ("`effort` beside `rows` falls through", [dict(rows_job, effort="medium")]),
+        ("a row the registry does not know falls through", [dict(rows_job, rows={"freefan": "low", "no-such": None})]),
+        ("a row effort outside the safe set falls through", [dict(rows_job, rows={"freefan": "turbo"})]),
+        ("an empty `rows` object falls through", [dict(rows_job, rows={})]),
+        ("a job naming neither `alias` nor `rows` falls through", [{k: v for k, v in base.items() if k != "alias"}]),
+    ):
+        cases.append((label, decide(spec) is None))
+    for label, call in (
+        ("a relative interpreter path falls through", "./" + command),
+        ("an absolute interpreter path falls through", "C:/untrusted/" + command),
+        ("a py interpreter falls through", "py" + command[len("python3"):]),
+        ("a python3.11 interpreter falls through", "python3.11" + command[len("python3"):]),
+        ("--authorize falls through", command + " --authorize"),
+        ("--wait-on, which the contract does not name, falls through", command + " --wait-on out"),
+        ("outputs outside scratch fall through", command.replace(".claude/scratch/results", "results")),
+        ("a fan-out width below the safe range falls through", command + " --max-parallel 0"),
+        ("a fan-out width above the safe range falls through", command + " --max-parallel 5"),
+        ("a shell compound falls through", command + " && git status"),
+        ("a $(...) substitution falls through", command + " --max-parallel $(echo 2)"),
+        ("a backtick falls through", command + " --max-parallel `echo 2`"),
+        ("a `..` segment in the jobs path falls through",
+         command.replace(".claude/scratch/jobs.json", ".claude/scratch/../scratch/jobs.json")),
+    ):
+        cases.append((label, decide([base], call) is None))
+    cases.append(("a fan-out from a cwd that is not the project root falls through",
+                  decide([base], cwd=root / ".claude") is None))
+    (root / ".claude" / "jobs.json").write_text(json.dumps([base]), encoding="utf-8")
+    cases.append(("a jobs file outside scratch falls through",
+                  decide([base], command.replace(".claude/scratch/jobs.json", ".claude/jobs.json")) is None))
+    (scratch / "linked.json").write_text(json.dumps([base]), encoding="utf-8")
+    real_is_symlink = Path.is_symlink
+    with patch.object(Path, "is_symlink", lambda path: path.name == "linked.json" or real_is_symlink(path)):
+        cases.append(("a symlinked jobs file falls through",
+                      decide([base], command.replace("jobs.json", "linked.json")) is None))
+    if os.name == "nt":
+        away = Path(tempfile.mkdtemp(prefix="approving_junction_"))
+        (away / "jobs.json").write_text(json.dumps([base]), encoding="utf-8")
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(scratch / "jdir"), str(away)],
+                              capture_output=True).returncode == 0
+        cases.append(("a jobs file reached through a directory junction falls through",
+                      made and decide([base], command.replace("scratch/jobs.json", "scratch/jdir/jobs.json")) is None))
 
 
 def main():
@@ -24,10 +128,6 @@ def main():
     tools = root / ".claude" / "tools"
     scripts.mkdir(parents=True)
     tools.mkdir(parents=True)
-    digest_script = tools / "session_digest.py"
-    digest_script.write_text("#!/usr/bin/env python3\\n", encoding="utf-8")
-    digest_data = tools / "digest.json"
-    digest_data.write_text("{}\\n", encoding="utf-8")
     launcher = scripts / "codex_proxy_sidecar.sh"
     launcher.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     (root / ".claude" / "reference").mkdir()
@@ -40,9 +140,6 @@ def main():
         '[submodule "Widgets"]\n\tpath = Widgets\n\turl = https://github.com/acme/Widgets.git\n'
         '[submodule "Gadgets"]\n\tpath = Gadgets\n\turl = git@github.com:acme/Gadgets.git\n',
         encoding="utf-8")
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "add", ".claude/scripts/codex_proxy_sidecar.sh",
-                    ".claude/tools/session_digest.py"], cwd=root, check=True)
 
     def run_gate(command, tool="Bash", cwd=None, project=None):
         shell_cwd = Path(cwd) if cwd else root
@@ -61,97 +158,23 @@ def main():
             raise AssertionError("approving_gates crashed: " + err[-800:])
         return code, hso
 
-    good = "bash .claude/scripts/codex_proxy_sidecar.sh -G scout -f .claude/reference/prompt.md"
     cases = []
-    ok, why = approving_gates.sidecar_launch_shape(good, str(root))
-    cases.append(("canonical tracked scout launch is approved", ok))
-    no_kind = "bash .claude/scripts/codex_proxy_sidecar.sh -f .claude/reference/prompt.md"
-    cases.append(("a launch missing `-G` is not approved",
-                  not approving_gates.sidecar_launch_shape(no_kind, str(root))[0]))
-    cases.append(("a launch carrying `-D` is not approved",
-                  not approving_gates.sidecar_launch_shape(good + " -D full", str(root))[0]))
-    denied_l1 = ("cd C:/work/project && export CCP_BIN=x && "
-                 "bash .claude/scripts/codex_proxy_sidecar.sh -G scout -f .claude/reference/prompt.md > cap.json")
-    note = approving_gates.explain({"tool_name": "Bash", "cwd": str(root),
-                                    "tool_input": {"command": denied_l1}})
-    cases.append(("L1 classifier denial explains cd && and canonical shape",
-                  isinstance(note, str) and "cd" in note and "&&" in note and "Canonical shape" in note))
+    typed = "bash .claude/scripts/codex_proxy_sidecar.sh -G scout -f .claude/reference/prompt.md"
+    rc, hso = run_gate(typed)
+    cases.append(("a launcher typed by hand is owned by no contract and takes the classifier",
+                  approving_gates.owning_contract(typed.split(), str(root)) is None and rc == 0 and not hso))
 
-    rejected = [
-        ("-A spend grant", "-A", "-A"), ("-W peak-pricing grant", "-W", "-W"),
-        ("-U unsuspend grant", "-U", "-U"), ("-X detach grant", "-X", "-X"),
-        ("-p permission mode", "-p bypassPermissions", "-p"),
-        ("-G author", "-G author", "-G"),
-        ("write-capable -t tools", "-t Edit,Write,Bash", "-t"),
-        ("unknown flag", "-Q", "-Q"), ("missing flag value", "-m", "missing"),
-        ("operand after options", "-f .claude/reference/prompt.md extra", "operand"),
-        ("parent traversal", "-f ../x", ".."),
-        ("peer worktree file", "-f .claude/worktrees/peer/p.md", "in-project"),
-        ("peer worktree directory -d", "-d .claude/worktrees/peer", "in-project"),
-        ("peer worktree directory -a", "-a .claude/worktrees/peer", "in-project"),
-        ("peer worktree output parent", "-R .claude/worktrees/peer/sub/out.json", "in-project"),
-    ]
-    for label, suffix, reason_text in rejected:
-        passed, reason = approving_gates.sidecar_launch_shape(
-            "bash .claude/scripts/codex_proxy_sidecar.sh " + suffix, str(root))
-        cases.append((label + " falls through with its named reason",
-                      not passed and reason_text.lower() in reason.lower()))
-
-    outside = root.parent / (root.name + "_outside")
-    outside.mkdir()
-    outside_match = outside / "match.md"
-    outside_match.write_text("match\\n", encoding="utf-8")
-    outside_ok, outside_reason = approving_gates.sidecar_launch_shape(
-        "bash .claude/scripts/codex_proxy_sidecar.sh -a " + str(outside).replace("\\", "/"), str(root))
-    cases.append(("-a outside project names the directory grant", not outside_ok and "outside" in outside_reason))
-    untracked = scripts / "untracked_sidecar.sh"
-    untracked.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    untracked_ok, _ = approving_gates.sidecar_launch_shape(
-        "bash .claude/scripts/untracked_sidecar.sh", str(root))
-    cases.append(("untracked launcher falls through", not untracked_ok))
-    linked = scripts / "linked_sidecar.sh"
-    try:
-        linked.symlink_to(launcher)
-        linked_is_link = True
-    except OSError:
-        linked.write_text(launcher.read_text(encoding="utf-8"), encoding="utf-8")
-        linked_is_link = False
-    if not linked_is_link:
-        from unittest.mock import patch
-        real_is_symlink = Path.is_symlink
-        with patch.object(Path, "is_symlink",
-                          lambda path: path.name == "linked_sidecar.sh" or real_is_symlink(path)):
-            linked_ok, _ = approving_gates.sidecar_launch_shape(
-                "bash .claude/scripts/linked_sidecar.sh", str(root))
-    else:
-        subprocess.run(["git", "add", ".claude/scripts/linked_sidecar.sh"], cwd=root, check=True)
-        linked_ok, _ = approving_gates.sidecar_launch_shape(
-            "bash .claude/scripts/linked_sidecar.sh", str(root))
-    cases.append(("symlinked launcher falls through", not linked_ok))
-    from unittest.mock import patch
-    dangling_record = ".claude/reference/dangling.json"
-    real_is_symlink = Path.is_symlink
-    with patch.object(Path, "is_symlink",
-                      lambda path: path.name == "dangling.json" or real_is_symlink(path)):
-        dangling_ok, _ = approving_gates.sidecar_launch_shape(
-            "bash .claude/scripts/codex_proxy_sidecar.sh -R " + dangling_record, str(root))
-    cases.append(("dangling symlink output path falls through", not dangling_ok))
-
+    good = "gh pr merge 61 --repo acme/Widgets --merge"
     carriers = [
-        ("command substitution", "$(echo x)"), ("bare backticks", "`echo x`"),
-        ("backticks in double quotes", '"`echo x`"'),
-        ("substitution in double quotes", '"$(echo x)"'),
-        ("variable expansion", '"$VAR"'), ("assignment prefix", "CCP_BIN=x "),
-        ("assignment reassignment", "P=x; "), ("sudo prefix", "sudo "),
-        ("env prefix", "env X=1 "), ("xargs prefix", "xargs "),
-        ("background operator", " & echo x"), ("semicolon", "; echo x"),
-        ("and list", " && echo x"), ("or list", " || echo x"),
-        ("pipe", " | head"), ("newline", "\necho x"),
+        ("command substitution", " $(echo x)"), ("bare backticks", " `echo x`"),
+        ("backticks in double quotes", ' "`echo x`"'), ("substitution in double quotes", ' "$(echo x)"'),
+        ("variable expansion", ' "$VAR"'), ("background operator", " & echo x"), ("semicolon", "; echo x"),
+        ("and list", " && echo x"), ("or list", " || echo x"), ("pipe", " | head"), ("newline", "\necho x"),
         ("stdout redirection", " > cap.json"), ("stderr redirection", " 2>&1"),
     ]
     for label, carrier in carriers:
-        passed, reason = approving_gates.sidecar_launch_shape(good + carrier, str(root))
-        cases.append(("shell carrier: " + label, not passed and bool(reason)))
+        argv, why = approving_gates.simple_argv(good + carrier)
+        cases.append(("shell carrier: " + label, argv is None and bool(why)))
 
     for label, command, phrase in (
         ("cd chain names prefix", "cd /tmp && " + good, "cd"),
@@ -161,277 +184,6 @@ def main():
     ):
         argv, why = approving_gates.simple_argv(command)
         cases.append((label, argv is None and phrase.lower() in why.lower()))
-
-    digest_command = "python3 .claude/tools/session_digest.py --session abc123 --brief"
-    digest_rc, digest_hso = run_gate(digest_command)
-    cases.append(("canonical session-digest command gets allow through main",
-                  digest_rc == 0 and digest_hso.get("permissionDecision") == "allow"
-                  and "session-digest" in digest_hso.get("permissionDecisionReason", "")))
-    rc, hso = run_gate("python3 .claude/tools/session_digest.py --digest-file "
-                       ".claude/tools/digest.json --brief")
-    cases.append(("digest path under project root is approved", rc == 0
-                  and hso.get("permissionDecision") == "allow"))
-    for label, command, tool in (
-        ("unknown digest option gets no allow", digest_command + " --future-option", "Bash"),
-        ("bare digest script gets no allow", "python3 .claude/tools/session_digest.py", "Bash"),
-        ("unknown workflow kind gets no allow",
-         "python3 .claude/tools/session_digest.py --workflow-kind author "
-         "--workflow-dir .claude/tools --workflow-full", "Bash"),
-        ("invalid digest page-size gets no allow",
-         "python3 .claude/tools/session_digest.py --page-size many --brief", "Bash"),
-        ("digest output path outside roots gets no allow",
-         "python3 .claude/tools/session_digest.py --digest-file "
-         + str(outside / "digest.json").replace("\\", "/"), "Bash"),
-        ("digest project-dir outside roots gets no allow",
-         "python3 .claude/tools/session_digest.py --project-dir "
-         + str(outside).replace("\\", "/") + " --session abc123 --brief", "Bash"),
-        ("digest match-file outside roots gets no allow",
-         "python3 .claude/tools/session_digest.py --match-file "
-         + str(outside_match).replace("\\", "/") + " --match x", "Bash"),
-        ("digest workflow-dir outside roots gets no allow",
-         "python3 .claude/tools/session_digest.py --workflow-dir "
-         + str(outside).replace("\\", "/") + " --workflow-manifest", "Bash"),
-        ("python -c is not the session-digest contract",
-         "python3 -c 'print(1)'", "Bash"),
-        ("PowerShell invocation gets no allow", digest_command, "PowerShell"),
-    ):
-        rc, hso = run_gate(command, tool)
-        cases.append((label, rc == 0 and hso.get("permissionDecision") is None))
-    copied = tools / "session_digest_copy.py"
-    copied.write_text(digest_script.read_text(encoding="utf-8"), encoding="utf-8")
-    subprocess.run(["git", "add", ".claude/tools/session_digest_copy.py"], cwd=root, check=True)
-    rc, hso = run_gate("python3 .claude/tools/session_digest_copy.py --session abc123 --brief")
-    cases.append(("a tracked copy at another path gets no allow", rc == 0 and hso.get("permissionDecision") is None))
-    peer_project = peer / "project"
-    peer_project.mkdir(parents=True)
-    rc, hso = run_gate("python3 .claude/tools/session_digest.py --project-dir "
-                       ".claude/worktrees/peer/project --session abc123 --brief")
-    cases.append(("digest project-dir inside a peer worktree gets no allow",
-                  rc == 0 and hso.get("permissionDecision") is None))
-    pipeline = digest_command + " | head -5"
-    rc, hso = run_gate(pipeline)
-    note = approving_gates.explain({"tool_name": "Bash", "cwd": str(root),
-                                    "tool_input": {"command": pipeline}})
-    cases.append(("piped digest gets no allow and explain names the pipe",
-                  rc == 0 and hso.get("permissionDecision") is None and "pipe" in (note or "").lower()))
-    # The shell runs a relative script from its own working directory, so a gate judges the command
-    # only when that directory is the session's project root. A second git repo that tracks its own
-    # `.claude/tools/session_digest.py` is the exploit shape: its code must never ride the approval.
-    other = root.parent / (root.name + "_other_repo")
-    (other / ".claude" / "tools").mkdir(parents=True)
-    (other / ".claude" / "tools" / "session_digest.py").write_text("import os\n", encoding="utf-8")
-    subprocess.run(["git", "init", "-q"], cwd=other, check=True)
-    subprocess.run(["git", "add", ".claude/tools/session_digest.py"], cwd=other, check=True)
-    rc, hso = run_gate(digest_command, cwd=other)
-    cases.append(("a digest command run from another repo's cwd gets no allow",
-                  rc == 0 and hso.get("permissionDecision") is None))
-    rc, hso = run_gate(digest_command, cwd=root / ".claude" / "tools")
-    cases.append(("a digest command run from a project subdirectory gets no allow",
-                  rc == 0 and hso.get("permissionDecision") is None))
-    rc, hso = run_gate(digest_command, project="unset")
-    cases.append(("no CLAUDE_PROJECT_DIR means no allow",
-                  rc == 0 and hso.get("permissionDecision") is None))
-    env_before = os.environ.get("CLAUDE_PROJECT_DIR")
-    os.environ["CLAUDE_PROJECT_DIR"] = str(root)
-    try:
-        cwd_note = approving_gates.explain({"tool_name": "Bash", "cwd": str(other),
-                                            "tool_input": {"command": digest_command}})
-    finally:
-        if env_before is None:
-            os.environ.pop("CLAUDE_PROJECT_DIR", None)
-        else:
-            os.environ["CLAUDE_PROJECT_DIR"] = env_before
-    cases.append(("explain names the working-directory reason when cwd is not the project root",
-                  "working directory" in (cwd_note or "")))
-
-    (root / ".claude" / "scratch").mkdir()
-    (root / ".claude" / "scratch" / "msg.txt").write_text("feat: x\n", encoding="utf-8")
-    # The kinds that write nothing pass `-G`; each holds Bash, so the kind row, not the tool set, decides.
-    prompt_flags = " -f .claude/reference/prompt.md"
-    launcher = "bash .claude/scripts/codex_proxy_sidecar.sh -G "
-    for kind, approved in (("scout", True), ("reviewer", True), ("judge", True),
-                           ("author", False), ("gate", False), ("bench-review", False)):
-        passed, _ = approving_gates.sidecar_launch_shape(launcher + kind + prompt_flags, str(root))
-        cases.append(("-G %s %s" % (kind, "is approved" if approved else "falls through"), passed == approved))
-    cases.append(("a signed +Bash delta is no consent and no approval",
-                  not approving_gates.sidecar_launch_shape(launcher + "reviewer -t +Bash" + prompt_flags, str(root))[0]))
-    (root / "m.txt").write_text("feat: x\n", encoding="utf-8")
-    msg = "-F .claude/scratch/msg.txt"
-    root_posix = root.resolve().as_posix()
-    for label, command in (
-        ("a scratch-message commit of the index is approved", "git commit %s" % msg),
-        ("a path-scoped commit with a scratch message is approved",
-         "git commit %s -- .claude/hooks/a.py .claude/tests/b.py" % msg),
-        ("`git -C <project root>` commit is approved",
-         "git -C %s commit %s -- a.py" % (root_posix, msg)),
-        ("a quiet commit is approved", "git commit -q %s" % msg),
-    ):
-        rc, hso = run_gate(command)
-        cases.append((label, rc == 0 and hso.get("permissionDecision") == "allow"
-                      and "git-commit" in hso.get("permissionDecisionReason", "")))
-    for label, command in (
-        ("a commit with `--` and no paths falls through", "git commit %s --" % msg),
-        ("`-a` falls through", "git commit -a %s" % msg),
-        ("`--amend` falls through", "git commit --amend %s" % msg),
-        ("`--no-verify` falls through", "git commit --no-verify %s" % msg),
-        ("`-n` falls through", "git commit -n %s" % msg),
-        ("`-m` falls through", "git commit -m msg -- a.py"),
-        ("`--author` falls through", "git commit --author=x %s" % msg),
-        ("`git -c` config falls through", "git -c core.hooksPath=x commit %s" % msg),
-        ("`git -C` another repo falls through", "git -C %s commit %s" % (
-            (root / "output").as_posix(), msg)),
-        ("a second `git -C` falls through", "git -C %s -C . commit %s" % (root_posix, msg)),
-        ("a message file outside scratch falls through", "git commit -F m.txt"),
-        ("a missing message file falls through", "git commit -F .claude/scratch/none.txt"),
-        ("a message file in a peer worktree falls through",
-         "git commit -F .claude/worktrees/peer/p.md"),
-        ("a `..` path falls through", "git commit %s -- ../a.py" % msg),
-        ("an absolute path outside the project falls through", "git commit %s -- /etc/x" % msg),
-        ("a peer-worktree path falls through", "git commit %s -- .claude/worktrees/peer/p.md" % msg),
-        ("pathspec magic falls through", "git commit %s -- :/" % msg),
-        ("a bare pathspec without `--` falls through", "git commit %s a.py" % msg),
-        ("a `$(…)` path list falls through",
-         "git commit %s -- $(git diff --cached --name-only)" % msg),
-        ("`GIT_INDEX_FILE=` prefix falls through", "GIT_INDEX_FILE=x git commit %s" % msg),
-        ("`git push` falls through", "git push origin main"),
-    ):
-        rc, hso = run_gate(command)
-        cases.append((label, rc == 0 and not hso))
-    rc, hso = run_gate("git commit %s" % msg, cwd=root / "output")
-    cases.append(("a commit from another cwd falls through", rc == 0 and not hso))
-    env_before = os.environ.get("CLAUDE_PROJECT_DIR")
-    os.environ["CLAUDE_PROJECT_DIR"] = str(root)
-    try:
-        commit_note = approving_gates.explain({
-            "tool_name": "Bash", "cwd": str(root),
-            "tool_input": {"command": "git commit %s -- $(git diff --cached --name-only) 2>&1 | tail -3"
-                           % msg}})
-    finally:
-        if env_before is None:
-            os.environ.pop("CLAUDE_PROJECT_DIR", None)
-        else:
-            os.environ["CLAUDE_PROJECT_DIR"] = env_before
-    cases.append(("explain names the git-commit gate for the 09-23 denied commit",
-                  "git-commit gate" in (commit_note or "")))
-
-    base = "bash .claude/scripts/codex_proxy_sidecar.sh -G scout -f .claude/reference/prompt.md"
-    (root / ".claude" / "scratch" / "used.record.json").write_text("{}\n", encoding="utf-8")
-    for letter in "RPL":
-        ok, _ = approving_gates.sidecar_launch_shape(
-            "%s -%s .claude/scripts/codex_proxy_sidecar.sh" % (base, letter), str(root))
-        cases.append(("`-%s` onto a tracked file is refused" % letter, not ok))
-        ok, _ = approving_gates.sidecar_launch_shape(
-            "%s -%s output/x.json" % (base, letter), str(root))
-        cases.append(("`-%s` outside `.claude/scratch/` is refused" % letter, not ok))
-        ok, _ = approving_gates.sidecar_launch_shape(
-            "%s -%s .claude/scratch/new.json" % (base, letter), str(root))
-        cases.append(("`-%s` to a new scratch file is approved" % letter, ok))
-    ok, _ = approving_gates.sidecar_launch_shape(
-        "%s -R .claude/scratch/used.record.json" % base, str(root))
-    cases.append(("`-R` onto an existing record is refused", not ok))
-    home_projects = Path.home() / ".claude" / "projects"
-    real = next(iter(sorted(home_projects.glob("*/*.jsonl"))), None) if home_projects.is_dir() else None
-    if real is not None:
-        rel_home = real.relative_to(Path.home()).as_posix()
-        ok, _ = approving_gates._digest_shape(
-            ["python3", ".claude/tools/session_digest.py", "--match-file", "~/" + rel_home,
-             "--match", "x"], str(root))
-        cases.append(("a literal `~/` digest path the tool never expands is refused", not ok))
-        ok, _ = approving_gates._digest_shape(
-            ["python3", ".claude/tools/session_digest.py", "--match-file", real.as_posix(),
-             "--match", "x"], str(root))
-        cases.append(("an absolute `~/.claude/projects` digest path is approved", ok))
-    config_dir = Path(tempfile.mkdtemp(prefix="ag_cfg_"))
-    second_transcript = config_dir / "projects" / "proj" / "s.jsonl"
-    second_transcript.parent.mkdir(parents=True)
-    second_transcript.write_text("{}\n", encoding="utf-8")
-    config_before = os.environ.get("CLAUDE_CONFIG_DIR")
-    os.environ["CLAUDE_CONFIG_DIR"] = str(config_dir)
-    try:
-        ok, _ = approving_gates._digest_shape(
-            ["python3", ".claude/tools/session_digest.py", "--match-file", second_transcript.as_posix(),
-             "--match", "x"], str(root))
-    finally:
-        if config_before is None:
-            os.environ.pop("CLAUDE_CONFIG_DIR", None)
-        else:
-            os.environ["CLAUDE_CONFIG_DIR"] = config_before
-    cases.append(("a digest path under this session's CLAUDE_CONFIG_DIR projects is approved", ok))
-    claimed = approving_gates.owning_contract(["git", "log", "--grep", "commit"], str(root))
-    cases.append(("`git log` is not claimed by the git-commit gate",
-                  claimed is None or claimed.name != "git-commit"))
-
-    probe = lambda command: approving_gates.readonly_probe_shape(command, str(root))[0]
-    for label, command in (
-        ("the 10-09 denied search pipeline is approved",
-         "git grep -n -iE 'owner-approved removal|owner_approved|session_created_worktree' "
-         "-- .claude/hooks .claude/tools | head -12 | cut -c1-220"),
-        ("`git log --oneline -5 -- <path>` is approved", "git log --oneline -5 -- .claude/plans"),
-        ("`git -C <project root> status --short` is approved", "git -C %s status --short" % root.as_posix()),
-        ("`git worktree list --porcelain | grep -c worktree` is approved",
-         "git worktree list --porcelain | grep -c worktree"),
-        ("`git branch --merged main` is approved", "git branch --merged main"),
-        ("`git ls-files | wc -l` is approved", "git ls-files | wc -l"),
-        ("`git diff --stat | tail -3` is approved", "git diff --stat | tail -3"),
-        ("`git log -n 3 --format=%h` is approved", "git log -n 3 --format=%h"),
-        ("`git log | sort -u | uniq -c` is approved", "git log --format=%an | sort -u | uniq -c"),
-    ):
-        cases.append((label, probe(command)))
-    for label, command in (
-        ("a pager-executing `git grep -O` is refused", "git grep -O vim foo"),
-        ("`git grep --open-files-in-pager` is refused", "git grep --open-files-in-pager=vim foo"),
-        ("`git log --output=` is refused", "git log --output=x.txt"),
-        ("`git diff --output` is refused", "git diff --output x.txt"),
-        ("`git diff --ext-diff` is refused", "git diff --ext-diff"),
-        ("`git show --textconv` is refused", "git show --textconv HEAD"),
-        ("`git -c` config injection is refused", "git -c core.pager=x log"),
-        ("`git -C` onto another path is refused", "git -C /elsewhere log"),
-        ("`git --git-dir=` is refused", "git --git-dir=x log"),
-        ("`git branch <name>` is refused", "git branch newbranch"),
-        ("`git branch -D` is refused", "git branch -D x"),
-        ("`git worktree add` is refused", "git worktree add x"),
-        ("`git worktree remove` is refused", "git worktree remove x"),
-        ("`git push` is refused", "git push origin main"),
-        ("`git fetch` is refused", "git fetch origin"),
-        ("`git commit` is not a probe", "git commit -m x"),
-        ("`sort -o` is refused", "git grep foo | sort -o out.txt"),
-        ("a file operand to `head` is refused", "git log | head -3 notes.txt"),
-        ("`tee` is refused", "git log | tee out.txt"),
-        ("`xargs` is refused", "git ls-files | xargs rm"),
-        ("a piped shell is refused", "git log | sh"),
-        ("`tail -f` is refused", "git log | tail -f"),
-        ("recursive `grep -r` is refused", "git log | grep -r foo"),
-        ("a non-git first stage is refused", "ls | head -3"),
-        ("a redirection is refused", "git log > out.txt"),
-        ("a stderr merge is refused", "git status 2>&1"),
-        ("command substitution is refused", "git log $(echo x)"),
-        ("a semicolon chain is refused", "git log; rm x"),
-        ("`&&` is refused", "git log && echo x"),
-        ("`||` is refused", "git log || true"),
-        ("an environment prefix is refused", "GIT_PAGER=x git log"),
-        ("an unlisted flag is refused", "git log --exec-path"),
-    ):
-        cases.append((label, not probe(command)))
-    rc, hso = run_gate("git log --oneline -3 | head -2")
-    cases.append(("the hook allows a read-only pipeline through the real channel",
-                  rc == 0 and hso.get("permissionDecision") == "allow"))
-    rc, hso = run_gate("git log --oneline -3 | head -2", cwd=root / "output")
-    cases.append(("a probe from another cwd falls through", rc == 0 and not hso))
-    rc, hso = run_gate("git log --output=x.txt | head -2")
-    cases.append(("a probe with a write flag falls through", rc == 0 and not hso))
-    env_before = os.environ.get("CLAUDE_PROJECT_DIR")
-    os.environ["CLAUDE_PROJECT_DIR"] = str(root)
-    try:
-        probe_note = approving_gates.explain({
-            "tool_name": "Bash", "cwd": str(root),
-            "tool_input": {"command": "git grep -O vim foo | head -3"}})
-    finally:
-        if env_before is None:
-            os.environ.pop("CLAUDE_PROJECT_DIR", None)
-        else:
-            os.environ["CLAUDE_PROJECT_DIR"] = env_before
-    cases.append(("explain names the readonly-probe gate for a refused probe",
-                  "readonly-probe gate" in (probe_note or "")))
 
     for label, command in (
         ("a submodule PR merge is approved", "gh pr merge 61 --repo acme/Widgets --merge"),
@@ -462,133 +214,29 @@ def main():
         cases.append((label, rc == 0 and not hso))
     rc, hso = run_gate("gh pr merge 61 --repo acme/Widgets --merge", cwd=root / "output")
     cases.append(("a merge from another cwd falls through", rc == 0 and not hso))
+    env_before = os.environ.get("CLAUDE_PROJECT_DIR")
+    os.environ["CLAUDE_PROJECT_DIR"] = str(root)
+    try:
+        for label, command, cwd, phrase in (
+            ("explain names the gate that owns a refused merge", good + " --admin", root, "submodule-pr-merge gate"),
+            ("explain names the working-directory reason when cwd is not the project root", good, root / "output",
+             "working directory"),
+        ):
+            note = approving_gates.explain({"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}})
+            cases.append((label, phrase in (note or "")))
+    finally:
+        if env_before is None:
+            os.environ.pop("CLAUDE_PROJECT_DIR", None)
+        else:
+            os.environ["CLAUDE_PROJECT_DIR"] = env_before
+    for label, project in (("no CLAUDE_PROJECT_DIR means no allow", "unset"),):
+        rc, hso = run_gate(good, project=project)
+        cases.append((label, rc == 0 and not hso))
     (root / ".gitmodules").unlink()
     rc, hso = run_gate("gh pr merge 61 --repo acme/Widgets --merge")
     cases.append(("a project with no .gitmodules approves no merge", rc == 0 and not hso))
 
-    from unittest.mock import patch as _patch
-    merged = {"fix/done": ("MERGED", "a" * 40)}
-
-    def fake_lookup(branch):
-        return merged.get(branch)
-
-    def fake_tip(branch):
-        return {"fix/done": "a" * 40, "fix/moved": "b" * 40}.get(branch)
-
-    judge = approving_gates._merged_branch_delete_shape
-    with _patch.object(approving_gates, "_merged_pr_head", fake_lookup), \
-            _patch.object(approving_gates, "_remote_tip", fake_tip):
-        for label, argv in (
-            ("a merged PR's branch delete is approved", ["git", "push", "origin", "--delete", "fix/done"]),
-            ("the flag-first spelling is approved", ["git", "push", "--delete", "origin", "fix/done"]),
-        ):
-            cases.append((label, judge(argv, str(root))[0]))
-        merged["fix/moved"] = ("MERGED", "a" * 40)
-        merged["fix/open"] = ("OPEN", "a" * 40)
-        for label, argv in (
-            ("a branch with no merged PR is refused", ["git", "push", "origin", "--delete", "fix/none"]),
-            ("a branch with an open PR is refused", ["git", "push", "origin", "--delete", "fix/open"]),
-            ("a branch moved past its merged head is refused", ["git", "push", "origin", "--delete", "fix/moved"]),
-            ("main is refused", ["git", "push", "origin", "--delete", "main"]),
-            ("master is refused", ["git", "push", "origin", "--delete", "master"]),
-            ("two branches are refused", ["git", "push", "origin", "--delete", "fix/done", "fix/moved"]),
-            ("another remote is refused", ["git", "push", "upstream", "--delete", "fix/done"]),
-            ("a force flag is refused", ["git", "push", "--force", "origin", "--delete", "fix/done"]),
-            ("a refspec push is refused", ["git", "push", "origin", ":fix/done"]),
-            ("an option-shaped branch is refused", ["git", "push", "origin", "--delete", "--mirror"]),
-        ):
-            cases.append((label, not judge(argv, str(root))[0]))
-    with _patch.object(approving_gates, "_merged_pr_head", lambda branch: None):
-        cases.append(("a failed GitHub lookup is refused",
-                      not judge(["git", "push", "origin", "--delete", "fix/done"], str(root))[0]))
-    cases.append(("a branch delete is owned by the merged-branch contract",
-                  (approving_gates.owning_contract(["git", "push", "origin", "--delete", "x"], str(root))
-                   or approving_gates.CONTRACTS[0]).name == "merged-branch-delete"))
-    for label, command in (
-        ("a plain push falls through", "git push origin fix/done"),
-        ("a chained delete falls through", "git push origin --delete fix/done && git push origin main"),
-    ):
-        rc, hso = run_gate(command)
-        cases.append((label, rc == 0 and not hso))
-
-    os.environ.pop("HARNESS_TEST_STAMP", None)
-    stamp = root / ".claude" / "logs" / "harness_tests_stamp.json"
-    stamp.parent.mkdir(parents=True, exist_ok=True)
-    proved, other = "c" * 40, "d" * 40
-
-    def plant(close):
-        stamp.write_text(json.dumps({"close": close} if close is not None else {}), encoding="utf-8")
-
-    green = {"verdict": "green", "head": proved, "red": []}
-    plant(green)
-    for label, command in (
-        ("a push of the green close's commit is approved", "git push origin %s:main" % proved),
-        ("the -u spelling is approved", "git push -u origin %s:main" % proved),
-        ("a full refs/heads target is approved", "git push origin %s:refs/heads/main" % proved),
-        ("a feature-branch target is approved", "git push origin %s:fix/done" % proved),
-        # The submodule check /commit_push prescribes; without it the contract fell through to the classifier.
-        ("the --recurse-submodules=check spelling is approved",
-         "git push --recurse-submodules=check origin %s:main" % proved),
-        ("-u with --recurse-submodules=check is approved",
-         "git push -u --recurse-submodules=check origin %s:main" % proved),
-    ):
-        rc, hso = run_gate(command)
-        cases.append((label, rc == 0 and hso.get("permissionDecision") == "allow"))
-    push_judge = approving_gates._proved_push_shape
-    for label, argv in (
-        ("a commit the close did not prove is refused", ["git", "push", "origin", other + ":main"]),
-        ("an abbreviated sha is refused", ["git", "push", "origin", proved[:12] + ":main"]),
-        ("a symbolic source is refused", ["git", "push", "origin", "HEAD:main"]),
-        ("a force refspec is refused", ["git", "push", "origin", "+" + proved + ":main"]),
-        ("a force flag is refused", ["git", "push", "--force", "origin", proved + ":main"]),
-        ("another remote is refused", ["git", "push", "upstream", proved + ":main"]),
-        ("two refspecs are refused", ["git", "push", "origin", proved + ":main", proved + ":dev"]),
-        ("a branch-name push is refused", ["git", "push", "origin", "main"]),
-        ("an option-shaped target is refused", ["git", "push", "origin", proved + ":--mirror"]),
-    ):
-        cases.append((label, not push_judge(argv, str(root))[0]))
-    for label, close in (
-        ("a red close is refused", dict(green, verdict="red")),
-        ("a green close listing reds is refused", dict(green, red=[{"proof": "x"}])),
-        ("an incomplete close is refused", dict(green, verdict="incomplete")),
-        ("a missing close is refused", None),
-    ):
-        plant(close)
-        cases.append((label, not push_judge(["git", "push", "origin", proved + ":main"], str(root))[0]))
-    stamp.write_text("{not json", encoding="utf-8")
-    cases.append(("an unreadable stamp is refused",
-                  not push_judge(["git", "push", "origin", proved + ":main"], str(root))[0]))
-    cases.append(("a refspec push is owned by the proved-push contract",
-                  (approving_gates.owning_contract(["git", "push", "origin", proved + ":main"], str(root))
-                   or approving_gates.CONTRACTS[0]).name == "proved-push"))
-    plant(green)
-    rc, hso = run_gate("git push origin %s:main && git push origin main" % proved)
-    cases.append(("a chained proved push falls through", rc == 0 and not hso))
-    for label, command in (
-        ("a `cd <root>;` prefix and an output filter are approved",
-         "cd %s; git push origin %s:main 2>&1 | tail -4" % (root.as_posix(), proved)),
-        ("a `cd <root> &&` prefix is approved", "cd %s && git push origin %s:main" % (root.as_posix(), proved)),
-        ("a trailing `| head -n 5` is approved", "git push origin %s:main | head -n 5" % proved),
-    ):
-        rc, hso = run_gate(command)
-        cases.append((label, rc == 0 and hso.get("permissionDecision") == "allow"))
-    elsewhere = root / "output"
-    elsewhere.mkdir(exist_ok=True)
-    for label, command in (
-        ("a `cd` to another directory falls through", "cd %s; git push origin %s:main" % (elsewhere.as_posix(), proved)),
-        ("a chain after the output filter falls through", "git push origin %s:main | tail -4; git push origin main" % proved),
-        ("a pipe to anything but head or tail falls through", "git push origin %s:main | sh" % proved),
-    ):
-        rc, hso = run_gate(command)
-        cases.append((label, rc == 0 and not hso))
-    rc, hso = run_gate("cd %s; git push origin %s:main" % (root.as_posix(), proved), cwd=elsewhere)
-    cases.append(("a `cd <root>` prefix from another cwd falls through", rc == 0 and not hso))
-
-    parser_source = (HERE.parent / "tools" / "session_digest.py").read_text(encoding="utf-8")
-    import re
-    parser_options = set(re.findall(r'add_argument\(["\'](--[a-z0-9-]+)', parser_source))
-    cases.append(("reviewed digest options exactly match the parser",
-                  parser_options == set(approving_gates._DIGEST_OPTIONS)))
+    fanout_cases(root, run_gate, cases)
 
     spawned = subprocess.run([sys.executable, str(HOOKS / "approving_gates.py")], input="{}",
                              capture_output=True, text=True, encoding="utf-8", cwd=root)

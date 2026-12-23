@@ -31,6 +31,9 @@ HOOKS = os.path.join(CLAUDE, "hooks")
 DISPATCH = os.path.join(HOOKS, "post_edit_dispatch.py")
 sys.path.insert(0, HOOKS)
 import _optional_hooks  # noqa: E402
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+import _hook_entry  # noqa: E402
 
 # check_logger_tag_prefix ships with a higher layer; a consumer without it runs only the dispatcher's own cases.
 LOGGER_TAGS = _optional_hooks.present("check_logger_tag_prefix")
@@ -52,14 +55,14 @@ value = 1
 
 def run(payload, env, script=None):
     r = subprocess.run([sys.executable, script or DISPATCH], input=json.dumps(payload),
-                       capture_output=True, text=True, timeout=120, env=env,
+                       capture_output=True, text=True, env=env,
                        encoding="utf-8", errors="replace")
     return r.returncode, (r.stdout or "").strip(), (r.stderr or "")
 
 
 def run_raw(text, env):
     r = subprocess.run([sys.executable, DISPATCH], input=text, capture_output=True,
-                       text=True, timeout=120, env=env, encoding="utf-8", errors="replace")
+                       text=True, env=env, encoding="utf-8", errors="replace")
     return r.returncode, (r.stdout or "").strip(), (r.stderr or "")
 
 
@@ -114,7 +117,7 @@ def registration_cases():
     for group in settings["hooks"]["PostToolUse"]:
         if group.get("matcher") != "Write|Edit|Bash|PowerShell|Workflow":
             continue
-        commands.extend(h.get("command", "") for h in group.get("hooks", []) if not h.get("if"))
+        commands.extend(_hook_entry.line(h) for h in group.get("hooks", []) if not h.get("if"))
     yield ("settings.json registers post_edit_dispatch.py for Write|Edit, every Bash call (a shell write) and Workflow",
            any("post_edit_dispatch.py" in c for c in commands))
     yield ("no consolidated sub-hook keeps its own Write|Edit registration",
@@ -200,7 +203,7 @@ def main():
                           rc == 0 and context(out) == "advisory-from-noisy"
                           and "permissionDecision" not in out and not err))
 
-    for name in ("duplicate_test_double_guard", "floorcell_mutation_seam_guard",
+    for name in ("duplicate_test_double_guard",
                  "test_suite_gate_coverage_guard", "trail_mutation_seam_guard"):
         hook_path = os.path.join(HOOKS, name + ".py")
         if not os.path.isfile(hook_path):

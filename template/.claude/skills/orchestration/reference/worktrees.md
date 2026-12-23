@@ -1,12 +1,11 @@
 ---
 decision: Runtime-test lanes that run together, a job in another checkout, and retiring a worktree
 reach:
-  - artifact: runtime-concurrent
   - artifact: workdir
 ---
 # Worktrees and runtime-test lanes
 
-Injected when a jobs file runs two or more runtime-test jobs or sets a `workdir`. Read before dispatching a job whose runs take machine slots while other slot work runs, before a job runs in another checkout (`isolation: "worktree"` or a sidecar `workdir`), or before retiring a worktree (`orchestration` §2 and §7 point here).
+Injected when a jobs file sets a `workdir`. Read before a job runs with `isolation: "worktree"`, or before retiring a worktree (`orchestration` §7 points here).
 
 ## Runtime-slot rule
 
@@ -24,6 +23,6 @@ A job reads its harness rules (`.claude/`) from the checkout it runs in, so cut 
 
 A lane branch merges back through a commit that builds: `githooks/pre-merge-commit` (and `pre-commit` while `MERGE_HEAD` exists) builds a merge that changes gated code or moves its submodule pointer and refuses its commit on a compile error, since branches that each compile can merge into a tree that does not. A checkout with a live editor or playtest, or a submodule checkout behind the moved pointer, is refused with its repair instead of built; `--no-verify` bypasses.
 
-Follow `CLAUDE.core.md` §Shell Discipline for worktree ownership, removal and branch-deletion authority. Verify the resolved full path with the session's worktree-ownership helper (`session_created_worktree`). Before retiring the target, commit the files later steps need and push or land the commits. A `.bundle` of unpushed commits, saved under the project's `.claude/scratch` with the target's directory name in its file name, stands in for the push. A tar or patch stands in for uncommitted files only in a nested repository, and a tar alone in a submodule whose admin directory is gone, never in the worktree itself (`_delete_rule.py`). The deny names the step for each loss. A worktree the session created may go with its ignored files.
+`CLAUDE.core.md` §Shell Discipline *Destructive operations* says which worktrees and branches you may delete. Before retiring the target, commit the files later steps need, push or land the commits, and push each submodule's commits first: the floor denies the delete while the checkout holds uncommitted changes, and reads no submodule's unpushed commits.
 
-For a project with a lane retirement tool, follow its project procedure in `environment_bootstrap`. Otherwise, fetch the submodule remotes before recursive retirement. Leave any unpublished submodule commit checked out so the removal check can still see it. Run `rm -rf .claude/worktrees/<name>` alone, then `git worktree prune`; `python3 .claude/hooks/_delete_rule.py [--created] .claude/worktrees/<name>` prints the guard's verdict and every reason first. `/worktree_prune` classifies other sessions' worktrees and removes none. Name throwaway branches `scratch/<name>`. Delete them with `git branch -D` when their use ends.
+For a project with a lane retirement tool, follow its project procedure in `environment_bootstrap`. Otherwise, run `rm -rf .claude/worktrees/<name>` alone, then `git worktree prune`. `/worktree_prune` classifies other sessions' worktrees and removes none. Name throwaway branches `scratch/<name>`. Delete them with `git branch -D` when their use ends.

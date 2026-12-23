@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""PreToolUse(Workflow|Agent): every pinned dispatch names its tier, and its pin serves that tier.
+"""PreToolUse(Workflow): every pinned dispatch names its tier, and its pin serves that tier.
 
 A pin is any object anywhere in the Workflow `args` that carries a `model` key (`__`-prefixed injected
-keys are not read), the Agent tool's `model`, or a literal pin in inline `script` text or the file
+keys are not read), or a literal pin in inline `script` text or the file
 named by `scriptPath`. A pin computed at runtime inside a script is not statically visible and is not
 checked. No engine fills an omitted model or effort: each refuses the call before any agent starts. An
 engine's own verify and merge steps take `args.checker`; when the call names none, INJECTION fills it with
 `computed_checker` (a choice the facts settle), and RULE 3 checks it as a verify-tier pin.
 
-RULE -1 -- TOOL PROFILE. Every job of a job engine (dispatch, dispatch_chains, explore_fanout) names a `kind`, and so does the call of a single-kind engine (`args.kind`: the engines in
-`CALL_KIND_ENGINES`). A job or Agent prompt header that carries a `tools` delta names its kind too.
+RULE -1 -- TOOL PROFILE. Every job of a job engine (dispatch) names a `kind`, and so does the call of a single-kind engine (`args.kind`: the engines in
+`CALL_KIND_ENGINES`). A job that carries a `tools` delta names its kind too.
 The kind must resolve against `guards/tool_profiles.json`, a delta needs a covering generated agent
 file, and a job carrying `agentType`, `shape` or `readOnly` is refused with the replacement named;
 otherwise deny with the resolver's message. Resolved profiles ride in `args.__toolProfiles` (by job
@@ -24,25 +24,10 @@ lack one they need: `tool_profiles.operations_refusal`, the predicate the fan-ou
 call too. A job that declares neither passes; the preflight names it unchecked. Proof:
 tests/test_workflow_tool_profiles.py.
 
-RULE W -- WIDE RUN AT LAUNCH (process guard). A job whose declared operations hold a wide test run is
-refused before any agent starts: each entry of its `runs` and each `check` entry of its brief's `task` block.
-The brief's prose is never read for orders. `gate` is the one kind that may run one, and the deny names the
-runner and that next step;
-`_dispatch_checks.wide_run_refusal` owns the match. Retire it when delegate transcripts show no non-gate
-wide-run attempt since the rails' `Your checks` line shipped (harness plan R10). RULE -1b and RULE W issue one
-deny naming every job either refuses.
-
-RULE C -- CITER COVERAGE (process guard; denies while `citer_coverage.BLOCKING`). `citer_coverage`
-validates current meta subject sweeps at the shared native boundary. Phase 2 of plan_check.md owns
-materialization; the guard never creates a sweep.
-
 RULE 0 -- a review seat pinned at a rung its registry row lists in `effort.nonThinking` is denied. A review seat is a
 job that returns the review-findings schema (`_dispatch_checks.returns_review_findings`); its `kind` says nothing, since
 `reviewer` is a tool profile that a job of lineage arithmetic also takes. `sidecar_fanout.py` `check_row` applies the
 same rule to a sidecar job.
-
-RULE R -- RETIRED ENGINE. A call naming `review_fanout.js` (or the workflow `review-fanout`) is denied naming its
-stand-in, `lens_briefs.py prepare`: the file is gone, and the fan-out places every review seat.
 
 RULE 1 -- VOCABULARY, every band. A pin must be a name the session's own endpoint serves: the
 canonical ids of that transport's dispatchable registry rows, plus their aliases on the host
@@ -53,7 +38,7 @@ A pair at a rung the row lists in `effort.avoid` denies too, naming the row's `e
 Workflow call is no observable comparison, so no `args.measurement` lifts it; the rung passes only in
 `sidecar_fanout.py --compare` or a benchmark campaign.
 
-RULE 2 -- CAPACITY. `provider_capacity_guard` reads the session PLAN (`_session_transport.session_plan`:
+RULE 2 -- CAPACITY. `capacity_of` reads the session PLAN (`_session_transport.session_plan`:
 on the host route, the plan whose `configDir` is CLAUDE_CONFIG_DIR) and denies before the endpoint
 receives work when the reading shows no room; a meter it could not read allows the launch and appends
 that reading's warning to the advice it emits (orchestration §5b). The deny names the other plans with room that pay for a row of the call's
@@ -64,8 +49,8 @@ to identify it.
 RULE 3 -- TIER, every band and every transport. A job's tier is the one its own data names, and the pin must
 pass `_dispatch_checks.tier_fit` on the session's own transport, the check the sidecar hook applies on the
 alias's transport (there `_dispatch_checks.job_tier`: written tier, else the kind row's):
-  * A written tier -- a pin's `tier`, the nearest enclosing object's, the call-wide `args.tier`, the Agent
-    tool's `TIER: <tier>` line, `args.tier` for script pins -- is checked. A dispatch.js job's own `tier`
+  * A written tier -- a pin's `tier`, the nearest enclosing object's, the call-wide `args.tier`, `args.tier`
+    for script pins -- is checked. A dispatch.js job's own `tier`
     wins over its kind row's. Legal values are `model_registry.TIER_ORDER` plus `validation`, which folds
     onto `fanout`; an unknown value denies with the legal list. A missing tier never denies.
   * The implied tier is the tier the call's facts name: a dispatch.js job that writes no `tier` takes its kind
@@ -87,7 +72,7 @@ RULE 5 -- FIVE-HOUR WIDTH, on the host transport. When this session's 5-hour pre
 `quota_bands.FIVE_HOUR_NARROW_PRESSURE`, a dispatch is allowed only if this session would then have at
 most one live native job, counting its own (`dispatch_width`); `_dispatch_checks.native_room` holds that rule
 and the fan-out's native split reads it too. A call whose `args.spillDir` holds the fan-out's `native.jobs.json`
-gets a deny naming `sidecar_fanout.py <that file> --detach`, which excludes this plan. A live job is a started agent in one of
+gets a deny naming `sidecar_fanout.py <that file> --wait`, which excludes this plan. A live job is a started agent in one of
 this session's `subagents/workflows/<run>/journal.jsonl` with no `result`/`failed`/`error` line, or a
 `subagents/agent-<id>.jsonl` whose last message record is not an assistant `end_turn`/`stop_sequence`
 and whose completion notification in the session transcript does not postdate its last write; either
@@ -97,15 +82,11 @@ row; or the wait (for a live run or the reset) where neither exists. A hot windo
 call adds nothing: the posture line states the rule before the call. An unreadable window adds no deny and leaves no record. An unreadable transcript tree on a hot window admits the
 call and adds one advisory line naming what could not be read.
 
-OWNER OVERRIDE: an `owner:` statement (`args.currency: "<session transport>"` with
-`args.currencyReason: "owner: <words>"`, or an Agent prompt line `CURRENCY: <transport> — owner:
-<words>`) is held on the session record (`ownerOverride`) for the rest of the session and lifts
-RULE 5. It lifts only when an owner turn of this session holds the literal token `--<transport>` outside
-a pasted block (`owner_lift_found`, over `hooks/_owner_text.py`); the stated words are display only, and no
-answered question or other free text lifts it. A held statement is
-a verified one and this call's own text never lifts. A RULE 5 deny
-opens with the instruction it enforces (orchestration §5b, read before the call) and closes by
-naming the override as the owner's to grant, never the agent's.
+OWNER OVERRIDE: an owner turn of this session holding the literal token `--<session transport>` outside a
+pasted block lifts RULE 5 for the session (`owner_lift_found`, over `hooks/_owner_text.py`). Nothing the
+call states lifts it, and no answered question or other free text does. A RULE 5 deny opens with the
+instruction it enforces (orchestration §5b, read before the call) and closes by naming the lift as the
+owner's to type.
 
 INJECTION: every Workflow call on a known transport receives `args.__rails`, `args.__railsText`, `args.__driverNotes`
 (registry `driverNotes` per pinned model, when any) and `args.__transport` = {name, ids (the legal pins), efforts (only when
@@ -113,8 +94,7 @@ the transport declares a vocabulary)}, and `args.checker` when the call names no
 engines hold no model vocabulary of their own.
 
 FAIL POSTURE: a Workflow call the guard cannot finish checking is denied with the error and a retry
-hint, because it would otherwise pass without `__transport` and the engine refuses it. An Agent call
-has no vocabulary to receive and keeps its allow. The band read feeds only RULE 5: a timeout leaves
+hint, because it would otherwise pass without `__transport` and the engine refuses it. The band read feeds only RULE 5: a timeout leaves
 the 5-hour window unread and never costs the injection. The hook keeps no run log.
 
 DEATH RESUME: the hook does no resume stat work. The engine/rails staleness check is a step before the
@@ -134,29 +114,24 @@ import traceback
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
 import quota_bands  # band order SSOT; imports nothing from this package
-import citer_coverage
 try:
     import model_registry
 except Exception:  # no registry reader: tier fit and currency advise, never guess
     model_registry = None
-try:
-    import _hook_state
-except Exception:  # no session record → an owner statement is not held across calls
-    _hook_state = None
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _owner_text  # noqa: E402  the one owner-row parser; this file holds only the projection
 from _checkout_root import session_checkout as _repo_root  # noqa: E402
 import _dispatch_checks  # noqa: E402  tier fit and currency, shared with the sidecar hook
 from _dispatch_checks import kind_tiers  # noqa: E402
 from _dispatch_pins import (  # noqa: E402
-    RETIRED_JOB_KEYS, _args, _tp, agent_profile_request, dispatch_jobs,
+    RETIRED_JOB_KEYS, _args, _tp, dispatch_jobs,
     native_legal_pins, native_pin, profile_request, resolve_request, script_blobs, tier_rows)
 try:
     import _session_transport
-    import provider_capacity_guard
+    import provider_bands
 except Exception:  # no resolver/capacity guard → vocabulary cannot run; main emits advisory
     _session_transport = None
-    provider_capacity_guard = None
+    provider_bands = None
 
 # Backticks included: `model: `x`` is legal JS and would otherwise pass through unmatched.
 _QUOTE = r"['\"`]"
@@ -164,14 +139,10 @@ _QUOTE = r"['\"`]"
 # `model: PIN('x')` is a literal pin and committed scripts carry only that shape.
 SCRIPT_PIN_RE = re.compile(
     r"\bmodel\s*:\s*(?:[A-Za-z_$][A-Za-z0-9_$]*\s*\(\s*)?(" + _QUOTE + r")([A-Za-z0-9._-]+)\1")
-TIER_LINE_RE = re.compile(r"^\s*TIER:\s*`?([A-Za-z_-]+)`?", re.M)
 
 MIN_REASON_CHARS = 20
 EFFORT_NOT_TIER = ("raise effort before tier (orchestration §5 Effort); if the ladder's ± cell shows "
                    "this tier's rows cannot do the work at any rung, declare the higher tier.")
-OWNER_CLASS = "owner"
-# The one class a statement may open with: a verified owner quote. Any other text is not a lift.
-_CLASS_RE = re.compile(r"^\s*(%s)\s*:\s*(.*)$" % OWNER_CLASS, re.S)
 # This invocation's state: main() resets it. "decided" marks that check() already printed a verdict;
 # "band_error" is the band read's failure text and "live_error" is what RULE 5's live-job scan could not read;
 # the advisory carries both.
@@ -255,8 +226,6 @@ def _arg_entries(args):
     """[(site, entry)] for every job an engine's rails resolve per job, in engine order. Pins are
     read by `arg_pins`, which does not depend on these sites."""
     out = [("jobs", j) for j in args.get("jobs") or []]
-    for c in args.get("chains") or []:
-        out += [("chains", j) for j in (c or {}).get("jobs") or []]
     out += [("lenses", l) for l in args.get("lenses") or []]
     return [(site, e if isinstance(e, dict) else {}) for site, e in out]
 
@@ -387,8 +356,7 @@ def with_implied_tiers(tool_input, args):
 
 def call_pins(payload, raw=False):
     """[(label, model, tier or None, tier_is_implied)] for every pin this call dispatches:
-    `arg_pins` over the Workflow args, the script's literal pins under `args.tier`, or the Agent
-    tool's `model`.
+    `arg_pins` over the Workflow args, and the script's literal pins under `args.tier`.
 
     Each model comes without a trailing host context suffix, since it names the same row; only RULE 1 passes
     `raw=True`, because it alone decides whether the suffix is legal on the session's transport.
@@ -399,17 +367,11 @@ def call_pins(payload, raw=False):
     return [(label, _strip_context_suffix(model), tier, implied) for label, model, tier, implied in pins]
 
 
-def call_tiers(payload):
-    """The sorted canonical tiers this call's pins declare or imply (`call_pins`), else None. None when the call has
-    no pin, a pin carries no tier, or a tier is not legal: the dispatch gate then cannot tell which ladder slice the
-    call needs and asks for the full ladder."""
-    consumers = call_tier_consumers(payload)
-    return sorted(consumers) if consumers else None
-
-
 def call_tier_consumers(payload):
-    """{canonical tier: [the call's pin labels that pin it]}, the same tiers `call_tiers` returns, so the dispatch
-    gate's deny can name what needs each missing tier (`executor (fold)`); None exactly when `call_tiers` is."""
+    """{canonical tier: [the call's pin labels that pin it]}, the tiers the dispatch gate asks the ladder for, so its
+    deny can name what needs each missing tier (`executor (fold)`). None when the call has no pin, a pin carries no
+    tier, or a tier is not legal: the gate then cannot tell which ladder slice the call needs and asks for the full
+    ladder."""
     if model_registry is None:
         return None
     pins = call_pins(payload)
@@ -430,13 +392,6 @@ def _strip_context_suffix(model):
 
 def _call_pins(payload):
     ti = payload.get("tool_input") or {}
-    if payload.get("tool_name") == "Agent":
-        model = ti.get("model")
-        if not model:
-            return []
-        m = TIER_LINE_RE.search(str(ti.get("prompt") or ""))
-        # A `TIER:` line is the dispatcher's own words: no Agent argument implies a tier.
-        return [(str(ti.get("description") or "agent"), str(model), m.group(1) if m else None, False)]
     if payload.get("tool_name") != "Workflow":
         return []
     a, implied = with_implied_tiers(ti, _args(ti))
@@ -574,37 +529,14 @@ def decide_tiers(payload, transport, data):
     return None, named, resolved
 
 
-# ---------------------------------------------------------------- the owner statement
-
-def _currency_re(transport):
-    return re.compile(r"^\s*CURRENCY:\s*%s\b[\s—–:-]*(.*)$" % re.escape(transport or ""), re.I | re.M)
-
-
-def stated_reason(payload, transport):
-    """The currency reason this call states for `transport`, stripped, or None."""
-    ti = payload.get("tool_input") or {}
-    if payload.get("tool_name") == "Agent":
-        m = _currency_re(transport).search(str(ti.get("prompt") or ""))
-        return m.group(1).strip() if m else None
-    a = _args(ti)
-    if str(a.get("currency") or "").lower() != str(transport or "").lower():
-        return None
-    return str(a.get("currencyReason") or "").strip()
-
-
-def override_class(reason):
-    """`owner` when the reason opens with it and >= MIN_REASON_CHARS of words follow, else None."""
-    m = _CLASS_RE.match(reason or "")
-    return m.group(1) if m and len(m.group(2).strip()) >= MIN_REASON_CHARS else None
-
+# ---------------------------------------------------------------- the owner lift
 
 def owner_lift_found(payload, transport):
     """Did the owner of this session type the literal token `--<transport>` for the RULE 5 lift?
 
-    The one place an `owner:` statement is verified: an owner row (`_owner_text.owner_quote_rows`) holding the
-    token outside a pasted block, the same owner-set token `tools/spend_mode.py` reads for `--lean`. No answered
-    question or other free text counts, and the words the call states are display only. An unreadable transcript
-    verifies nothing: an unverifiable lift neither lifts nor is held.
+    An owner row (`_owner_text.owner_quote_rows`) holding the token outside a pasted block counts, the same
+    owner-set token `tools/spend_mode.py` reads for `--lean`. No answered question or other free text does, and
+    an unreadable transcript verifies nothing.
     """
     path = str(payload.get("transcript_path") or "")
     if not path or not transport:
@@ -613,41 +545,36 @@ def owner_lift_found(payload, transport):
     return any(_owner_text.holds_token(text, transport) for text in texts)
 
 
-def _owner_statement(state, transport, reason, cls, payload):
-    """(words, verified_here): the owner's words lifting RULE 5 for this session.
-
-    This call's `owner:` words when the owner's token names the transport (`owner_lift_found`),
-    else the words already held on the session record (itself only ever a verified lift). `(None, False)`
-    when neither exists, so the caller can persist exactly what this call verified and nothing else.
-    """
-    if cls == OWNER_CLASS:
-        quote = _class_body(reason)
-        if quote and owner_lift_found(payload, transport):
-            return quote, True
-    held = (state or {}).get("ownerOverride")
-    if isinstance(held, dict) and held.get("transport") == transport:
-        words = _class_body(str(held.get("reason") or ""))
-        if words:
-            return words, False
-    return None, False
-
-
-def _class_body(reason):
-    """The text after a stated class, unquoted; the whole reason when no class opens it."""
-    m = _CLASS_RE.match(reason or "")
-    text = (m.group(2) if m else (reason or "")).strip()
-    if len(text) > 1 and text[0] == text[-1] and text[0] in "\"'":
-        text = text[1:-1].strip()
-    return text
-
-
 # ---------------------------------------------------------------- the next step a deny names
 
 def _owner_line(seat):
-    return (f"Only the owner can lift this for the session; once they have, state `args.currency: \"{seat}\"` "
-            f"with `args.currencyReason: \"owner: <their words>\"` (Agent tool: a prompt line "
-            f"`CURRENCY: {seat} — owner: <their words>`). It passes only when an owner turn of this session "
-            f"holds the literal token `--{seat}` outside a pasted block.")
+    return (f"Only the owner can lift this for the session, by typing the literal token `--{seat}` in a message of "
+            "this session, outside a pasted block.")
+
+
+def capacity_of(plan):
+    """(refusal, warning) for a native dispatch on `plan`: `provider_bands.may_start`'s answer, the one every start
+    asks."""
+    if not provider_bands:
+        return "Provider capacity check is unavailable; native dispatch is blocked", None
+    verdict = provider_bands.may_start(plan)
+    if verdict.warning:
+        return None, "Provider capacity for %s is unreadable (%s); native dispatch proceeds on a warning" % (
+            plan, verdict.warning)
+    if not verdict.code:
+        return None, None
+    blocked = "; native Workflow dispatch is blocked"
+    if verdict.marker:
+        return " ".join(line.strip() for line in verdict.marker) + blocked, None
+    if verdict.code == 3:
+        return "Provider authentication failed for %s; re-login before native dispatch" % plan, None
+    if verdict.code == 6:
+        return "Provider balance insufficient for %s%s" % (plan, blocked), None
+    if verdict.code == 8:
+        return "Provider capacity unavailable for %s: %s" % (plan, verdict.why[:300]), None
+    if verdict.floor:
+        return verdict.why + "; native dispatch is blocked until reset", None
+    return "Provider capacity exhausted for %s%s%s" % (plan, verdict.used, blocked), None
 
 
 # ---------------------------------------------------------------- five-hour width
@@ -662,7 +589,7 @@ def dispatch_width(payload):
     if payload.get("tool_name") != "Workflow":
         return 1
     a = _args(payload.get("tool_input") or {})
-    width = sum(len(a.get(k) or []) for k in ("jobs", "chains", "lenses"))
+    width = sum(len(a.get(k) or []) for k in ("jobs", "lenses"))
     return width or max(1, len(arg_pins(a)))
 
 
@@ -690,7 +617,7 @@ def _clock(reset):
 
 
 def _width_steps(pins, live, hhmm, data, seat):
-    """One next step per job in the call: a launcher invocation serving its tier
+    """One next step per job in the call: a runner call serving its tier
     (`model_registry.route_rows`), another plan of this route ahead of a cross-transport row, or the
     wait where neither exists."""
     runs = list(dict.fromkeys(j["run"] for j in live))
@@ -706,11 +633,10 @@ def _width_steps(pins, live, hhmm, data, seat):
         if tier:
             try:
                 res = model_registry.route_rows(tier, seat, data)
-                hops = ([(r, launcher) for r, _plan, launcher in res["otherPlans"]]
-                        + [(r, None) for r in res["crossTransport"]])
+                hops = res["otherPlans"] + [(r, None) for r in res["crossTransport"]]
             except Exception:
                 hops = []
-        hop = next((h for r, launcher in hops if (h := _dispatch_checks.hop_line(r, data, label, launcher))), None)
+        hop = next((h for r, plan in hops if (h := _dispatch_checks.hop_line(r, data, label, plan))), None)
         if hop:
             steps.append(f"`{label}` ({tier}) → run it off this window: `{hop}`, or {wait}")
         else:
@@ -721,11 +647,11 @@ def _width_steps(pins, live, hhmm, data, seat):
     return steps
 
 
-def five_hour_rule(payload, pins, data, seat, owner=None, plan=None):
+def five_hour_rule(payload, pins, data, seat, plan=None):
     """RULE 5. ("deny", reason) when a hot 5-hour window would gain native concurrency; (None, None)
-    otherwise, a hot window with a lifting owner statement or one live native job included: the posture line
+    otherwise, a hot window with the owner's lift or one live native job included: the posture line
     states the rule before the call. `seat` is the route the
-    owner override names; `plan` (default `seat`) seats each job's next step in `route_rows`."""
+    owner's token names; `plan` (default `seat`) seats each job's next step in `route_rows`."""
     pressure, reset, used = five_hour_window(payload.get("session_id"))
     if pressure is None:
         return None, None
@@ -741,30 +667,26 @@ def five_hour_rule(payload, pins, data, seat, owner=None, plan=None):
         figures = _dispatch_checks.provider_bands.window_figures(
             {"name": "five_hour", "usedPercent": used, "band": band, "resetsAt": reset,
              "windowDurationMins": quota_bands.FIVE_HOUR_SECONDS / 60}, now)
-    if owner:
-        return None, None
     live, note = live_native_jobs(payload)
     if note:
         _STATE["live_error"] = note
     width = dispatch_width(payload)
-    if width <= _dispatch_checks.native_room(pressure, len(live)):
+    if width <= _dispatch_checks.native_room(pressure, len(live)) or owner_lift_found(payload, seat):
         return None, None
     running = "; ".join(f"{j['run']} {j['label']}" for j in live[:8]) or "none"
-    stated = ("The currency reason this call states is not an `owner:` statement, so it does not lift this "
-              "rule. " if stated_reason(payload, seat) else "")
     head = (f"orchestration §5b: 5h used faster than its time: one native job at a time. "
             f"{figures}; this call would make {len(live) + width} live "
             f"native jobs ({len(live)} live + {width} here). Live: {running}. ")
     handoff = _handoff_jobs_file(payload)
     if handoff:
         return "deny", (head + f"This call's jobs came from the fan-out's hand-off file. Next step: "
-                        f"`python3 .claude/tools/sidecar_fanout.py {handoff} --detach` re-places them with this "
+                        f"`python3 .claude/tools/sidecar_fanout.py {handoff} --wait` re-places them with this "
                         f"plan excluded, so none returns to this window; or wait for the reset at {hhmm}. "
-                        + stated + _owner_line(seat))
+                        + _owner_line(seat))
     return "deny", (
         head + f"Next step per job in this call, "
         f"sidecar jobs one Bash call each (reference/sidecar_dispatch.md; {_dispatch_checks.EFFORT_HOP}): "
-        + "; ".join(_width_steps(pins, live, hhmm, data, plan or seat)) + ". " + stated + _owner_line(seat))
+        + "; ".join(_width_steps(pins, live, hhmm, data, plan or seat)) + ". " + _owner_line(seat))
 
 
 def _handoff_jobs_file(payload):
@@ -825,19 +747,16 @@ def _guard_text(shape, tier):
 
 
 def _engine_of(tool_input):
-    """Which fan-out engine a Workflow call runs, from `scriptPath` or `name` (`-` read as `_`), or None."""
-    key = os.path.basename(str(tool_input.get("scriptPath") or tool_input.get("name") or "")).replace("-", "_")
-    for engine in ("dispatch_chains", "explore_fanout", "dispatch"):
-        if engine in key:
-            return engine
-    return None
+    """`dispatch` when a Workflow call runs the job engine (`scriptPath` or `name`), else None."""
+    key = os.path.basename(str(tool_input.get("scriptPath") or tool_input.get("name") or ""))
+    return "dispatch" if "dispatch" in key else None
 
 
 def _rails_text(payload, rails_map):
     """{"<guard>/<tier>": guard text} for exactly the pairs this call's jobs resolve to, or {}.
 
     Mirrors each engine's own resolution: every job's guard file set is its kind row's `guard`
-    (`guards/tool_profiles.json`); the tier is the job's `railTier` (dispatch.js only), else the rail
+    (`guards/tool_profiles.json`); the tier is the job's `railTier`, else the rail
     map, else `detailed`; `none` gets nothing. A pair whose assembly fails is left out, so that job falls back to the
     engine's Read pointer.
     """
@@ -851,7 +770,7 @@ def _rails_text(payload, rails_map):
         if not guard:
             continue
         model = job.get("model")
-        tier = (job.get("railTier") if engine == "dispatch" else None) or rails_map.get(model) or "detailed"
+        tier = job.get("railTier") or rails_map.get(model) or "detailed"
         key = "%s/%s" % (guard, tier)
         if tier == "none" or key in out:
             continue
@@ -885,7 +804,7 @@ def _driver_notes(payload, data):
 
 # Engines whose one call runs every child on one kind: `args.kind` names it, and the hook injects the
 # resolved row as `args.__kindProfile`. The four job engines take `kind` per job instead.
-CALL_KIND_ENGINES = ("doc_npc_all", "idea_fanout", "key_reachability",
+CALL_KIND_ENGINES = ("idea_fanout", "key_reachability",
                      "worklog_relevance", "calibrate_cloud", "cloud_sdf",
                      "mine_sdf_corpus", "rebuild_agentic", "rebuild_sdf", "w13_cloud_ceiling",
                      "w_axis_and_floors", "test_agents_fixtures")
@@ -926,13 +845,7 @@ def _tool_profiles(payload):
     """{label: resolved profile} for every job this call declared one for. Raises ValueError on the first job
     the resolver rejects (`_job_profile_request` and `resolve_request`)."""
     out = {}
-    ti = payload.get("tool_input") or {}
-    if payload.get("tool_name") == "Agent":
-        request = agent_profile_request(ti)
-        if request:
-            out[str(ti.get("description") or "agent")] = resolve_request(request, route="agent")
-        return out
-    engine = _engine_of(ti)
+    engine = _engine_of(payload.get("tool_input") or {})
     for job in dispatch_jobs(payload):
         request = _job_profile_request(job, engine)
         if request:
@@ -947,35 +860,20 @@ def tool_profile_refusal(payload):
     errors = []
     ti = payload.get("tool_input") or {}
 
-    def collect(label, request, route=None):
-        try:
-            if route:
-                resolve_request(request, route=route)
-            else:
-                resolve_request(request)
-        except ValueError as exc:
-            text = str(exc)
-            errors.append(text if text.startswith("job ") else "job %r: %s" % (label, text))
-
     try:
-        if payload.get("tool_name") == "Agent":
-            request = agent_profile_request(ti)
-            if request:
-                collect(str(ti.get("description") or "agent"), request, route="agent")
-        else:
-            engine = _engine_of(ti)
-            for job in dispatch_jobs(payload):
-                try:
-                    request = _job_profile_request(job, engine)
-                except ValueError as exc:
-                    errors.append(str(exc))
-                    continue
-                if request:
-                    collect(job["label"], request)
+        engine = _engine_of(ti)
+        for job in dispatch_jobs(payload):
             try:
-                call_kind_profile(payload)
+                request = _job_profile_request(job, engine)
+                if request:
+                    resolve_request(request)
             except ValueError as exc:
-                errors.append(str(exc))
+                text = str(exc)
+                errors.append(text if text.startswith("job ") else "job %r: %s" % (job["label"], text))
+        try:
+            call_kind_profile(payload)
+        except ValueError as exc:
+            errors.append(str(exc))
     except Exception as exc:
         return "could not resolve the declared tool profile (%s); refusing the dispatch" % exc
     if not errors:
@@ -1050,36 +948,6 @@ def required_returns(payload):
     return out
 
 
-def _brief_root(payload):
-    """The project root a job's brief and the `gate_cadence` rows resolve against: the payload cwd's git
-    top level (`_repo_root`), else this hook's own checkout."""
-    return _repo_root(payload) or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-
-def wide_run_refusal(payload):
-    """The deny when any job's declared operations hold a wide test run, else None (harness plan S3).
-
-    Each job hands its declared `runs` and its brief, the `promptPath` (unreadable: its inline `prompt`), whose
-    `task` block alone is read. `_dispatch_checks.wide_run_refusals` owns the match and the joined denial: `gate`
-    is the one kind that may run one."""
-    root = _brief_root(payload)
-    items = []
-    for job in dispatch_jobs(payload):
-        text = None
-        path = job.get("promptPath")
-        if path:
-            full = path if os.path.isabs(path) else os.path.join(root, path)
-            try:
-                with open(full, encoding="utf-8") as source:
-                    text = source.read()
-            except (OSError, UnicodeError):
-                text = None
-        if text is None and isinstance(job.get("prompt"), str):
-            text = job["prompt"]
-        items.append((job["label"], job.get("kind"), _dispatch_checks.declared_runs(job), text))
-    return _dispatch_checks.wide_run_refusals(items, root)
-
-
 def transport_injection(payload, transport, data=None):
     """`updatedInput` adding `args.__rails`, `args.__railsText`, `args.__driverNotes`, the tool profiles and
     `args.__transport`, or None when there is nothing to inject.
@@ -1102,7 +970,7 @@ def transport_injection(payload, transport, data=None):
     if os.environ.get("HARNESS_WORKFLOW_ARGS_OWNER"):
         return None  # another hook rewrites this session's Workflow args; two updatedInputs never merge
     if payload.get("tool_name") != "Workflow":
-        return None  # the Agent tool has no script-side resolver to feed
+        return None
     data = _session_transport._registry() if data is None else data
     ti = dict(payload.get("tool_input") or {})
     raw = ti.get("args")
@@ -1206,20 +1074,9 @@ def decide_vocabulary(transport, source, payload, data=None):
         f"endpoint does not serve makes agent() return null, and a fan-out reads '0 findings' — a "
         f"clean-looking run that ran nothing. Legal pins here: {', '.join(sorted(legal)) or '(none registered)'}. "
         f"Pin one of those, or dispatch to another transport through its own sidecar launcher "
-        f"(reference/sidecar_dispatch.md) — Workflow/Agent never cross transports. "
+        f"(reference/sidecar_dispatch.md) — Workflow never crosses transports. "
         f"`model_registry.py for-role <tier>` names the rows that serve a tier."
     )
-
-
-def _session_record(payload):
-    """(path, state, record) for the shared per-session state file; (None, {}, None) without _hook_state."""
-    if _hook_state is None:
-        return None, {}, None
-    sid = payload.get("session_id") or os.path.basename(str(payload.get("transcript_path") or "")).split(".")[0]
-    path = _hook_state.state_path(sid)
-    state = _hook_state.read_json_salvage(path) or {}
-    rec = state.get("currency")
-    return path, state, (rec if isinstance(rec, dict) else None)
 
 
 def _row_on(pin, transport, data):
@@ -1419,14 +1276,11 @@ def _cross_plan_route(payload, transport, data, plan=None):
     if not rows:
         return ("Native dispatch waits for this transport's reset; no cross-transport row has quota and a "
                 "readable capacity. Run the job inline, or wait for the reset.")
-    names = "; ".join("%s via %s" % ("%s %s" % (r["transport"], r["why"]) if r.get("free") else
-                                     _dispatch_checks.provider_bands.plan_entry(
-        r["transport"], _dispatch_checks.read_capacity(r["transport"], data)), ", ".join(
-        v for k in ("launcher", "launcherProxy") if (v := (transports.get(r["transport"]) or {}).get(k))))
-        for r in rows)
-    return ("Native dispatch waits for this plan's reset; the job does not. Launch it through another "
-            "plan's launcher on a row that serves its tier (`model_registry.py for-role <tier>`, "
-            "reference/sidecar_dispatch.md): " + names + ".")
+    names = "; ".join("%s %s" % (r["transport"], r["why"]) if r.get("free") else
+                      _dispatch_checks.provider_bands.plan_entry(
+                          r["transport"], _dispatch_checks.read_capacity(r["transport"], data)) for r in rows)
+    return ("Native dispatch waits for this plan's reset; the job does not. Run it on another plan, on a row that "
+            "serves its tier (`model_registry.py for-role <tier>`, reference/sidecar_dispatch.md): " + names + ".")
 
 
 def _session_plan():
@@ -1448,7 +1302,7 @@ def unknown_plan_refusal(transport, data):
              if isinstance(c, dict) and (n == transport or c.get("planOf") == transport)]
     return (f"Unknown plan: CLAUDE_CONFIG_DIR={observed} matches no `configDir` among the {transport} "
             f"plans ({', '.join(sorted(plans)) or 'none'}), so no capacity gate can read this session's "
-            f"quota and native Workflow/Agent dispatch is blocked. Add that directory as a plan's "
+            f"quota and native Workflow dispatch is blocked. Add that directory as a plan's "
             f"`configDir` in .claude/reference/external_models.json.")
 
 
@@ -1463,7 +1317,7 @@ def _deny(reason):
 
 def _unchecked(payload, exc):
     """A check raised. A Workflow call is denied with the error, since passing it on would reach
-    the engine without `__transport`; an Agent call keeps the allow it has always had."""
+    the engine without `__transport`."""
     frame = traceback.extract_tb(exc.__traceback__)[-1] if exc.__traceback__ else None
     where = " at %s:%s in %s" % (os.path.basename(frame.filename), frame.lineno, frame.name) if frame else ""
     error = "%s: %s%s" % (type(exc).__name__, str(exc)[:300], where)
@@ -1485,7 +1339,7 @@ def _load_registry():
 
 def main():
     payload = json.load(sys.stdin)
-    if payload.get("tool_name") not in ("Workflow", "Agent"):
+    if payload.get("tool_name") != "Workflow":
         return
     global _deadline
     _STATE.clear()
@@ -1499,54 +1353,19 @@ def main():
         _unchecked(payload, exc)
 
 
-RETIRED_ENGINES = {"review_fanout": (
-    "`.claude/workflows/review_fanout.js` is retired and its file is gone. A review panel runs through "
-    "`python3 .claude/tools/lens_briefs.py prepare --spec <spec.json> --out <run dir>`: it launches "
-    "`sidecar_fanout.py --review`, which places each seat by the ladder's selection line and prints the NATIVE "
-    "`dispatch.js` Workflow call for the seats kept on this session's plan; its `--review-close` call consolidates "
-    "every seat (reference/sidecar_dispatch.md, Review panel).")}
-
-
-def retired_engine_refusal(payload):
-    """RULE R: the deny for a Workflow call naming a retired engine, with its stand-in, else None."""
-    if payload.get("tool_name") != "Workflow":
-        return None
-    ti = payload.get("tool_input") or {}
-    key = os.path.basename(str(ti.get("scriptPath") or ti.get("name") or "")).replace("-", "_")
-    return next((text for engine, text in RETIRED_ENGINES.items() if engine in key), None)
-
-
 def check(payload):
-    """Every rule, in order, for one Workflow or Agent payload; emits exactly one verdict. The rules before the
+    """Every rule, in order, for one Workflow payload; emits exactly one verdict. The rules before the
     first pin question each read the call's own declarations, so one deny names every unmet precondition, never
     the first alone (`instruction_quality` §3)."""
-    tool = payload.get("tool_name")
-    tool_input = payload.get("tool_input") or {}
-
-    # RULE R — a retired engine has no file to run: deny with its stand-in before any other rule reads the call.
-    retired = retired_engine_refusal(payload)
-    if retired:
-        _deny("(orchestration §5) " + retired)
-        return
-
     # RULE -1 — a declared tool profile that does not resolve; RULE -1b — a job's declared operations its kind
-    # lacks a tool for; RULE W — a job that declares a wide test run. All read the call's own declarations.
+    # lacks a tool for. Both read the call's own declarations.
     profile_reason = tool_profile_refusal(payload)
     if profile_reason:
         profile_reason += (" (orchestration §Pre-Dispatch Checklist) Name the job's kind (a job that writes is "
                            "an author), then re-issue.")
-    preflight = [reason for reason in (profile_reason, declared_operations_refusal(payload),
-                                       wide_run_refusal(payload)) if reason]
+    preflight = [reason for reason in (profile_reason, declared_operations_refusal(payload)) if reason]
 
     guard_notes = []
-    if citer_coverage.BLOCKING:
-        try:
-            citer_reason = citer_coverage.workflow_reason(payload)
-        except Exception:
-            citer_reason = "citer coverage could not be checked. " + citer_coverage.REMEDY
-        if citer_reason:
-            preflight.append(citer_reason)
-
     transport, source = (_session_transport.resolve() if _session_transport
                          else (None, "resolver-unavailable"))
     data = _load_registry() if model_registry else None
@@ -1558,13 +1377,12 @@ def check(payload):
 
     # RULE 0 — a rung the pin's registry row declares non-thinking (`effort.nonThinking`) on a review seat (a job that
     # returns the review-findings schema), which dispatches review judgment: illegal there at every band.
-    if tool == "Workflow":
-        hits = non_thinking_review_pins(payload, transport, data)
-        if hits:
-            preflight.append("(orchestration §5) Non-thinking review pin: " + "; ".join(
-                f"{key}→{pin}·{effort} ({ref or 'registry effort.nonThinking'})" for key, pin, effort, ref in hits[:8])
-                + ". The registry row lists that rung in `effort.nonThinking`, and a review seat needs judgment. "
-                "Raise the effort to a rung the row thinks at, or pin another row of the declared tier.")
+    hits = non_thinking_review_pins(payload, transport, data)
+    if hits:
+        preflight.append("(orchestration §5) Non-thinking review pin: " + "; ".join(
+            f"{key}→{pin}·{effort} ({ref or 'registry effort.nonThinking'})" for key, pin, effort, ref in hits[:8])
+            + ". The registry row lists that rung in `effort.nonThinking`, and a review seat needs judgment. "
+            "Raise the effort to a rung the row thinks at, or pin another row of the declared tier.")
 
     if preflight:
         _deny(" ".join(preflight))
@@ -1594,11 +1412,7 @@ def check(payload):
     if _session_transport is not None and plan == _session_transport.UNKNOWN:
         _deny(unknown_plan_refusal(transport, data))
         return
-    capacity_warning = None
-    if provider_capacity_guard:
-        capacity_reason, capacity_warning = provider_capacity_guard.assess(plan)
-    else:
-        capacity_reason = "Provider capacity guard is unavailable; native dispatch is blocked"
+    capacity_reason, capacity_warning = capacity_of(plan)
     if capacity_reason:
         _deny(f"{capacity_reason} (orchestration §5b) " + _cross_plan_route(payload, transport, data, plan))
         return
@@ -1621,17 +1435,8 @@ def check(payload):
     band, _pressure = band_and_pressure(payload.get("session_id"))
     if band is None and _STATE.get("band_error"):
         t_body = list(t_body) + [f"band read failed ({_STATE['band_error'][:120]}) — the 5-hour window was not read"]
-    state_path, state, _record = _session_record(payload)
-    reason = stated_reason(payload, transport) or ""
-    cls = override_class(reason)
-    owner, verified_here = _owner_statement(state, transport, reason, cls, payload)
-    # Only a lift the owner's token verified is held, never the dispatcher's claim to have one.
-    if verified_here and state_path:
-        held = {"transport": transport, "reason": reason[:400]}
-        _hook_state.update_json_locked(state_path, lambda latest: latest.__setitem__("ownerOverride", held))
-
     # RULE 5 — the 5-hour window bounds the session's live native jobs.
-    width_verdict, width_text = five_hour_rule(payload, pins, data, transport, owner, plan)
+    width_verdict, width_text = five_hour_rule(payload, pins, data, transport, plan)
     if width_verdict == "deny":
         _deny(width_text)
         return

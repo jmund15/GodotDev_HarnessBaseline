@@ -25,14 +25,14 @@ record to the writer's session (`CLAUDE_CODE_SESSION_ID`): the session writing a
 picked up by a new session is re-injected at that session's compactions. A delegate's write (`in_delegate`) binds
 nothing: a delegate works for the session driving the record, which keeps it.
 
-`goal_block` is the goal alone (title, requirements, exclusions), which `hooks/task_goal_prompt.py` prints at each
+`goal_block` is the goal alone (title, the owner's goal messages and rows), which `hooks/task_goal_prompt.py` prints at each
 prompt; `render_block` adds the drifting state (phase, next action, decisions, slices, jobs) for a compaction.
 
 `add ... decision --evidence-item '<json>'` checks each repeatable four-kind item through
 `verify_claims.check_claims` and refuses anything not VERIFIED. Items retain their add-time root and
 session for later checks. `check` rehashes evidence paths; `--rerun` also checks stored items.
-Decisions without premise checks read UNCHECKED, even with unchanged hashes. See
-`reference/evidence_contract.md`. The retired reproduction flag refuses the write; legacy reproduction
+A decision
+may carry no item and say it all in its text. See `reference/evidence_contract.md`. The retired reproduction flag refuses the write; legacy reproduction
 commands are never executed.
 
     task_record.py open <task_id> --spec <spec.json> [--reset]
@@ -207,14 +207,6 @@ def all_jobs(task_id):
         elif row.get("state") == "accepted" or effective[match].get("state") != "accepted":
             effective[match] = row
     return effective
-
-
-def all_decisions(task_id, *, directory=None):
-    """Live and archived decisions by stable id; directory defaults to the caller's task store."""
-    rec = load(task_id, directory=directory) or {}
-    rows = ([r for r in archived_rows(task_id, directory=directory) if r.get("kind") == "decision"]
-            + list(rec.get("archived") or []) + list(rec.get("decisions") or []))
-    return [_decision_view(r) for r in {r["id"]: r for r in rows if isinstance(r, dict) and r.get("id")}.values()]
 
 
 def _spill_closed(task_id, working):
@@ -494,7 +486,9 @@ def _require(state, task_id):
         raise KeyError("no record for %s; open it first" % task_id)
 
 
-def set_fields(task_id, phase=None, next_action=None, owner=None, files=None, rigor=None, mode=None):
+def set_fields(task_id, phase=None, next_action=None, owner=None, files=None, rigor=None, mode=None, goal=None):
+    if goal is not None:
+        goal = [int(str(g).lstrip("U")) for g in goal]
     if rigor is not None:
         import triage
         if rigor not in triage.RIGORS:
@@ -514,6 +508,8 @@ def set_fields(task_id, phase=None, next_action=None, owner=None, files=None, ri
             state.setdefault("scope", {})["owner"] = owner
         if files is not None:
             state.setdefault("scope", {})["files"] = list(files)
+        if goal is not None:
+            state["goal_messages"] = goal
         if rigor is not None:
             state["rigor"] = rigor
             state["rigorAt"] = now()
@@ -532,28 +528,6 @@ def _next_decision_id(task_id, state):
     while "D%d" % n in used:
         n += 1
     return "D%d" % n
-
-
-def _premise_gap(decision):
-    if decision.get("reproduction") is not None:
-        return REPRODUCTION_REPLACEMENT
-    items = decision.get("evidence_items")
-    if items is None or items == []:
-        return "no evidence items"
-    if not isinstance(items, list):
-        return "evidence_items is not a list"
-    if not isinstance(decision.get("evidence_root"), str) or not decision["evidence_root"]:
-        return "no evidence root"
-    return None
-
-
-def _decision_view(decision):
-    return dict(decision, premise_check="UNCHECKED" if _premise_gap(decision) else "stored")
-
-
-def _record_view(record):
-    return dict(record, **{key: [_decision_view(d) if isinstance(d, dict) else d for d in record[key]]
-                           for key in ("decisions", "archived") if isinstance(record.get(key), list)})
 
 
 def _check_evidence_items(decision):
@@ -634,7 +608,7 @@ def add_item(task_id, kind, text, evidence=None, reproduction=None, evidence_ite
             for old_id in supersedes or []:
                 _archive_superseded(state, task_id, old_id, row["id"])
             state.setdefault("decisions", []).append(row)
-            return _decision_view(row)
+            return row
         if kind in ("requirement", "exclusion"):
             rows = state.setdefault(field, [])
             if supersedes:
@@ -1100,19 +1074,15 @@ def check_record(task_id, rerun=False):
     for d in rec.get("decisions", []):
         row = {"id": d.get("id"), "kind": "decision", "status": "fresh", "detail": None}
         _apply_evidence_status(row, d.get("evidence") or [])
-        gap = _premise_gap(d)
-        if gap:
-            if row["status"] == "fresh":
-                row["status"] = "UNCHECKED"
-            row["detail"] = "; ".join(filter(None, (row["detail"], gap)))
-        elif rerun:
-            verdict = _check_evidence_items(d)
-            row["repro"] = verdict["verdict"]
-            row["evidence_verdict"] = verdict
-            if verdict["verdict"] != "VERIFIED":
-                row["detail"] = "; ".join(filter(None, (row["detail"], _evidence_detail(verdict))))
-        else:
-            row["repro"] = "stored"
+        if d.get("evidence_items"):
+            if rerun:
+                verdict = _check_evidence_items(d)
+                row["repro"] = verdict["verdict"]
+                row["evidence_verdict"] = verdict
+                if verdict["verdict"] != "VERIFIED":
+                    row["detail"] = "; ".join(filter(None, (row["detail"], _evidence_detail(verdict))))
+            else:
+                row["repro"] = "stored"
         rows.append(row)
     for prefix, field, kind in (("R", "requirements", "requirement"), ("E", "exclusions", "exclusion")):
         for index, item in enumerate(_item_rows(rec.get(field)), 1):
@@ -1142,15 +1112,30 @@ def _review_line(task_id):
 
 
 def _goal_lines(rec):
-    """One line per requirement and exclusion, each led by its `check_record` id (R1.., E1..), so a report can name
-    every one and a reader can see which it left out."""
-    return ([_item_line("R%d requirement" % i, row) for i, row in enumerate(_item_rows(rec.get("requirements")), 1)]
-            + [_item_line("E%d exclusion" % i, row) for i, row in enumerate(_item_rows(rec.get("exclusions")), 1)])
+    """The goal in the owner's words: the messages that set it (`set --goal`), then each row they said or approved,
+    led by its `check_record` id (R1.., E1..). A row an agent worded is only named, because a run steered by its own
+    wording drifts from the owner's; it is printed whole when the record holds nothing of the owner's."""
+    rows = [("%s%d %s" % (letter, i, kind), row) for letter, kind in (("R", "requirement"), ("E", "exclusion"))
+            for i, row in enumerate(_item_rows(rec.get(kind + "s")), 1)]
+    messages = ["U%s" % n for n in rec.get("goal_messages") or []]
+    owned = [_item_line(label, row) for label, row in rows if row["provenance"] != "agent"]
+    if not messages and not owned:
+        return [_item_line(label, row) for label, row in rows]
+    lines = []
+    if messages:
+        words = Path(record_dir()).parents[2] / "logs" / ("compact_directives_%s.md" % str(rec.get("session_id"))[:8])
+        lines.append("- the goal is the owner's own messages: %s%s" % (", ".join(messages), (
+            " (whole: python3 .claude/hooks/compact_directive_anchor.py --show %s %s)" % (
+                words.as_posix(), " ".join(messages))) if words.is_file() else ""))
+    notes = [label.split()[0] for label, row in rows if row["provenance"] == "agent"]
+    if notes:
+        owned.append("- %s: an agent's reading of it, never work by themselves (%s)"
+                     % (", ".join(notes), SHOW % rec.get("task_id")))
+    return lines + owned
 
 
 def goal_block(task_id):
-    """The record's goal, whole: its title, then every requirement and exclusion with its provenance; '' when the
-    record is missing or states no goal."""
+    """The record's title and its goal lines (`_goal_lines`); '' when the record is missing or states no goal."""
     rec = load(task_id)
     lines = _goal_lines(rec) if rec else []
     if not lines:
@@ -1182,8 +1167,7 @@ def render_block(task_id, max_bytes=BLOCK_BYTES):
     head += _goal_lines(rec)
     footer_worst = "omitted: 9999 decisions, 9999 slices, 9999 jobs. Full record: " + SHOW % task_id
     budget = max_bytes - size(head) - len(footer_worst.encode("utf-8")) - 2
-    decisions = ["- %s [%s]: %s" % (d.get("id"), d["premise_check"], d.get("text", ""))
-                 for d in map(_decision_view, rec.get("decisions", []))]
+    decisions = ["- %s: %s" % (d.get("id"), d.get("text", "")) for d in rec.get("decisions", [])]
     jobs = ["- job %s %s %s" % (j.get("run_id"), j.get("label"), j.get("state")) for j in rec.get("active_jobs", [])]
     slices = ["- slice %s %s" % (r.get("id"), r.get("state")) for r in rec.get("slices", [])]
     kept, omitted = [], {"decisions": 0, "slices": 0, "jobs": 0}
@@ -1213,6 +1197,7 @@ def main(argv=None):
     p = sub.add_parser("set"); p.add_argument("task_id"); p.add_argument("--phase"); p.add_argument("--next")
     p.add_argument("--owner"); p.add_argument("--files", nargs="*"); p.add_argument("--rigor", choices=triage.RIGORS)
     p.add_argument("--mode", choices=triage.MODES)
+    p.add_argument("--goal", nargs="*", help="the owner messages (U<n>) that set the goal; a compaction re-injects them whole")
     p = sub.add_parser("add"); p.add_argument("task_id"); p.add_argument("kind", choices=sorted(ITEM_KINDS))
     p.add_argument("text"); p.add_argument("--evidence", nargs="*")
     p.add_argument("--provenance", choices=PROVENANCES, default="agent",
@@ -1250,15 +1235,15 @@ def main(argv=None):
                 if a.session or a.title or a.owner:
                     raise _spec_refusal("--spec supplies session, title and scope.owner; drop --session, --title "
                                         "and --owner")
-                print(json.dumps(_record_view(open_from_spec(a.task_id, a.spec, reset=a.reset)), indent=1))
+                print(json.dumps(open_from_spec(a.task_id, a.spec, reset=a.reset), indent=1))
             else:
                 if not a.session or not a.title:
                     raise _spec_refusal("open needs --session and --title, or --spec <spec.json>")
                 print(json.dumps(open_record(a.task_id, a.session, a.title, a.owner, reset=a.reset), indent=1))
         elif a.cmd == "set":
             set_fields(a.task_id, phase=a.phase, next_action=a.next, owner=a.owner, files=a.files, rigor=a.rigor,
-                       mode=a.mode)
-            print(json.dumps(_record_view(load(a.task_id)), indent=1))
+                       mode=a.mode, goal=a.goal)
+            print(json.dumps(load(a.task_id), indent=1))
         elif a.cmd == "supersede":
             print(json.dumps(supersede(a.task_id, a.old_id, a.by), indent=1))
         elif a.cmd == "add":
@@ -1281,12 +1266,12 @@ def main(argv=None):
             if not rec:
                 print("no record for %s" % a.task_id, file=sys.stderr)
                 return 1
-            print(json.dumps(_record_view(rec), indent=1))
+            print(json.dumps(rec, indent=1))
         elif a.cmd == "condition":
             print(json.dumps(record_condition(a.task_id, a.kind, a.quote, a.effect, until=a.until), indent=1))
         elif a.cmd == "active":
             rec = active(a.session)
-            print(json.dumps(_record_view(rec), indent=1) if rec else "")
+            print(json.dumps(rec, indent=1) if rec else "")
         elif a.cmd == "block":
             print(render_block(a.task_id, a.max_bytes))
         elif a.cmd == "check":

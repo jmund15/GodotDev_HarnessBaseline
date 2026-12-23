@@ -1,10 +1,5 @@
 # Doc production — spot-check, offline policy, review gate (§2–§4)
 
-> Detail body of the brainstorming shared surface, read at the step named in [`common.md`](common.md).
-> Section numbers are stable across the split; a § cited here that is not in this file is mapped to its file by the `common.md` index.
-
----
-
 ## §2. Rationale spot-check
 
 After `write_doc` returns the structure digest, read load-bearing sections and cited artifacts in bounded calls until their claims, preserved blocks and links can be checked. A single read is sufficient only when it covers them.
@@ -16,7 +11,7 @@ After `write_doc` returns the structure digest, read load-bearing sections and c
 
 If any check fails on a worker-written doc, refine the spec with explicit Must-include facts addressing the gap and re-run `write_doc`; do not edit that doc directly, so the worker stays the single author for voice consistency. A directly authored doc (§3, or the design doc per `flow_and_frontier.md` §8 Consumption) is corrected by editing it.
 
-**Why this step exists:** pure structure-digest verification (per the global Documentation Delegation Rule) cannot detect rationale-density drift — compressed worker output passes structural checks while losing rejected-approach rationale.
+**Why this step exists:** pure structure-digest verification cannot detect rationale-density drift — compressed worker output passes structural checks while losing rejected-approach rationale.
 
 ---
 

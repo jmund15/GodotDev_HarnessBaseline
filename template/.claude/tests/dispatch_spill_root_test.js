@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Proof: dispatch.js and dispatch_chains.js accept a spillDir only when it is inside .claude/scratch/,
+// Proof: dispatch.js accepts a spillDir only when it is inside .claude/scratch/,
 // repository-relative (rooted at the project) or absolute (honored verbatim: a review prepared in a worktree
 // runs from another checkout), and dispatch.js's single-flight guard renders exactly the shared source
 // .claude/guards/single_flight.json that tools/sidecar_fanout.py writes as a `-C` file.
@@ -50,12 +50,10 @@ async function run(script, args) {
 }
 
 const job = (label, kind) => ({ label, promptPath: label + '.md', model: 'model-a', effort: 'low', kind: kind || 'author' })
-const argsFor = (script, spillDir, jobs) => script === 'dispatch.js'
-  ? { spillDir, jobs }
-  : { spillDir, chains: [{ name: 'lane', jobs }] }
+const argsFor = (script, spillDir, jobs) => ({ spillDir, jobs })
 
 ;(async () => {
-  for (const script of ['dispatch.js', 'dispatch_chains.js']) {
+  for (const script of ['dispatch.js']) {
     const refused = [
       ['absolute POSIX path outside scratch', '/tmp/spill'],
       ['absolute path outside scratch', 'C:/tmp/spill'],
@@ -87,7 +85,7 @@ const argsFor = (script, spillDir, jobs) => script === 'dispatch.js'
   }
 
   // A call carrying only `jobsFile` reaches the engine unexpanded when the PreToolUse chain did not run: say so.
-  for (const script of ['dispatch.js', 'dispatch_chains.js']) {
+  for (const script of ['dispatch.js']) {
     const r = await run(script, { jobsFile: '.claude/scratch/x/native.args.json' })
     check(script + ' names the unexpanded jobsFile when it gets no jobs',
       !r.result.crash && typeof r.result.error === 'string' && r.result.error.includes('jobsFile')
@@ -113,7 +111,7 @@ const argsFor = (script, spillDir, jobs) => script === 'dispatch.js'
   // A writing job names the units its brief or plan did not state (orchestration §4 `choices`), so
   // review can route them as design no reviewer saw; a job that cannot write is never asked.
   const asksChoices = (prompt) => /```choices/.test(prompt) && /"unit"/.test(prompt) && /"why"/.test(prompt)
-  for (const script of ['dispatch.js', 'dispatch_chains.js']) {
+  for (const script of ['dispatch.js']) {
     const r = await run(script, argsFor(script, '.claude/scratch/spill', [job('writer'), job('reader', 'scout')]))
     check(script + ' asks a writing job for its choices block', !r.result.crash && asksChoices(r.prompts[0] || ''), r.prompts[0])
     check(script + ' never asks a no-write agent for choices', !r.result.crash && r.prompts[1] && !asksChoices(r.prompts[1]), r.prompts[1])
@@ -123,7 +121,7 @@ const argsFor = (script, spillDir, jobs) => script === 'dispatch.js'
   check('dispatch.js hands a no-write job to dispatch_result.py',
     !exempt.result.crash && exempt.logs.some(line => line.includes('SPILL-EXEMPT') && line.includes('dispatch_result.py')), exempt.logs.join(' | '))
   // The result leads with that recovery route: a truncated result preview still shows it.
-  for (const script of ['dispatch.js', 'dispatch_chains.js']) {
+  for (const script of ['dispatch.js']) {
     const r = await run(script, argsFor(script, '.claude/scratch/spill', [job('writer'), job('reader', 'scout')]))
     const first = r.result && !r.result.crash ? Object.keys(r.result)[0] : ''
     check(script + ' result leads with the inline recovery route',
@@ -137,7 +135,7 @@ const argsFor = (script, spillDir, jobs) => script === 'dispatch.js'
   const rv = await run('dispatch.js', { jobs: [job('rv', 'reviewer')] })
   check('dispatch.js never asks a reviewer for choices', !rv.result.crash && rv.prompts[0] && !asksChoices(rv.prompts[0]), rv.prompts[0])
   // A job names its tools by kind alone: a kindless job and a retired key are refused before any agent starts.
-  for (const script of ['dispatch.js', 'dispatch_chains.js']) {
+  for (const script of ['dispatch.js']) {
     const kindless = Object.assign(job('k'), { kind: undefined })
     const none = await run(script, argsFor(script, undefined, [kindless]))
     check(script + ' refuses a kindless job before any agent starts',
@@ -156,7 +154,7 @@ const argsFor = (script, spillDir, jobs) => script === 'dispatch.js'
 
   // An absolute spillDir (a worktree-prepared review run from another checkout) is honored verbatim, whatever
   // __repoRoot the session's cwd resolves to; the relative form keeps the project-root rule above.
-  for (const script of ['dispatch.js', 'dispatch_chains.js']) {
+  for (const script of ['dispatch.js']) {
     const abs = 'C:/proj/.claude/worktrees/wt-a/.claude/scratch/spill'
     const r = await run(script, { ...argsFor(script, abs, [job('writer')]), __repoRoot: 'C:/proj' })
     check(script + ' honors an absolute spillDir verbatim regardless of __repoRoot',
@@ -164,7 +162,7 @@ const argsFor = (script, spillDir, jobs) => script === 'dispatch.js'
   }
 
   // A job dispatched from a linked worktree reports under the project root, not the worktree.
-  for (const script of ['dispatch.js', 'dispatch_chains.js']) {
+  for (const script of ['dispatch.js']) {
     const spill = { ...argsFor(script, '.claude/scratch/spill', [job('writer')]) }
     const from = async root => run(script, { ...spill, __repoRoot: root })
     const wt = await from('C:/proj/.claude/worktrees/wt-a')

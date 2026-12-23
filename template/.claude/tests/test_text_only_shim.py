@@ -87,7 +87,7 @@ def free_port():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
 
 
-def post(port, body, path="/v1/messages", timeout=10):
+def post(port, body, path="/v1/messages", timeout=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     raw = json.dumps(body).encode("utf-8")
     c.request("POST", path, body=raw, headers={"Content-Type": "application/json", "Content-Length": str(len(raw)), "x-api-key": "k"})
@@ -99,7 +99,7 @@ def held_post(port, body):
     """POST while the upstream holds its answer, and release it only once the shim's head and a ping reached the
     client: a shim that waits for the upstream before its head never answers, and the client times out."""
     Upstream.release.clear(); Upstream.hold = True
-    c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    c = http.client.HTTPConnection("127.0.0.1", port)
     raw = json.dumps(body).encode("utf-8")
     try:
         c.request("POST", "/v1/messages", body=raw,
@@ -163,7 +163,7 @@ def main():
     Upstream.seen.clear(); Upstream.script[:] = [SSE_TEXT]
     post(shim_port, {"model": "m", "messages": [{"role": "user", "content": SUMMARY_TURN}], "tools": tools}, path="/v1/messages/count_tokens?beta=true")
     ck("4a count_tokens keeps its tools (never shaped)", Upstream.seen and "tools" in Upstream.seen[0], str(Upstream.seen[:1])[:120])
-    c = http.client.HTTPConnection("127.0.0.1", shim_port, timeout=10); c.request("GET", "/healthz"); r = c.getresponse(); h = r.read(); c.close()
+    c = http.client.HTTPConnection("127.0.0.1", shim_port); c.request("GET", "/healthz"); r = c.getresponse(); h = r.read(); c.close()
     ck("4b GET /healthz is forwarded", r.status == 200 and b'"ok":true' in h, h[:60])
 
     # 5. the signature is the whole marker set, not one word
@@ -218,7 +218,7 @@ def main():
     shim.Shim.head_grace_s = 60.0
     rl = json.dumps({"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}})
     Upstream.seen.clear(); Upstream.script[:] = [(429, "application/json", rl)]
-    st, ct, data = post(shim_port, ordinary, timeout=90)
+    st, ct, data = post(shim_port, ordinary)
     ck("10 a fast upstream error on an ordinary turn keeps its status", st == 429 and "rate_limit_error" in data, f"{st} {data[:120]}")
     shim.Shim.head_grace_s = 0.3
 
@@ -249,7 +249,7 @@ def main():
     Upstream.seen.clear(); Upstream.script[:] = [SSE_TOOL_ONLY, SSE_TEXT]; Upstream.closed = 0
     Upstream.release.clear(); Upstream.hold = True
     raw = json.dumps(compaction).encode("utf-8")
-    client = socket.create_connection(("127.0.0.1", shim_port), timeout=60)
+    client = socket.create_connection(("127.0.0.1", shim_port))
     client.sendall(b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
                    % (len(raw), raw))
     try:

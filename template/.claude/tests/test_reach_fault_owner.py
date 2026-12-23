@@ -87,7 +87,7 @@ def test_a_fault_raised_once_with_no_room_is_told_by_an_unrelated_later_event_an
     line, payload = _fault_line(), plant.payload("Read", {})
     text, notes = join_contexts([("full", _fill())], faults=[line], payload=payload)
     assert line not in text and any("planted fault" in note for note in notes)
-    assert _hook_state.read_pending(plant.sid, "") == [], "a fault is not a unit"
+    assert _hook_state.pending_state(plant.sid, "")[0] == [], "a fault is not a unit"
     later = read_event_context(plant)
     assert "[reach]" in later and "planted fault" in later, "the later event, which raised no fault itself, tells it"
     assert "planted fault" not in read_event_context(plant), "told once"
@@ -132,17 +132,6 @@ def test_the_carry_returns_its_fault_as_data_and_spends_no_mark():
     with Broken(_reach, "drain"):
         out = reach_carry.process(jobs_write(plant), 0)
     assert _is_fault(out) and not out.get("context"), out
-    assert fault_unspent(plant)
-
-
-def test_the_observer_returns_its_log_fault_as_data_with_no_stderr_fallback():
-    import _reach
-    import reach_observer
-    plant = Plant()
-    plant.use()
-    with Broken(_reach, "observe"):
-        out = reach_observer.process(rule_edit(plant))
-    assert _is_fault(out) and "stderr" not in out and not out.get("context"), out
     assert fault_unspent(plant)
 
 
@@ -266,34 +255,34 @@ def test_post_read_dispatch_tells_a_carry_fault_only_where_it_fits():
     assert "[reach]" in out and "planted fault" in out, "told on the next event with room"
 
 
-def test_pre_edit_dispatch_tells_an_observer_fault_only_where_it_fits():
+def test_pre_edit_dispatch_tells_a_carry_fault_only_where_it_fits():
     import _reach
     import pre_edit_dispatch
     plant = Plant()
     plant.use()
     full = ("filler", lambda payload: {"context": _fill()})
-    with Broken(_reach, "observe"):
-        _code, out, _err = pre_edit_dispatch.dispatch(rule_edit(plant), chain=(full, ("reach_observer", "advisory")))
+    with Broken(_reach, "drain"):
+        _code, out, _err = pre_edit_dispatch.dispatch(rule_edit(plant), chain=(full, ("reach_carry", "advisory")))
         assert "[reach]" not in added_context(out)
-        _code, out, _err = pre_edit_dispatch.dispatch(rule_edit(plant), chain=(("reach_observer", "advisory"),))
+        _code, out, _err = pre_edit_dispatch.dispatch(rule_edit(plant), chain=(("reach_carry", "advisory"),))
     assert "[reach]" in added_context(out) and "planted fault" in added_context(out)
 
 
-def test_pre_bash_and_pre_workflow_tell_an_observer_fault_only_where_it_fits():
+def test_pre_bash_and_pre_workflow_tell_a_carry_fault_only_where_it_fits():
     import _reach
     import pre_bash_dispatch
     import pre_workflow_dispatch
-    import reach_observer
+    import reach_carry
     filler = fake_hook("filler", {"additionalContext": _fill()})
     for module, tool, tool_input in ((pre_bash_dispatch, "Bash", {"command": "git worktree remove ../gone"}),
                                      (pre_workflow_dispatch, "Workflow", {"name": "planted"})):
         plant = Plant()
         plant.use()
         raw = json.dumps(plant.payload(tool, tool_input))
-        with Broken(_reach, "observe"):
-            _code, out, err = module.dispatch(raw, hooks=((reach_observer, ()), (filler, ())))
+        with Broken(_reach, "drain"):
+            _code, out, err = module.dispatch(raw, hooks=((reach_carry, ()), (filler, ())))
             assert "[reach]" not in added_context(out) and "planted fault" in err, (module.__name__, err)
-            _code, out, _err = module.dispatch(raw, hooks=((reach_observer, ()),))
+            _code, out, _err = module.dispatch(raw, hooks=((reach_carry, ()),))
         assert "[reach]" in added_context(out), module.__name__
         assert "reach_fault" not in out.replace("[reach]", ""), "the fault travels as data, never as a hook output field"
 

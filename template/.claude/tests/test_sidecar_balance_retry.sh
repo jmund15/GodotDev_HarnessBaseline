@@ -6,9 +6,7 @@
 #   2. no live answer on any try -> network-error after exactly 3 tries, no cache to fall back to;
 #   3. an insufficient balance is an answer, not a failure -> one try;
 #   4. a healthy first answer -> available, one try.
-# The gate this once lived in (sc_gate_balance in lib/sidecar_common.sh) was retired for the
-# normalized sc_gate_capacity runner, so the retry is proven at its new home. The probe adapter is
-# injected and time.sleep is planted; every case must produce output.
+# The probe adapter is injected and time.sleep is planted; every case must produce output.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOOL="$HERE/../tools/provider_capacity.py"

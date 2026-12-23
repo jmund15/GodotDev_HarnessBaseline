@@ -24,15 +24,11 @@ Modes:
     tres_nullstrip_guard.py              # scan staged (git diff --cached); exit 1 on strip
     tres_nullstrip_guard.py --range A..B # scan a commit range (CI / PR review); exit 1 on strip
     tres_nullstrip_guard.py --worktree   # working tree vs HEAD (uncommitted authoring); report, exit 0
-    tres_nullstrip_guard.py --hook       # PreToolUse: deny a `git commit` that strips a default
+    judge(cwd, git_env)                  # git's commit-msg hook (`pre_bash_dispatch.COMMIT_JUDGES`)
 
 Escape hatch (a field genuinely made nullable, or its C# default deliberately changed):
 set HARNESS_ALLOW_TRES_NULLSTRIP=1 in the environment.
-
-Commit scope is `hooks/_commit_scope.py`: it names the invocations that publish the index and the
-paths a merge authors.
 """
-import json
 import os
 import re
 import sys
@@ -40,11 +36,9 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _git_run  # noqa: E402
-from _git_commit import commit_invocations, bypass_declared, run_git  # noqa: E402
 from _git_run import git_environ  # noqa: E402
-from _commit_scope import incoming_heads, publication, publishes_index  # noqa: E402
 from _checkout_root import repo_arg  # noqa: E402
-from _hook_parts import bounded_decision, bounded_report  # noqa: E402
+from _hook_parts import bounded_report  # noqa: E402
 
 # Windows pipes default to cp1252 through Python 3.14; git diff text now decodes as real
 # UTF-8, so a non-ASCII .tres string payload or path would raise UnicodeEncodeError on write.
@@ -60,8 +54,7 @@ PROP_LINE = re.compile(r"^([-+])(_?[A-Za-z][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 ENGINE_KEYS = {"script", "resource_name", "resource_local_to_scene"}
 FILE_HDR = re.compile(r"^\+\+\+ b/(.*)$")
 
-# The commit's git environment, set by hook() from the invocation it judges: the staged diff is read
-# from the index that commit publishes (`GIT_INDEX_FILE=<f> git commit`). None inherits.
+# The git environment naming the index under judgment, set by `judge`. None inherits.
 _GIT_ENV = None
 
 # C# [Export] property with an initializer: `[Export...] <mods> Type Name { get; set; } = DEFAULT;`
@@ -287,53 +280,6 @@ def classify_vanished(vanished, idx):
     return lost, unverified
 
 
-class _BlobLines:
-    """The stripped lines of each `ref:path` blob and the incoming refs, read once per hook run."""
-
-    def __init__(self, repo, git_env):
-        self.repo, self.git_env = repo, git_env
-        self._heads = None
-        self._lines = {}
-
-    @property
-    def heads(self):
-        if self._heads is None:
-            self._heads = incoming_heads(self.repo, self.git_env)
-        return self._heads
-
-    def count(self, ref, path, line):
-        """How often `line` appears in `ref:path`, or None when that blob is unreadable."""
-        key = (ref, path)
-        if key not in self._lines:
-            out = run_git(["show", "%s:%s" % (ref, path)], self.repo, self.git_env)
-            self._lines[key] = None if out is None else [text.strip() for text in out.splitlines()]
-        lines = self._lines[key]
-        return None if lines is None else lines.count(line)
-
-
-def _authored(findings, repo, git_env, blobs=None):
-    """Keep only the rows whose path THIS commit wrote. A merge diffs the index against HEAD, so a
-    parent's own .tres edit reads as this commit's; it was judged on that parent's ref. Outside a
-    merge `authored_paths` returns every path, so an ordinary commit is judged as before."""
-    blobs = blobs or _BlobLines(repo, git_env)
-    published = publication("commit", (), repo, git_env)
-    keep = set(published.authored(sorted({row[0] for row in findings})))
-    return [row for row in findings if row[0] in keep and not _arrived(row, blobs)]
-
-
-def _arrived(row, blobs):
-    """True when a finding's line change came from the incoming parent: the staged file holds the
-    line `Field = value` (or `Field = null`) exactly as often as MERGE_HEAD / CHERRY_PICK_HEAD /
-    REVERT_HEAD does. A path both parents edited is authored as a whole, but a line the incoming
-    side already removed or nulled was judged on that side's ref."""
-    if not blobs.heads:
-        return False
-    path, field = row[0], row[1]
-    line = "%s = %s" % (field, row[2] if len(row) > 2 else "null")
-    staged = blobs.count("", path, line)
-    return staged is not None and any(blobs.count(head, path, line) == staged for head in blobs.heads)
-
-
 def find_strips(range_arg, worktree=False):
     """Return (null_strips, lost, unverified)."""
     added_nulls, vanished = scan_diff(range_arg, worktree)
@@ -349,11 +295,11 @@ def find_strips(range_arg, worktree=False):
 SCRATCH_DIR = Path(__file__).resolve().parents[1] / "scratch"
 
 
-def scratch_list(session_id=""):
-    """The whole-list file for this caller: one per session, so a peer session's rerun replaces only its own.
-    A caller with no session id (the CLI scan) names its process instead of sharing one list."""
-    stem = "".join(c if c.isalnum() or c in "-_." else "_" for c in (session_id or "pid%d" % os.getpid()))
-    return str(Path(SCRATCH_DIR) / ("tres_nullstrip_findings.%s.txt" % stem))
+def scratch_list():
+    """The whole-list file for this process, so no two runs share one."""
+    return str(Path(SCRATCH_DIR) / ("tres_nullstrip_findings.pid%d.txt" % os.getpid()))
+
+
 NULL_INSTRUCTION = (
     "Each of these Exports has a MEANINGFUL C# default (non-null/zero/false) that "
     "`= null` throws away -- the scene loads the type-zero / empty value instead "
@@ -394,11 +340,11 @@ def report_parts(null_strips, lost, unverified):
     return "".join(leads), rows
 
 
-def report(null_strips, lost, unverified, session_id=""):
-    """The `--worktree` and CLI report, for the human or Bash call that reads stderr."""
+def report(null_strips, lost, unverified):
+    """The report on stderr, for the human or Bash call that reads it."""
     lead, rows = report_parts(null_strips, lost, unverified)
     if lead:
-        sys.stderr.write(bounded_report(lead, rows, scratch_list(session_id)))
+        sys.stderr.write(bounded_report(lead, rows, scratch_list()))
 
 
 def standalone(range_arg, worktree=False):
@@ -413,47 +359,17 @@ def standalone(range_arg, worktree=False):
     return 1 if (null_strips or lost) else 0
 
 
-def hook():
-    try:
-        data = json.load(sys.stdin)
-    except json.JSONDecodeError:
-        print("{}")
-        return 0
-    if data.get("tool_name") != "Bash":
-        print("{}")
-        return 0
-    commits = [c for c in commit_invocations(data.get("tool_input", {}).get("command", ""),
-                                             data.get("cwd") or ".") if publishes_index(c.sub, c.rest)]
-    if not commits:
-        print("{}")
-        return 0
-    commit = commits[-1]
+def judge(cwd, git_env=None):
+    """Why the commit of the index `git_env` names loses an Export value, or None. A line it could not compare to a C#
+    default goes to stderr and refuses nothing. Reads the repository of the process's folder, which is `cwd`."""
+    if os.environ.get("HARNESS_ALLOW_TRES_NULLSTRIP"):
+        return None
     global _GIT_ENV
-    _GIT_ENV = git_environ(commit.git_env)
-    if bypass_declared(commit.inline_env, "HARNESS_ALLOW_TRES_NULLSTRIP"):
-        print("{}")
-        return 0
-    try:
-        os.chdir(commit.cwd)   # the scan below reads the repo the commit targets
-    except OSError:
-        pass
-
+    _GIT_ENV = git_environ(git_env)
     null_strips, lost, unverified = find_strips(None)
-    blobs = _BlobLines(commit.cwd, commit.git_env)
-    null_strips = _authored(null_strips, commit.cwd, commit.git_env, blobs)
-    lost = _authored(lost, commit.cwd, commit.git_env, blobs)
-    unverified = _authored(unverified, commit.cwd, commit.git_env, blobs)
     if not null_strips and not lost:
-        if unverified:
-            lead, rows = report_parts([], [], unverified)
-            sys.stdout.write(bounded_decision(lambda text: json.dumps({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "additionalContext": text,
-            }}) + "\n", lead, rows, scratch_list(data.get("session_id") or "")))
-            return 0
-        print("{}")
-        return 0
-
+        report([], [], unverified)
+        return None
     parts = []
     if null_strips:
         parts.append(f"{len(null_strips)} staged scene line(s) null-strip a value-type Export "
@@ -466,12 +382,7 @@ def hook():
               ". Set the explicit value, or set HARNESS_ALLOW_TRES_NULLSTRIP=1 if the C# default "
               "genuinely changed.")
     lead, rows = report_parts(null_strips, lost, unverified)
-    sys.stdout.write(bounded_decision(lambda text: json.dumps({"hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "deny",
-        "permissionDecisionReason": reason + "\n" + text,
-    }}) + "\n", lead, rows, scratch_list(data.get("session_id") or "")))
-    return 0
+    return bounded_report(reason + "\n" + lead, rows, scratch_list())
 
 
 def main():
@@ -479,8 +390,6 @@ def main():
     if repo:
         os.chdir(repo)
     args = sys.argv[1:]
-    if args and args[0] == "--hook":
-        return hook()
     if "--worktree" in args:
         return standalone(None, worktree=True)
     range_arg = args[1] if len(args) > 1 and args[0] == "--range" else None

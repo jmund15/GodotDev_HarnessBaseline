@@ -188,14 +188,14 @@ def engagement(progress_path, root, required=()):
                    + (f"; {len(required)} required input(s) have successful reads" if required else ""))
 
 
-def preflight(launcher, expect, effort=None, model=None):
+def preflight(plan, expect, effort=None, model=None):
     """Dispatch one trivial prompt and validate its record.
 
     Cheap proof that the transport is currently honest, run before committing a full cell's
     tokens and a judge panel to it. Not a substitute for checking the cell's own record --
     a transport can be reconfigured between calls -- which is why both modes exist.
 
-    `model` is passed through as `-m`. Without it the probe dispatches the LAUNCHER'S DEFAULT
+    `model` is passed through as `-m`. Without it the probe dispatches the PLAN'S DEFAULT
     while `expect` names the model the caller cares about, so a transport with more than one
     registered row would fail its own preflight for the right answer about the wrong model.
     Defaults to `expect` because the caller almost always wants to probe what it expects.
@@ -211,7 +211,7 @@ def preflight(launcher, expect, effort=None, model=None):
         args += ["-e", effort]
     args += ["Reply with exactly the word: OK"]
     try:
-        run = sidecar_launch.run_launcher(launcher, args, cwd=os.path.dirname(root), timeout=600)
+        run = sidecar_launch.run_launcher(plan, args, cwd=os.path.dirname(root), timeout=600)
     except Exception as exc:
         return VOID, f"preflight dispatch failed to run: {exc}"
     if run.returncode != 0:
@@ -232,7 +232,7 @@ def main(argv=None):
     r.add_argument("path")
     r.add_argument("--expect", help="model the cell claims to measure (default: requestedModel)")
     p = sub.add_parser("preflight", help="dispatch a trivial probe and validate its record")
-    p.add_argument("launcher")
+    p.add_argument("plan")
     p.add_argument("--expect", required=True)
     p.add_argument("--effort")
     e = sub.add_parser("engagement",
@@ -248,7 +248,7 @@ def main(argv=None):
     elif args.mode == "engagement":
         status, reason = engagement(args.progress, args.root, args.required)
     else:
-        status, reason = preflight(args.launcher, args.expect, args.effort)
+        status, reason = preflight(args.plan, args.expect, args.effort)
     print(f"{status}: {reason}")
     # WARN exits 0 -- the cell is scoreable. Only VOID gates.
     return 1 if status == VOID else 0

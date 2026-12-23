@@ -3,7 +3,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,15 +10,13 @@ from unittest.mock import patch
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
-COMMON = Path(os.environ.get('SIDECAR_COMMON_MODULE', ROOT / '.claude/scripts/lib/sidecar_common.sh'))
 FANOUT = Path(os.environ.get('SIDECAR_FANOUT_MODULE', ROOT / '.claude/tools/sidecar_fanout.py'))
 sys.path.insert(0, str(ROOT / '.claude/tools'))
+import job_runner
+import run_record
 spec = importlib.util.spec_from_file_location('identity_fanout', FANOUT)
 fanout = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fanout)
-BASH = fanout.sidecar_launch.git_bash()
-
-
 CHILD = '11111111-1111-4111-8111-111111111111'
 
 
@@ -35,44 +32,20 @@ class ProducerIdentityTests(unittest.TestCase):
 
 
     def record(self, parent, launch, rc, raw=None):
+        """Two publications of one run, as the runner writes them: the record, the first one, the ledger rows."""
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
-            script = home / 'fixture.sh'
-            script.write_text('''set -euo pipefail
-source "$COMMON"
-SC_RECORD="$FIXTURE/run.record.json"
-SC_LEDGER="$FIXTURE/ledger.jsonl"
-SC_LEDGER_DEFAULT="$FIXTURE/default.jsonl"
-SC_WORKDIR="$FIXTURE"
-SC_MODEL="fixture-model"
-SC_TRANSPORT="fixture"
-SC_COST_MODEL="plan-quota"
-SC_REGISTRY_CLI="$REGISTRY"
-SC_RECORD_PARSER="claude"
-SC_LABEL="same-label"
-sc_scrub_env
-LAUNCH="$SC_LAUNCH_ID" env "${SC_SCRUB[@]}" python3 -c 'import os; v = os.environ.get("SIDECAR_LAUNCH_ID"); assert v == (os.environ["LAUNCH"] or None) and os.environ.get("SIDECAR_SEAT_LAUNCH_ID") == v'
-RAW="$RAW_JSON"
-sc_write_record "$RAW" "$RC"
-cp "$SC_RECORD" "$FIXTURE/first.json"
-sc_write_record "$RAW" "$RC"
-''', encoding='utf-8', newline='\n')
-            env = dict(os.environ, COMMON=COMMON.as_posix(), FIXTURE=home.as_posix(),
-                       REGISTRY=(ROOT / '.claude/tools/model_registry.py').as_posix(),
-                       RC=str(rc), HOME=str(home), USERPROFILE=str(home), PYTHONDONTWRITEBYTECODE='1',
-                       RAW_JSON=raw or json.dumps({"type": "result", "session_id": CHILD,
-                                                   "usage": {"input_tokens": 3, "output_tokens": 2}}))
-            env.pop('SIDECAR_LAUNCH_ID', None)
-            env.pop('CLAUDE_CODE_SESSION_ID', None)
-            if parent is not None:
-                env['CLAUDE_CODE_SESSION_ID'] = parent
-            if launch is not None:
-                env['SIDECAR_LAUNCH_ID'] = launch
-            result = subprocess.run([BASH, str(script)], env=env, cwd=temp,
-                                    capture_output=True, text=True, timeout=60)
-            self.assertEqual(0, result.returncode, result.stderr)
-            return (json.loads((home / 'run.record.json').read_text()),
-                    json.loads((home / 'first.json').read_text()),
+            path = home / 'run.record.json'
+            run = {'rec': str(path), 'model': 'fixture-model', 'rc': str(rc), 'transport': 'fixture',
+                   'costmodel': 'plan-quota', 'effort': '', 'label': 'same-label', 'launch_id': launch,
+                   'parent_session': parent, 'hs': '', 'hb': '', 'stall': '', 'maxout': '', 'attest_effort': '',
+                   'ctxoverride': '', 'ledger': str(home / 'ledger.jsonl'), 'ledger_default': str(home / 'default.jsonl')}
+            raw = raw or json.dumps({"type": "result", "session_id": CHILD,
+                                     "usage": {"input_tokens": 3, "output_tokens": 2}})
+            run_record.write(run, raw)
+            first = json.loads(path.read_text())
+            run_record.write(run, raw)
+            return (json.loads(path.read_text()), first,
                     [json.loads(line) for line in (home / 'ledger.jsonl').read_text().splitlines()])
 
     def test_failed_record_keeps_parent_launch_and_child_identity(self):
@@ -86,10 +59,13 @@ sc_write_record "$RAW" "$RC"
         self.assertEqual([launch, launch], [row['launchId'] for row in ledger])
 
     def test_direct_launch_generates_stable_id_without_guessing_parent(self):
-        record, first, _ = self.record(None, None, 0)
+        with patch.dict(os.environ):
+            os.environ.pop('SIDECAR_LAUNCH_ID', None)
+            launch = job_runner.new_launch_id()
+        record, first, _ = self.record('', launch, 0)
         self.assertIsNone(record.get('parentSessionId'))
         self.assertEqual(str(uuid.UUID(record['launchId'])), record['launchId'])
-        self.assertEqual(record['launchId'], first['launchId'])
+        self.assertEqual(launch, first['launchId'])
 
     def test_fanout_records_distinct_launch_ids_even_for_failed_jobs(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -232,76 +208,6 @@ sc_write_record "$RAW" "$RC"
                 result=fanout.run_jobs([('job',['fixture'],str(Path(temp)/'job.out.json'))],1,temp)['job']
             self.assertEqual(str(path),result['record'])
             self.assertEqual('current-child',result['resumeWith'])
-
-    def test_direct_run_persists_identity_before_child_and_reuses_it(self):
-        with tempfile.TemporaryDirectory() as temp:
-            home=Path(temp); script=home/'direct.sh'
-            script.write_text('''set -euo pipefail
-source "$COMMON"
-sc_check_launch_memory() { :; }; sc_check_quota_fit() { :; }
-SC_RECORD="$FIXTURE/job.record.json"
-SC_LABEL="job"
-SC_STALL_SEC=0
-run_fixture() {
-  python3 -c 'import json,pathlib,os; p=pathlib.Path(os.environ["FIXTURE"]); rows=list(p.glob("*.inventory.json")); assert len(rows)==1; d=json.loads(rows[0].read_text()); assert d["jobs"][0]["label"]=="job"; print("{}")'
-}
-sc_run_watched run_fixture ""
-sc_run_watched run_fixture ""
-printf '%s' "$SC_LAUNCH_ID" > "$FIXTURE/id.txt"
-''',encoding='utf-8',newline='\n')
-            env=dict(os.environ,COMMON=COMMON.as_posix(),FIXTURE=home.as_posix(),HOME=str(home),USERPROFILE=str(home))
-            env.pop('SIDECAR_LAUNCH_ID',None)
-            result=subprocess.run([BASH,str(script)],env=env,cwd=temp,capture_output=True,text=True,timeout=60)
-            self.assertEqual(0,result.returncode,result.stderr)
-            inventories=list(home.glob('*.inventory.json'))
-            self.assertEqual(1,len(inventories))
-            data=json.loads(inventories[0].read_text())
-            self.assertEqual((home/'id.txt').read_text(),data['jobs'][0]['launchId'])
-            self.assertEqual(str(home/'job.record.json'),data['jobs'][0]['recordPath'])
-
-    def test_direct_preflight_failures_never_execute_child(self):
-        for failure in ('collision', 'invalid-id', 'blocked-parent'):
-            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp:
-                home = Path(temp)
-                launch = str(uuid.uuid4())
-                record = home / 'job.record.json'
-                inventory = home / ('fanout-' + launch + '.inventory.json')
-                original = b'{"prior":"preserve"}'
-                if failure == 'collision':
-                    inventory.write_bytes(original)
-                elif failure == 'invalid-id':
-                    launch = 'not-a-uuid'
-                else:
-                    (home / 'blocked').write_bytes(original)
-                    record = home / 'blocked/job.record.json'
-                script = home / 'refused.sh'
-                script.write_text('''set -euo pipefail
-source "$COMMON"
-sc_check_launch_memory() { :; }; sc_check_quota_fit() { :; }
-SC_RECORD="$RECORD"
-SC_LABEL="fixture"
-SC_STALL_SEC=0
-run_fixture() { touch "$FIXTURE/child-called"; }
-if sc_run_watched run_fixture ""; then exit 91; else actual=$?; fi
-[ "$actual" -eq 2 ]
-[ "$rc" -eq 2 ]
-[ -z "$OUTPUT" ]
-[ "${SC_LAUNCH_PREPARED:-0}" = 0 ]
-''', encoding='utf-8', newline='\n')
-                env = dict(os.environ, COMMON=COMMON.as_posix(), RECORD=record.as_posix(),
-                           FIXTURE=home.as_posix(), SIDECAR_LAUNCH_ID=launch,
-                           HOME=str(home), USERPROFILE=str(home))
-                workdir = home / 'work'
-                workdir.mkdir()
-                result = subprocess.run([BASH, str(script)], env=env, cwd=workdir,
-                                        capture_output=True, text=True, timeout=60)
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertFalse((home / 'child-called').exists())
-                self.assertFalse(record.exists())
-                if failure == 'collision':
-                    self.assertEqual(original, inventory.read_bytes())
-                elif failure == 'blocked-parent':
-                    self.assertEqual(original, (home / 'blocked').read_bytes())
 
     def test_empty_planned_list_does_not_create_inventory(self):
         with tempfile.TemporaryDirectory() as temp:

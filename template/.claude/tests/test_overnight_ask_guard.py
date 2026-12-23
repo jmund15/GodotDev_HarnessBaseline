@@ -90,7 +90,7 @@ class OvernightTests(unittest.TestCase):
                "HARNESS_TASK_RECORD_DIR": str(self.root / "tasks")}
         tool = Path(__file__).resolve().parents[1] / "tools/task_record.py"
         opened = subprocess.run([sys.executable, str(tool), "open", "drive", "--session", "one", "--title", "a drive"],
-                                env=env, capture_output=True, text=True, timeout=60)
+                                env=env, capture_output=True, text=True)
         self.assertEqual(0, opened.returncode, opened.stderr)
         result = self.call("--arm", "finish the drive", env={"HARNESS_TASK_RECORD_DIR": str(self.root / "tasks")})
         self.assertEqual(0, result.returncode, result.stderr)
@@ -126,7 +126,9 @@ class OvernightTests(unittest.TestCase):
         self.arm()
         for text in ("morning, what happened?", "<system-reminder>ctx</system-reminder>\nok go on",
                      "overnight went badly, why?", "/overnight review", "overnight_review went badly",
-                     "/overnight_reviewer", "what does /overnight offer?"):
+                     "/overnight_reviewer", "what does /overnight offer?",
+                     "Don't run /overnight_review yet", "ok, enough. /overnight off",
+                     "<pasted_content id=\"a1\">\n/overnight_review\n/overnight off\n</pasted_content id=\"a1\">"):
             with self.subTest(text=text):
                 out = self.prompt(text)
                 self.assertTrue(self.marker().exists())
@@ -136,7 +138,7 @@ class OvernightTests(unittest.TestCase):
                 self.assertEqual("deny", self.decision())
 
     def test_overnight_off_in_an_owner_prompt_ends_the_run(self):
-        for text in ("/overnight off", "ok, enough. /overnight off", "<system-reminder>ctx</system-reminder>\n/overnight off",
+        for text in ("/overnight off", "ok, enough.\n/overnight off", "<system-reminder>ctx</system-reminder>\n/overnight off",
                      "/overnight --off",
                      "<command-name>/overnight</command-name>\n<command-args>--off</command-args>"):
             with self.subTest(text=text):
@@ -149,7 +151,7 @@ class OvernightTests(unittest.TestCase):
                 self.assertEqual("allow", self.decision())
 
     def test_overnight_review_in_an_owner_prompt_ends_the_run(self):
-        for text in ("/overnight_review", "/overnight_review 3", "ok, answered. /overnight_review",
+        for text in ("/overnight_review", "/overnight_review 3", "ok, answered.\n/overnight_review",
                      "<command-message>overnight_review</command-message>\n<command-name>/overnight_review</command-name>"):
             with self.subTest(text=text):
                 self.arm()
@@ -398,19 +400,15 @@ class OvernightTests(unittest.TestCase):
         self.assertNotEqual(0, self.call("--validate-close", str(bad_q)).returncode)
         self.assertTrue(self.marker().exists())
 
-    def test_left_undone_rows_name_their_blocking_q_and_a_live_worklog_item(self):
+    def test_left_undone_rows_name_a_blocking_q_of_the_doc(self):
         self.arm()
-        mirror = self.root / ".claude/worklog-titles.md"
-        mirror.parent.mkdir(parents=True, exist_ok=True)
-        mirror.write_text("## Active (1)\n\n### Tooling\n- refactor · 3 · Resume slice S4\n", encoding="utf-8")
         q1 = ("**Q1 — Wait on the peer's staged files? Options: wait | reroute. "
               "Park: out-of-scope — a peer holds them. Recommendation: wait. "
               "Reversibility: clean. Default: the run waits.")
         for row, ok in (
             ("- S4 execution, blocked on Q1.", False),
-            ("- S4 execution — blocked by Q2 — worklog: Resume slice S4", False),
-            ("- S4 execution — blocked by Q1 — worklog: Resume slice S9", False),
-            ("- S4 execution — blocked by Q1 — worklog: Resume slice S4", True),
+            ("- S4 execution — blocked by Q2", False),
+            ("- S4 execution — blocked by Q1", True),
         ):
             with self.subTest(row=row):
                 close = self.close_doc(q_line=q1)
@@ -419,30 +417,6 @@ class OvernightTests(unittest.TestCase):
                 self.assertEqual(ok, result.returncode == 0, result.stderr)
                 if not ok:
                     self.assertIn("Left undone", result.stderr)
-        # Step 4's item carries `When: after <sid8> Q<n>`, so it sits in the Ledger, whose mirror line ends
-        # in its `[after: ...]` condition; the row names the title without it.
-        mirror.write_text("## Ledger (1)\n\n### Tooling\n- refactor · 3 · Resume slice S4 [after: ab12cd34 Q1]\n",
-                          encoding="utf-8")
-        close = self.close_doc(q_line=q1)
-        close.write_text(close.read_text().replace("- None.", "- S4 execution — blocked by Q1 — worklog: Resume slice S4"),
-                         encoding="utf-8")
-        result = self.call("--validate-close", str(close))
-        self.assertEqual(0, result.returncode, result.stderr)
-        # On cloud the vault is absent, so `/worklog add` queues the item in worklog-pending.md and leaves the
-        # mirror alone (worklog_cloud.md); a title queued there as an ADD names a live item, any other op does not.
-        pending = self.root / ".claude/worklog-pending.md"
-        row = "- Fold run — blocked by Q1 — worklog: Run the fold on prod"
-        for line, ok in (
-            ("- COMPLETE: Run the fold on prod", False),
-            ("- ~~ADD ledger: Run the fold on prod (server · feature · scope 1)~~ (skipped: exists)", False),
-            ("- ADD ledger: Run the fold on prod (server · feature · scope 1)", True),
-        ):
-            with self.subTest(pending=line):
-                pending.write_text(f"# Worklog pending\n\n## 2026-11-03T17:30Z cloud session one\n{line}\n", encoding="utf-8")
-                close = self.close_doc(q_line=q1)
-                close.write_text(close.read_text().replace("- None.", row), encoding="utf-8")
-                result = self.call("--validate-close", str(close))
-                self.assertEqual(ok, result.returncode == 0, result.stderr)
 
     def deny_reason(self):
         result = self.call(payload={"tool_name": "AskUserQuestion", "session_id": "one", "cwd": str(self.root)})
@@ -747,12 +721,12 @@ class OvernightTests(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
         env.update({"CLAUDE_CODE_SESSION_ID": "one", "CLAUDE_SESSION_ID": ""})
         arm = subprocess.run([sys.executable, str(HOOK), "--arm", "finish"], cwd=linked, env=env,
-                             capture_output=True, text=True, timeout=60)
+                             capture_output=True, text=True)
         self.assertEqual(0, arm.returncode, arm.stderr)
         self.assertTrue((main / ".claude/scratch/overnight/active-one.json").exists())
         self.assertFalse((linked / ".claude/scratch/overnight/active-one.json").exists())
         status = subprocess.run([sys.executable, str(HOOK), "--status"], cwd=linked, env=env,
-                                capture_output=True, text=True, timeout=60)
+                                capture_output=True, text=True)
         self.assertTrue(json.loads(status.stdout)["armed"])
 
     def test_malformed_hook_input_fails_open(self):

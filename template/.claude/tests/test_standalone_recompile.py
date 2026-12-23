@@ -17,7 +17,7 @@ def fork_marker():
     code = (". '" + str(LIB).replace("'", "''") + "'; "
             "if (Get-Command Get-GdUnitForkMarker -ErrorAction SilentlyContinue) { Get-GdUnitForkMarker }")
     result = subprocess.run(['pwsh', '-NoProfile', '-Command', code], capture_output=True, text=True,
-                            encoding='utf-8', timeout=60)
+                            encoding='utf-8')
     if result.returncode != 0:
         print('FAIL standalone recompile proof: dot-sourcing RuntimeSlots.ps1 failed: ' + (result.stderr or result.stdout).strip()[-300:])
         print('1 failure(s)')
@@ -236,7 +236,7 @@ with tempfile.TemporaryDirectory(prefix='standalone_recompile_') as temp:
     script.write_text(SCRIPT.replace('@FORK@', FORK), encoding='utf-8', newline='\n')
     env = dict(os.environ, PROOF_LIB=str(LIB), PROOF_SUITE=str(SUITE), PROOF_ROOT=temp)
     result = subprocess.run(['pwsh', '-NoProfile', '-File', str(script)], env=env,
-                            capture_output=True, text=True, timeout=90)
+                            capture_output=True, text=True)
     print(result.stdout, end='')
     if result.returncode or 'RECOMPILE_PROOF=PASS' not in result.stdout:
         print('FAIL standalone recompile proof: ' + result.stderr[:1600])

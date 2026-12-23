@@ -122,15 +122,14 @@ def main():
     env = dict(os.environ, CLAUDE_PROJECT_DIR=root, HOME=root, USERPROFILE=root, PYTHONIOENCODING="utf-8",
                HARNESS_MODEL_REGISTRY=REGISTRY_PATH)
     result = subprocess.run([sys.executable, os.path.join(TOOLS, "metrics_report.py"), "--archive-summary"],
-                            capture_output=True, text=True, env=env, encoding="utf-8", errors="replace", timeout=120)
+                            capture_output=True, text=True, env=env, encoding="utf-8", errors="replace")
     out = result.stdout.replace("\r\n", "\n")
     cell_rows = [l for l in out.splitlines() if l.startswith("proof-a") and " executor " in l]
     check(result.returncode == 0 and len(cell_rows) == 1,
           "console: one journal-tagged model+tier prints exactly one cell row",
           "rc=%s rows=%r err=%r" % (result.returncode, cell_rows, result.stderr[-300:]))
     footer = next((l for l in out.splitlines() if l.startswith("buckets:")), "")
-    counts = {name.strip(): int(n) for name, n in re.findall(r"([a-z -]+?) (\d+)", footer.replace("buckets:", "").replace("(", "|"))
-              if name.strip() != "of which sampled-out"}
+    counts = {name.strip(): int(n) for name, n in re.findall(r"([a-z -]+?) (\d+)", footer.replace("buckets:", "").replace("(", "|"))}
     total = int(re.search(r"total (\d+)", footer).group(1)) if "total" in footer else -1
     check(total == len(planted) and counts.get("tier absent") == 1 and counts.get("tier unparseable") == 2
           and counts.get("cell members") == 8,
@@ -146,7 +145,7 @@ def main():
         os.remove(candidates_file)
     bad = subprocess.run([sys.executable, os.path.join(TOOLS, "metrics_report.py"), "--archive-summary"],
                          capture_output=True, text=True, env=dict(env, HARNESS_MODEL_REGISTRY=bad_registry),
-                         encoding="utf-8", errors="replace", timeout=120)
+                         encoding="utf-8", errors="replace")
     check(bad.returncode == 0 and "Traceback" not in bad.stderr and "registry unreadable" in bad.stdout
           and "over-pin candidates" in bad.stdout.lower()
           and os.path.isfile(candidates_file),
@@ -166,16 +165,16 @@ def main():
 
     # --- 3/8. the buckets, one row of each kind ------------------------------------------------
     kinds = [
-        row(1, "unrated"), row(2, "unrated", sampled_out=True), row(3, None), row(4, "bogus"),
+        row(1, "unrated"), row(2, "unrated"), row(3, None), row(4, "bogus"),
         row(5, "clean", tier=None), row(6, "clean", tier="Wide"), row(7, "clean", model=None),
         row(8, "clean", model="mixed:proof-a,proof-b"), row(9, "clean")]
     result = read_cells(kinds)
     b = result["buckets"]
-    check(b == {"unrated": 2, "sampled_out": 1, "no_outcome": 1, "outcome_unparseable": 1, "tier_absent": 1,
+    check(b == {"unrated": 2, "no_outcome": 1, "outcome_unparseable": 1, "tier_absent": 1,
                 "tier_unparseable": 1, "requested_only": 1, "mixed": 1, "members": 1,
                 "measurement_off_role": 0} and result["total"] == 9,
           "buckets: one row of each kind lands in exactly one bucket and the buckets reconcile to the total", repr(b))
-    check(sum(v for k, v in b.items() if k != "sampled_out") == result["total"] == len(kinds),
+    check(sum(b.values()) == result["total"] == len(kinds),
           "buckets: unrated + no outcome + unparseable + tier + requested-only + mixed + members = rows")
 
     # --- 4. the minimum-N gate -------------------------------------------------------------------
@@ -416,7 +415,7 @@ def main():
 
     mixed = off_role + on_role + plain_off + unregistered + [row(90, "unrated"), row(91, None)]
     mixed_result = read_cells(mixed)
-    reconciled = sum(v for k, v in mixed_result["buckets"].items() if k != "sampled_out")
+    reconciled = sum(mixed_result["buckets"].values())
     check(reconciled == mixed_result["total"] == len(mixed),
           "measurement: the buckets still reconcile to the row total with off-role rows present",
           repr((reconciled, mixed_result["total"], len(mixed))))

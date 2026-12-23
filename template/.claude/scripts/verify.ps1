@@ -83,8 +83,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $scripts = $PSScriptRoot
-. (Join-Path $scripts 'WideRunGuard.ps1')
-Assert-WideRunAllowed -Entry 'verify.ps1' -Repo $Repo -Filter $Filter -Scope $Scope -Flags @(@('SelfTest', 'RouteOnly') | Where-Object { $PSBoundParameters.ContainsKey($_) })
 . (Join-Path $scripts 'GodotProcess.ps1')
 . (Join-Path $scripts 'StaticGuards.ps1')
 $repo = Resolve-TestRepo -Repo $Repo -ScriptsRoot $scripts
@@ -95,6 +93,7 @@ if (-not $IgnoreEditor -and -not $SelfTest) {
     if (-not $route.Failed) { $repo = $route.Path }
 }
 if ($RouteOnly) { Write-Output "ROUTE=$repo"; exit 0 }
+$null = Enter-KeepAwake
 $mapPath = Join-Path $repo '.claude/scripts/gate_domain_map.json'
 
 if (-not (Test-Path $mapPath)) { Write-Output "VERIFY=BLOCKED reason=gate_domain_map.json missing at $mapPath"; exit 4 }

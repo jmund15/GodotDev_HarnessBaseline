@@ -8,6 +8,9 @@ import unittest
 from pathlib import Path
 
 import _settings_probe
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+import _hook_entry  # noqa: E402
 
 CLAUDE = Path(__file__).resolve().parents[1]
 PLANTED = {layer: f"python3 .claude/hooks/planted_{layer}_overlay_probe.py" for layer in ("coding", "godot")}
@@ -34,7 +37,7 @@ def template_tree(layers):
 
 
 def commands(document):
-    return {hook["command"] for groups in document.get("hooks", {}).values()
+    return {_hook_entry.line(hook) for groups in document.get("hooks", {}).values()
             for group in groups for hook in group.get("hooks", [])}
 
 

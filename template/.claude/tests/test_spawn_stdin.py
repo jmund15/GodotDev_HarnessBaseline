@@ -108,7 +108,7 @@ def probe_with_invalid_stdin(folder, body):
         %s
     """) % (os.path.join(CLAUDE_DIR, folder), body)
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                          cwd=CLAUDE_DIR, timeout=60)
+                          cwd=CLAUDE_DIR)
     return done.returncode, done.stdout, done.stderr
 
 

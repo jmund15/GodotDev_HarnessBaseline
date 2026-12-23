@@ -26,7 +26,7 @@ def test_frozen_and_fold_blobs_record_as_one_map_with_the_frozen_blob_winning(tm
     monkeypatch.setattr(post_check.review_ledger, "record", lambda request, cwd: calls.append(request) or [])
     args = SimpleNamespace(blobs=str(frozen), stage="candidate", subject="session:x",
                            roster="roster.json", out=str(tmp_path / "post_check.json"), seats_file=None,
-                           inputs=None, head=None, task=None, files=None)
+                           head=None, task=None, files=None)
     post_check.record_panel(tmp_path, args, SimpleNamespace(record=("--sidecar-result", "r.json")), [subject])
     recorded = json.loads(Path(calls[0].blobs).read_text(encoding="utf-8"))
     assert recorded == {"doc.md": FROZEN, "shared.py": FROZEN, "code.py": FOLD}

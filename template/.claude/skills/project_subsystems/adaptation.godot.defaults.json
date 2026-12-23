@@ -11,96 +11,18 @@
     ]
   },
   "proof_shards": {
-    "test_harness_tests_runner.py": 5,
     "test_regression_gate_held.ps1": 4
   },
   "gate_cadence": {
-    "wide": [
-      {
-        "runner": "(?i)(?:(?:pwsh|powershell)(?:\\.exe)?\\s+(?:\\S+\\s+)*?)?(?:&\\s*)?(?:\\S*[/\\\\])?run_test_suite\\.ps1\\b",
-        "exempt": [
-          "(?i)^-(?:reapreport|routeonly)$"
-        ],
-        "narrow": {
-          "declared": {
-            "arg": "Filter",
-            "glob": "Tests/**/*.cs",
-            "decl": [
-              "class\\s+(\\w+)",
-              "(?:void|Task)\\s+(\\w+)\\s*\\("
-            ],
-            "admit": [
-              "(?:^|\\.)Tests\\.Logic\\.Lint\\.?$"
-            ]
-          }
-        },
-        "hint": "run_test_suite.ps1 -Filter \"FullyQualifiedName~<Namespace>.<Class>\""
-      },
-      {
-        "runner": "(?i)(?:(?:pwsh|powershell)(?:\\.exe)?\\s+(?:\\S+\\s+)*?)?(?:&\\s*)?(?:\\S*[/\\\\])?verify\\.ps1\\b",
-        "exempt": [
-          "(?i)^-(?:selftest|routeonly)$"
-        ],
-        "narrow": {
-          "declared": {
-            "arg": "Filter",
-            "glob": "Tests/**/*.cs",
-            "decl": [
-              "class\\s+(\\w+)",
-              "(?:void|Task)\\s+(\\w+)\\s*\\("
-            ],
-            "admit": [
-              "(?:^|\\.)Tests\\.Logic\\.Lint\\.?$"
-            ]
-          }
-        },
-        "hint": "verify.ps1 -Filter \"FullyQualifiedName~<Namespace>.<Class>\"; a -Scope run is the gate's"
-      },
-      {
-        "runner": "(?i)(?:(?:pwsh|powershell)(?:\\.exe)?\\s+(?:\\S+\\s+)*?)?(?:&\\s*)?(?:\\S*[/\\\\])?regression_gate\\.ps1\\b",
-        "exempt": [
-          "(?i)^-(?:staticonly|routeonly|help)$"
-        ],
-        "narrow": null
-      },
-      {
-        "runner": "(?i)(?:(?:pwsh|powershell)(?:\\.exe)?\\s+(?:\\S+\\s+)*?)?(?:&\\s*)?(?:\\S*[/\\\\])?run_integration_batched\\.ps1\\b",
-        "exempt": [
-          "(?i)^-(?:dryrun|bootstrapfromtrx|routeonly)$"
-        ],
-        "narrow": null
-      },
-      {
-        "runner": "(?i)dotnet(?:\\.exe)?\\s+test\\b",
-        "exempt": [],
-        "narrow": {
-          "declared": {
-            "arg": "filter",
-            "glob": "Tests/**/*.cs",
-            "decl": [
-              "class\\s+(\\w+)",
-              "(?:void|Task)\\s+(\\w+)\\s*\\("
-            ],
-            "admit": [
-              "(?:^|\\.)Tests\\.Logic\\.Lint\\.?$"
-            ]
-          }
-        }
-      }
-    ]
-  },
-  "proof_excluded": {
-    "test_gen_godot_class_index.py": "index generator",
-    "test_godot_docs_cache_contract.py": "argument and skip paths of a docs cache script",
-    "test_test_profile.py": "per-test profile report",
-    "test_workstation_profile_godot.py": "toolchain checks for the setup stamp"
   },
   "proof_bindings": {
+    ".claude/hooks/_gate_code.py": ["test_module_closure.py"],
+    ".claude/cloud-setup.sh": ["test_setup_surface_parity.py"],
+    ".claude/tools/workstation_profile_godot.py": ["test_setup_surface_parity.py"],
     ".claude/CLAUDE.core.md": ["test_lookup_shape_cites.py"],
     ".claude/CLAUDE.coding.md": ["test_lookup_shape_cites.py"],
     ".claude/CLAUDE.godot.md": ["test_claude_core_standalone.py", "test_claudemd_citations.py", "test_harness_policy_contracts.py", "test_load_census_live_budgets.py"],
     ".claude/guards/common.godot.md": ["test_harness_policy_contracts.py"],
-    ".claude/rules/harness_tooling.md": ["test_harness_policy_contracts.py"],
-    ".claude/commands/agents/pr_test_checklist_conventions.md": ["test_prose_adaptation_seams.py"]
+    ".claude/rules/harness_tooling.md": ["test_harness_policy_contracts.py"]
   }
 }

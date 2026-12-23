@@ -5,8 +5,7 @@ shell command writes (the loss floor's write grammar), and `launch_artifacts(pay
 call names, so a launch whose artifact an earlier window wrote is judged on the file as it stands. A field comes from a value the launch path's own readers parse, never from words in prose:
 
 - a jobs or args file under `.claude/scratch/` (`.json`): `sidecar_fanout.parse_jobs` and `normalize_job` give the jobs;
-  `tool_profiles` gives a job's kind row and its declared `runs`; `_wide_runs.classify` over those and each job's brief
-  `task` checks gives a runtime runner;
+  `tool_profiles` gives a job's kind row;
 - a brief under `.claude/scratch/` (`.md`, `.txt`): `dispatch_result.task_block` gives the `task` object;
 - a Workflow script, by its place and kind: a `.js` or `.mjs` file under `.claude/workflows/`.
 
@@ -25,7 +24,6 @@ A scratch source file that quotes a `task` fence carries nothing: its kind is no
 | `long-context` | a job sets `longContext: true` (the fan-out's `-M`) |
 | `writer-kind` | a brief's `task` block lists a `writeSet`: what a writing job's brief asks for is decided in the brief, not in the jobs file that names it |
 | `review` | the object is a review panel spec (`mode` with `seats`, `roster` or `lenses`), or a job's kind row is the review guard's |
-| `runtime-concurrent` | two or more jobs whose declared `runs` or brief `task` checks name a runner `gate_cadence.wide` names |
 | `workflow-script` | the file is a Workflow script |
 
 A later round's effort and a launch's `-M` flag have no artifact to parse here: a later round names no field of its own,
@@ -43,7 +41,7 @@ for _where in (HERE, TOOLS):
         sys.path.insert(0, _where)
 
 FIELDS = ("brief", "rows", "slice-rows", "long-context", "owner-pin", "measurement", "hand-effort", "plan", "review",
-          "runtime-concurrent", "workdir", "writer-kind", "workflow-script")
+          "workdir", "writer-kind", "workflow-script")
 SCRATCH = "/.claude/scratch/"
 WORKFLOWS = "/.claude/workflows/"
 BRIEF_SUFFIXES = (".md", ".txt")
@@ -86,8 +84,7 @@ def session_is_lean(session_id):
 
 def due_fields(found, lean):
     """The fields (a frozenset) a write or launch of an artifact carrying `found` fires: `found`, plus `LEAN_FIELD` when it carries
-    `rows` and the session is `lean`. The hooks pass `session_is_lean(session_id)`; the census passes True to judge
-    the lean state of the same events."""
+    `rows` and the session is `lean`."""
     found = frozenset(found)
     return found | {LEAN_FIELD} if lean and "rows" in found else found
 
@@ -139,30 +136,11 @@ def _read(path, bases):
 
 def prompt_file(root, job):
     """The brief file a job names (`promptFile`), as a path: absolute as written, a relative one resolved under `root`.
-    None when the job names none. The one resolution the census cache key and the hook's parse share."""
+    None when the job names none."""
     prompt = job.get("promptFile")
     if not isinstance(prompt, str) or not prompt.strip():
         return None
     return prompt if os.path.isabs(prompt) else os.path.join(root, prompt)
-
-
-def _orders_a_runner(root, job, reads):
-    """True when the job declares a runner `gate_cadence.wide` names: an entry of its `runs`
-    or a `check` of its brief's `task` block (`_dispatch_checks.declared_commands`). The brief's prose is never read.
-    The brief, the adaptation files the cadence comes from, each script the classifier looked in and each unit file a
-    declared narrowing read are appended to `reads`."""
-    import _dispatch_checks
-    import _wide_runs
-    prompt = prompt_file(root, job)
-    if prompt:
-        reads.append(prompt)
-    text = _read(prompt, [""]) if prompt else None
-    commands = _dispatch_checks.declared_commands(_dispatch_checks.declared_runs(job), text)
-    if commands:
-        import adaptation
-        reads.extend(str(path) for path in adaptation.adaptation_files(os.path.join(root, ".claude")))
-    return any(run["runner"] != "<gate_cadence>"
-               for command in commands for run in _wide_runs.classify(command, root, root, reads))
 
 
 def _fenceless_brief(root, job, reads):
@@ -206,8 +184,6 @@ def _job_fields(root, jobs, reads):
             found.add("long-context")
         if row.get("guard") == "review":
             found.add("review")
-    if sum(1 for job in jobs if _orders_a_runner(root, job, reads)) >= 2:
-        found.add("runtime-concurrent")
     return found
 
 
@@ -240,8 +216,7 @@ def _json_fields(root, text, reads):
 def fields_read(path, text):
     """`(fields, reads)` for the artifact at `path` holding `text`: the set of `artifact:` field names it carries (the
     module docstring's table) and the sorted paths of every other file that parse opened: the kinds table, the briefs a
-    jobs file names, the adaptation files the cadence comes from, each script the wide-runner classifier looked in for
-    declared commands and each unit file a declared narrowing read. A caller that caches the fields stamps these files
+    jobs file names, the adaptation files the cadence comes from, each unit file a declared narrowing read. A caller that caches the fields stamps these files
     too. `reads` is [] for any file that is no jobs file."""
     norm = _norm(path)
     suffix = os.path.splitext(norm)[1].lower()
@@ -264,26 +239,16 @@ def fields(path, text):
 
 def shell_writes(command, cwd):
     """`(path, heredocs)` for each file a shell `command` run in `cwd` may write that can hold an artifact
-    (`is_candidate`), in command order: the loss floor's write grammar (`_shell_writes.segment_writes` over the walk's
-    segments and values, as the floor reads them) names each written path, so redirects, `tee`, heredoc writers and an
-    interpreter's inline writes count and a read or a removal does not. `heredocs` is the text of the heredoc bodies of
-    the command that wrote it. A path the words do not hold (a run-time value) is not decidable and is skipped."""
-    from _shell_walk import literal_values, resolve_path
-    from _shell_writes import segment_writes
-    values = literal_values(str(command or ""), cwd, inherit_environment=False)
+    (`is_candidate`), in command order: each redirect or `tee` target whose word is literal (`_shell_place.writes`), so
+    a heredoc writer counts and a read or a removal does not. `heredocs` is the text of the heredoc bodies of the
+    command that wrote it. A path the words do not hold (a run-time value) is skipped."""
+    from _shell_place import writes
     found, seen = [], set()
-    for seg in values.segments:
-        entry = values.entry(seg.start)
-        state = values.at(seg.start if entry is None else entry)
-        here = state.get("PWD")
-        for row in segment_writes(seg, state):
-            reading = row.reading
-            if row.removed or reading is None or (here is None and not os.path.isabs(reading)):
-                continue
-            path = _norm(os.path.normpath(resolve_path(here or "", reading)))
-            if is_candidate(path) and path not in seen:
-                seen.add(path)
-                found.append((path, "\n".join(doc.body for doc in seg.heredocs)))
+    for written, place in writes(str(command or ""), cwd or os.getcwd()):
+        path = _norm(os.path.normpath(written))
+        if is_candidate(path) and path not in seen:
+            seen.add(path)
+            found.append((path, "\n".join(doc.body for doc in getattr(place.segment, "heredocs", ()))))
     return found
 
 
@@ -299,7 +264,7 @@ def _call_args(tool_input):
 
 def _named_paths(payload):
     """The artifact paths, as written, a launch call names: a Workflow call's script and jobs file; a fan-out's jobs
-    file; a direct sidecar launch's brief (`-f`)."""
+    file."""
     tool_input = payload.get("tool_input") or {}
     named = []
     if payload.get("tool_name") == "Workflow":
@@ -307,12 +272,9 @@ def _named_paths(payload):
         named = [tool_input.get("scriptPath"), args.get("jobsFile") or args.get("__jobsFile")]
     elif payload.get("tool_name") == "Bash":
         import sidecar_argv
-        for call in sidecar_argv.launcher_invocations(str(tool_input.get("command") or ""), payload.get("cwd") or None):
-            if call.kind == "fanout":
-                parsed = sidecar_argv.parse_fanout_args(call.args)
-                named.append(parsed[0] if parsed else None)
-            elif call.kind == "sidecar":
-                named.append(sidecar_argv.sidecar_flags(call.args).get("f"))
+        for _script, args in sidecar_argv.fanout_calls(str(tool_input.get("command") or ""), payload.get("cwd") or None):
+            parsed = sidecar_argv.parse_fanout_args(args)
+            named.append(parsed[0] if parsed else None)
     return [p for p in named if isinstance(p, str) and p.strip()]
 
 

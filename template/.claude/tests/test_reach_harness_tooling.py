@@ -1,7 +1,7 @@
 """Proof for the references `rules/harness_tooling.md` delivers by `path:` and `read:` keys (`reference/rules/harness_*.md`).
 
 Each declared key delivers its reference whole on a Read of a file it names and delivers nothing on a lookalike. The
-declared keys of those references equal `PLANTED_KEYS`, the table the census reads, so a key added without a case
+declared keys of those references equal `PLANTED_KEYS`, so a key added without a case
 fails here. The references one Read delivers together fit one hook value, because a unit that does not fit drops
 whole and reaches the agent late.
 
@@ -25,9 +25,9 @@ CASES = {
         ("path", ".claude/scripts/land_run.ps1"): (".claude/scripts/land_run.ps1", ".claude/scripts/land_run.txt"),
         ("path", ".claude/scripts/main_check.py"): (".claude/scripts/main_check.py", ".claude/scripts/main_check.txt"),
         ("path", ".claude/tools/gate_cadence.py"): (".claude/tools/gate_cadence.py", ".claude/tools/gate_cadence.txt"),
-        ("path", ".github/workflows/land.yml"): (".github/workflows/land.yml", ".github/workflows/census.yml"),
+        ("path", ".github/workflows/land.yml"): (".github/workflows/land.yml", ".github/workflows/nightly.yml"),
         ("path", ".github/workflows/main_check*.yml"): (".github/workflows/main_check_full.yml",
-                                                        ".github/workflows/census.yml"),
+                                                        ".github/workflows/nightly.yml"),
         ("read", "main-check-report"): (".claude/scratch/main_check/run1/gate_1.log",
                                         ".claude/scratch/other_run/gate_1.log"),
     },
@@ -37,27 +37,21 @@ CASES = {
     },
     "harness_machine_slots.md": {
         ("path", ".claude/tools/machine_slots.py"): (".claude/tools/machine_slots.py", ".claude/tools/machine_slots.txt"),
-        ("path", ".claude/scripts/_slot_bootstrap/**"): (".claude/scripts/_slot_bootstrap/bash_slots.sh",
-                                                         ".claude/scripts/_slot_bootstrap_x/bash_slots.txt"),
         ("path", ".claude/tests/test_machine_slots.py"): (".claude/tests/test_machine_slots.py",
                                                           ".claude/tests/test_machine_slots.txt"),
         ("path", ".claude/tools/semantic_search_idle_proxy.mjs"): (".claude/tools/semantic_search_idle_proxy.mjs",
                                                                    ".claude/tools/semantic_search_idle_proxy.txt"),
-        ("path", ".claude/scripts/local_llama_sidecar.sh"): (".claude/scripts/local_llama_sidecar.sh",
-                                                             ".claude/scripts/local_llama_sidecar.txt"),
+        ("path", ".claude/tools/job_proxy.py"): (".claude/tools/job_proxy.py", ".claude/tools/job_proxy.txt"),
     },
     "harness_proof_cost.md": {
         ("path", ".claude/tests/**"): (".claude/tests/test_anything.py", ".claude/testsuite/test_anything.txt"),
         ("path", ".claude/scripts/_proof_runner/**"): (".claude/scripts/_proof_runner/deadline.py",
                                                        ".claude/scripts/_proof_runner_x/deadline.txt"),
-        ("path", ".claude/tools/gate_growth.py"): (".claude/tools/gate_growth.py", ".claude/tools/gate_growth.txt"),
     },
     "harness_windows_scripts.md": {
         ("path", ".claude/scripts/**/*.ps1"): (".claude/scripts/sub/planted_script.ps1", ".claude/scripts/sub/planted_script.txt"),
         ("path", ".claude/scripts/**/*.sh"): (".claude/scripts/sub/planted_launch.sh", ".claude/scripts/sub/planted_launch.txt"),
         ("path", ".claude/workflows/**"): (".claude/workflows/dispatch.js", ".claude/workflow/dispatch.txt"),
-        ("path", ".claude/hooks/bash_backslash_fidelity.py"): (".claude/hooks/bash_backslash_fidelity.py",
-                                                               ".claude/hooks/bash_backslash_fidelity.txt"),
         ("path", ".claude/hooks/workflow_script_lf_guard.py"): (".claude/hooks/workflow_script_lf_guard.py",
                                                                 ".claude/hooks/workflow_script_lf_guard.txt"),
     },
@@ -72,7 +66,7 @@ PLANTED_KEYS = tuple(key for keys in CASES.values() for key in keys)
 # Reads that match more than one of these references, whose units must fit one value together.
 OVERLAPS = (".claude/scripts/harness_tests.py", ".claude/scripts/main_check.py", ".claude/scripts/land_run.ps1",
             ".claude/tests/test_machine_slots.py", ".claude/scripts/_proof_runner/deadline.py",
-            ".claude/scripts/_slot_bootstrap/sitecustomize.py", ".claude/hooks/workflow_script_lf_guard.py",
+            ".claude/hooks/workflow_script_lf_guard.py",
             ".claude/scripts/sub/planted_launch.sh")
 
 

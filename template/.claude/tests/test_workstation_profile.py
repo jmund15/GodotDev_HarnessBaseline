@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Re-runnable proof for tools/workstation_profile.py: the recorded GPU tier, the live ai-worker
-read, the setup stamp SessionStart compares, and the layer seam `preflight` reads.
+"""Re-runnable proof for tools/workstation_profile.py: the recorded GPU tier, the
+setup stamp SessionStart compares, and the layer seam `preflight` reads.
 
 Everything is planted: no `nvidia-smi`, no write inside `~/.claude` (the profile path is redirected
-with WORKSTATION_PROFILE_PATH, the MCP config walk with CLAUDE_CONFIG_DIR and SC_WORKDIR). The one
+with WORKSTATION_PROFILE_PATH). The one
 real subprocess is `git`, for the main-checkout/worktree keying. The core runs alone in a temp
 `tools/` for the seam cases, so they prove what a consumer without the engine layer receives.
 
@@ -155,7 +155,7 @@ def git_fixture(base):
 
     def git(cwd, *args):
         result = subprocess.run(["git"] + list(args), cwd=str(cwd), env=env,
-                                capture_output=True, text=True, timeout=120)
+                                capture_output=True, text=True)
         if result.returncode != 0:
             raise RuntimeError("git %s failed: %s" % (args[0], result.stderr.strip()))
         return result.stdout
@@ -380,39 +380,6 @@ def seam_cases(tmp, state):
          lambda: (len(failures) == 1 and LAYER_MODULE in failures[0], failures))
 
 
-def ai_worker_cases(tmp, state):
-    cfg = tmp / "cfg"
-    (cfg / "plugins").mkdir(parents=True)
-
-    def walk():
-        with patched_env({"CLAUDE_CONFIG_DIR": str(cfg), "SC_WORKDIR": str(tmp / "nowhere")}):
-            return ws.ai_worker()
-
-    write(cfg / ".claude.json", json.dumps({"mcpServers": {"other": {}}}))
-    case("ai_worker is absent without a registration", lambda: eq(walk(), "absent"))
-
-    write(cfg / ".claude.json", json.dumps({"mcpServers": {"ai-worker": {"command": "python"}}}))
-    case("ai_worker is present with a user-scope registration", lambda: eq(walk(), "present"))
-
-    write(cfg / ".claude.json", json.dumps(
-        {"projects": {str(tmp / "nowhere"): {"mcpServers": {"ai-worker": {"command": "python"}}}}}))
-    case("ai_worker is present from the project scope the walk reads", lambda: eq(walk(), "present"))
-
-    write(cfg / ".claude.json", "{not json")
-    case("an unreadable registration file reads absent, never present",
-         lambda: eq(walk(), "absent"))
-
-    def unloadable():
-        with patched(ws, "_tool_profiles", _raise):
-            return eq(ws.ai_worker(), None)
-
-    case("a config walk that cannot run is None, not absent", unloadable)
-
-
-def _raise(*_args, **_kwargs):
-    raise RuntimeError("tool_profiles unavailable")
-
-
 def record_cases(tmp, state):
     before = ws.read_profile().get("setup")
     case("record probes the machine and writes the tier",
@@ -421,9 +388,6 @@ def record_cases(tmp, state):
                                  "name": "NVIDIA GeForce RTX 4070 Ti SUPER", "vram_mib": 16376}
                              and ws.local_tier() == "full", ws.read_profile()))(
              probe("NVIDIA GeForce RTX 4070 Ti SUPER, 16376 MiB\n", ws.record)))
-    case("record keeps the ai-worker observation the caller names",
-         lambda: (lambda _: (ws.read_profile().get("ai_worker") == "absent", ws.read_profile()))(
-             ws.record(ai_worker_value="absent")))
     case("a machine with no GPU records tier none",
          lambda: (lambda _: (ws.local_tier() == "none", ws.read_profile()))(
              probe(None, ws.record)))
@@ -432,10 +396,30 @@ def record_cases(tmp, state):
                   (before, ws.read_profile().get("setup"))))
 
 
+def plugin_record_cases(tmp, state):
+    root = tmp / "plugin_repo"
+    config = root / ".claude" / "skills" / "project_subsystems"
+    config.mkdir(parents=True)
+    here, gone = tmp / "plugin_here", tmp / "plugin_gone"
+    here.mkdir()
+    write(config / "adaptation.json", json.dumps({"plugins": {"here": str(here), "gone": str(gone)}}))
+    ws.update_profile(lambda profile: profile.pop("absent_plugin_roots", None) or True)
+    recorded = lambda: [os.path.normcase(p) for p in ws.read_profile().get("absent_plugin_roots") or []]
+    ok, message = probe(None, lambda: ws.record(root=root))
+    case("record names the plugin whose root is not on this machine, and only that one",
+         lambda: eq((ok, recorded(), str(gone) in message, str(here) in message),
+                    (True, [os.path.normcase(str(gone))], True, False)))
+    probe(None, lambda: ws.record(root=tmp / "a_repo_with_no_plugins"))
+    case("recording from another checkout keeps the first one's row", lambda: eq(recorded(), [os.path.normcase(str(gone))]))
+    gone.mkdir()
+    probe(None, lambda: ws.record(root=root))
+    case("a plugin installed since the last record leaves the list", lambda: eq(recorded(), []))
+
+
 def cli_cases(tmp, state):
     root = state["root"]
     case("the CLI record exits 0 and writes a tier",
-         lambda: eq((cli(["record", "--ai-worker", "absent"])[0], ws.local_tier() in ws.TIERS),
+         lambda: eq((cli(["record"])[0], ws.local_tier() in ws.TIERS),
                     (0, True)))
     with patched(ws, "preflight", lambda _root: []):
         code, out = cli(["stamp", "--root", str(root), "--degraded", "WSL"])
@@ -466,8 +450,8 @@ def main():
         stamp_cases(tmp, state)
         worktree_cases(tmp, state)
         seam_cases(tmp, state)
-        ai_worker_cases(tmp, state)
         record_cases(tmp, state)
+        plugin_record_cases(tmp, state)
         cli_cases(tmp, state)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

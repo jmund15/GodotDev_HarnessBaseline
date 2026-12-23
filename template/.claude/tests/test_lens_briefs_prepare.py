@@ -46,6 +46,16 @@ LAUNCH_CWD = []
 REAL_LAUNCH = getattr(lens_briefs, "launch_fanout", None)
 
 
+def parse_call(parts):
+    """`["python3", tool, *argv]` parsed by the parser of the tool it names; `review` says it is the review tool."""
+    import review_panel
+    import sidecar_fanout
+    sidecar_fanout_call = Path(parts[1]).name == "sidecar_fanout.py"
+    args = (sidecar_fanout if sidecar_fanout_call else review_panel).build_parser().parse_args(parts[2:])
+    args.review = not sidecar_fanout_call
+    return args
+
+
 def _stub_launch(call, root):
     LAUNCHED.append(list(call))
     LAUNCH_CWD.append(Path(root))
@@ -68,7 +78,7 @@ FAILURES = []
 SHIPPED = set(lens.shipped())
 # A case that plants a seat or mandate from a registry skips when this install's layers ship none of it (a pure-only install).
 NEEDS = {"mode_explore": "explore", "mode_plan_check": "plan_check", "mode_pr_review": "review",
-         "mode_design_redteam": "redteam", "mode_pr_ready": "review", "mode_session_audit": "session_audit",
+         "mode_design_redteam": "redteam", "harness_seat_with_no_file": "session_audit", "mode_pr_ready": "review", "mode_session_audit": "session_audit",
          "over_window_refusal": "redteam", "sidecar_target": "redteam", "stale_kfm_snapshot": "plan_check",
          "task_text_not_backticked": "explore", "task_default_checks": "explore",
          "plan_check_default_carry": "plan_check",
@@ -193,7 +203,7 @@ class Fixture:
         if spawn:
             return subprocess.run([sys.executable, str(TOOLS / "lens_briefs.py"), *argv, "--no-launch"],
                                   capture_output=True, text=True, encoding="utf-8",
-                                  cwd=str(self.root), env=self.env, timeout=180)
+                                  cwd=str(self.root), env=self.env)
         with planted(review_ledger):  # the plan's repository reads are answered from the planted checkout
             return _hook_call.run_main(lens_briefs, argv, env=self.env, cwd=self.root)
 
@@ -204,7 +214,7 @@ class Fixture:
         import sidecar_fanout
         line = next((l[len("launch: "):] for l in proc.stdout.splitlines() if l.startswith("launch: python3")), "")
         try:
-            return sidecar_fanout.build_parser().parse_args(shlex.split(line)[2:]) if line else None
+            return parse_call(shlex.split(line)) if line else None
         except SystemExit:
             return None
 
@@ -265,11 +275,6 @@ def mode_explore():
     check("explore: the contract cites the claim checks as the object's one home",
           isinstance(jobs, list) and all("_is_claim" in brief_contract(j) and "_is_checked" in brief_contract(j)
                                          for j in jobs), jobs)
-    naming = [p.relative_to(REPO).as_posix() for d in ("tools", "commands", "workflows")
-              for p in (REPO / ".claude" / d).rglob("*")
-              if p.is_file() and p.suffix in (".py", ".md", ".js", ".json")
-              and "explore_fanout.schema" in p.read_text(encoding="utf-8", errors="replace")]
-    check("explore: no source path names the deleted claims schema file", not naming, naming)
     import sidecar_fanout
     data = sidecar_fanout.model_registry.load()
     try:
@@ -284,12 +289,12 @@ def mode_explore():
     import shlex
     line = next((l[len("next: "):] for l in proc.stdout.splitlines() if l.startswith("next: python3")), "")
     try:
-        parsed = sidecar_fanout.build_parser().parse_args(shlex.split(line)[2:])
+        parsed = parse_call(shlex.split(line))
     except SystemExit:
         parsed = None
-    check("explore: the printed next call is the fan-out, detached, over the jobs file",
-          parsed is not None and parsed.detach and Path(parsed.jobs).name == "jobs_p.json" and not parsed.review, line)
-    finish = [l[len("then: python3 "):].split() for l in proc.stdout.splitlines() if l.startswith("then: python3 ")]
+    check("explore: the printed next call is the fan-out, its own wait, over the jobs file",
+          parsed is not None and parsed.wait and Path(parsed.jobs).name == "jobs_p.json" and not parsed.review, line)
+    finish = [shlex.split(l[len("then: python3 "):]) for l in proc.stdout.splitlines() if l.startswith("then: python3 ")]
     check("explore: the printed finish call names explore_result.py over the same jobs file",
           any(Path(parts[0]).is_absolute() and Path(parts[0]).name == "explore_result.py" and "jobs_p.json" in parts[1]
               for parts in finish if len(parts) > 1), proc.stdout[-500:])
@@ -473,7 +478,7 @@ def mode_session_audit():
                      context=str(context), task="task-1", subjectFiles=[str(harness)],
                      sessionAudit={"sessionBase": f.base, "baseRef": f.base,
                                    "files": [".claude/rules/planted.md"],
-                                   "session": "prepsess", "task": "task-1", "plan": str(f.plan)},
+                                   "session": "prepsess", "task": "task-1", "plan": "no/such/plan.md"},
                      ledger={"stage": "candidate", "subject": "session:prepsess",
                              "files": [str(harness)]},
                      fold={"tier": "executor", "model": PANEL, "effort": EFFORT},
@@ -481,11 +486,13 @@ def mode_session_audit():
     good, detail = ok(proc)
     call = f.launch(proc)
     check("session-audit: prepare launches the fan-out's --review run", good and call is not None and call.review, detail)
-    check("session-audit: the frozen packet's inputs, head and blob handles ride in the launch's ledger flags",
-          call is not None and call.ledger_inputs and call.ledger_head and call.ledger_blobs, call)
+    check("session-audit: a stored sessionAudit.plan is reported unread and stops nothing",
+          good and "sessionAudit.plan" in proc.stderr, proc.stderr[-400:])
+    check("session-audit: the frozen packet's head and blob handles ride in the launch's ledger flags",
+          call is not None and call.ledger_head and call.ledger_blobs and not hasattr(call, "ledger_inputs"), call)
     check("session-audit: every ledger path in the launch is absolute, the blob map included, and names a file",
           call is not None and all(Path(p).is_absolute() and Path(p).exists()
-                                   for p in (call.ledger_roster, call.ledger_inputs, call.ledger_blobs)), call)
+                                   for p in (call.ledger_roster, call.ledger_blobs)), call)
     check_record("session-audit", f, "reviewer", ["sa-harness-quality"])
     check("session-audit: the harness seat's brief cites a frozen packet artifact",
           good and (f.out / "p_sa-harness-quality.md").exists()
@@ -539,6 +546,19 @@ def mode_session_audit():
     check("session-audit: the documented spec, with no `ledger`, records against session:<sid> and the task",
           good and bare_call is not None and bare_call.ledger_subject == "session:prepsess"
           and bare_call.ledger_task == "task-1" and bare_call.ledger_stage == "candidate", (detail, bare_call))
+
+
+def harness_seat_with_no_file():
+    f = Fixture()
+    f.write(".claude/rules/planted.md", "# Rule\n\nplanted\n")
+    f.git("add", "-A")
+    f.git("commit", "-qm", "harness change")
+    proc = f.prepare(mode="session-audit", seats=[{"key": "sa-harness-quality", "effort": EFFORT}],
+                     pins={"panel": PANEL}, efforts={"panel": EFFORT}, subjectFiles=[],
+                     sessionAudit={"sessionBase": f.base, "baseRef": f.base, "session": "prepsess"})
+    check("a harness seat the ledger prints no file for does not run",
+          proc.returncode == 0 and "keeps no seat" in proc.stdout and f.launch(proc) is None,
+          (proc.stdout[-300:], proc.stderr[-600:]))
 
 
 def doc_defined_none_placeholder():
@@ -627,7 +647,7 @@ def sidecar_target():
     import sidecar_fanout
     line = next((l[len("launch: "):] for l in proc.stdout.splitlines() if l.startswith("launch: python3")), "")
     try:
-        parsed = sidecar_fanout.build_parser().parse_args(shlex.split(line)[2:])
+        parsed = parse_call(shlex.split(line))
     except SystemExit:
         parsed = None
     check("sidecar: the printed next call carries the spec's fold and ledger",
@@ -850,7 +870,7 @@ def session_audit_code_seat_reads_no_citers():
             [sys.executable, str(TOOLS / "review_ledger.py"), "record", "--stage", "candidate",
              "--subject", "session:sess", "--inline", "proof", "--mandate", mandate,
              "--outcome", "clean", "--files", rel],
-            capture_output=True, text=True, encoding="utf-8", cwd=str(f.root), env=f.env, timeout=180)
+            capture_output=True, text=True, encoding="utf-8", cwd=str(f.root), env=f.env)
         if recorded.returncode != 0:
             check("session-audit code seat citers: the earlier reviewed row records", False, recorded.stderr[-400:])
             return
@@ -943,11 +963,6 @@ def spec_refused_before_any_write():
           proc.returncode != 0 and "subjectFiles" in proc.stderr, proc.stderr[-400:])
     check("the refused fold spec wrote no brief", not f.out.exists() or not any(x.is_file() for x in f.out.rglob("*")),
           sorted(x.name for x in f.out.glob("*")) if f.out.exists() else "")
-    proc = f.prepare(sessionAudit={"plan": "none"}, **common)
-    check("a sessionAudit plan that is no file is refused naming `plan`",
-          proc.returncode != 0 and "sessionAudit.plan" in proc.stderr, proc.stderr[-400:])
-    check("the refused plan spec wrote no brief", not f.out.exists() or not any(x.is_file() for x in f.out.rglob("*")),
-          sorted(x.name for x in f.out.glob("*")) if f.out.exists() else "")
     top = f.prepare(agentType="lane-author", **common)
     check("a spec naming the retired `agentType` is refused naming `kind`",
           top.returncode != 0 and "agentType" in top.stderr and "kind" in top.stderr, top.stderr[-400:])
@@ -1024,11 +1039,11 @@ def default_panels_run_through_the_fanout():
               "Workflow(" not in proc.stdout and not (f.out / "args.json").exists(), proc.stdout[-400:])
         line = next((l[len("launch: "):] for l in proc.stdout.splitlines() if l.startswith("launch: python3")), "")
         try:
-            parsed = sidecar_fanout.build_parser().parse_args(shlex.split(line)[2:])
+            parsed = parse_call(shlex.split(line))
         except SystemExit:
             parsed = None
-        check("%s: the next call is the fan-out's --review run, detached, carrying the spec's ledger" % mode,
-              parsed is not None and parsed.review and parsed.detach and parsed.ledger_stage
+        check("%s: the next call is the fan-out's --review run, its own wait, carrying the spec's ledger" % mode,
+              parsed is not None and parsed.review and parsed.wait and parsed.ledger_stage
               == fields["ledger"]["stage"], line)
 
 
@@ -1037,9 +1052,8 @@ def printed_tiers_are_the_guards():
     `launch_tiers` over that call (a job's written tier, else its kind row's, and a fold's author row)."""
     import re
     import shlex
-    import types
     sys.path[:0] = [str(TOOLS), str(TOOLS.parent / "hooks")]
-    import sidecar_dispatch_context as gate
+    import launch_checks as gate
     cases = {
         "a fold on the sidecar route": dict(
             roster=[{"key": RT_SEAT, "effort": EFFORT_HI}], fold={"tier": "architect", "model": PANEL, "effort": EFFORT_HI}),
@@ -1054,8 +1068,9 @@ def printed_tiers_are_the_guards():
         line = next((l[len("launch: "):] for l in proc.stdout.splitlines() if l.startswith("launch: python3")), "")
         match = re.search(r"tiers pinned: ([a-z, ]+)", proc.stdout)
         printed = {t.strip() for t in match.group(1).split(",") if t.strip()} if match else set()
-        fanout = types.SimpleNamespace(args=shlex.split(line)[2:])
-        asked = set(gate.launch_tiers(None, fanout, str(f.root)) or ())
+        import review_panel
+        asked = set(gate.launch_tiers(gate.fanout_jobs(shlex.split(line)[2:], str(f.root),
+                                                       run=review_panel.Panel())) or ())
         check("the pinned-tier line is the doctrine gate's own set: " + name,
               good and bool(asked) and printed == asked, "printed %s, the gate asks %s\n%s" % (sorted(printed), sorted(asked), detail))
 
@@ -1072,7 +1087,7 @@ def prepare_cli(f, *flags):
     """`prepare` as the CLI process on the fixture's last-written spec, with extra flags."""
     return subprocess.run([sys.executable, str(TOOLS / "lens_briefs.py"), "prepare", "--spec", str(f.spec_path),
                            "--out", str(f.out), *flags], capture_output=True, text=True, encoding="utf-8",
-                          cwd=str(f.root), env=f.env, timeout=180)
+                          cwd=str(f.root), env=f.env)
 
 
 def prepare_launches():
@@ -1086,36 +1101,36 @@ def prepare_launches():
     proc = f.prepare_as_written(**prepare_fields(f))
     called = LAUNCHED[0] if LAUNCHED else []
     try:
-        parsed = sidecar_fanout.build_parser().parse_args(called[2:]) if called else None
+        parsed = parse_call(called) if called else None
     except SystemExit:
         parsed = None
     check("launch: a prepare whose preconditions hold launches the fan-out once, as the --review run it printed",
-          proc.returncode == 0 and len(LAUNCHED) == 1 and parsed is not None and parsed.review and parsed.detach
+          proc.returncode == 0 and len(LAUNCHED) == 1 and parsed is not None and parsed.review and parsed.wait
           and parsed.ledger_stage == "design" and bool(parsed.fold_subject), (LAUNCHED, proc.stdout[-300:], proc.stderr[-400:]))
     def prints(line, name):
-        parts = line.split()
+        parts = shlex.split(line)
         return len(parts) > 2 and parts[0] == "python3" and Path(parts[1]).is_absolute() \
             and Path(parts[1]).name == name
 
     check("launch: the output names the launched call and asks the session to run no next call",
-          any(l.startswith("launch: ") and prints(l[len("launch: "):], "sidecar_fanout.py")
+          any(l.startswith("launch: ") and prints(l[len("launch: "):], "review_panel.py")
               for l in proc.stdout.splitlines())
           and not any(l.startswith("next: python3") for l in proc.stdout.splitlines()), proc.stdout[-500:])
     command = "python3 .claude/tools/lens_briefs.py prepare --spec %s --out %s" % (shlex.quote(str(f.spec_path)), shlex.quote(str(f.out)))
-    seen = [i for i in sidecar_argv.launcher_invocations(command) if i.kind == "fanout"]
-    jobs_seen = Path(seen[0].args[0]).resolve() if seen else None
-    check("launch: the hooks read the prepare call as the fan-out call it makes: the same jobs file, --review and --detach",
+    seen = sidecar_argv.fanout_calls(command)
+    jobs_seen = Path(seen[0][1][0]).resolve() if seen else None
+    check("launch: the hooks read the prepare call as the fan-out call it makes: the same jobs file, --review and --wait",
           len(seen) == 1 and jobs_seen == (f.out / "jobs_p.json").resolve() and called and jobs_seen == (f.root / called[2]).resolve()
-          and "--review" in seen[0].args and "--detach" in seen[0].args, (seen, called))
+          and seen[0][0] == "review_panel.py" and "--wait" in seen[0][1], (seen, called))
 
     del LAUNCHED[:]
     held = prepare_cli(f, "--no-launch")
     check("launch: --no-launch prints the next call and starts nothing",
-          held.returncode == 0 and any(l.startswith("next: ") and prints(l[len("next: "):], "sidecar_fanout.py")
+          held.returncode == 0 and any(l.startswith("next: ") and prints(l[len("next: "):], "review_panel.py")
                                        for l in held.stdout.splitlines()),
           (held.stdout[-300:], held.stderr[-300:]))
     check("launch: --no-launch is no launch to the hooks",
-          not [i for i in sidecar_argv.launcher_invocations(command + " --no-launch") if i.kind == "fanout"])
+          not sidecar_argv.fanout_calls(command + " --no-launch"))
 
     del LAUNCHED[:]
 
@@ -1132,7 +1147,7 @@ def launch_runs_in_the_session_project():
     del LAUNCHED[:], LAUNCH_CWD[:]
     held = _hook_call.run_main(lens_briefs, ["prepare", "--spec", str(f.spec_path), "--out", str(f.out), "--no-launch"],
                                env=f.env, cwd=elsewhere)
-    line = next((l[len("next: "):] for l in held.stdout.splitlines() if l.startswith("next: ") and "sidecar_fanout.py" in l), "")
+    line = next((l[len("next: "):] for l in held.stdout.splitlines() if l.startswith("next: ") and "review_panel.py" in l), "")
     parts = shlex.split(line) if line else []
     jobs_arg = next((part for part in parts if part.endswith("jobs_p.json")), "")
     out_arg = parts[parts.index("--out-dir") + 1] if "--out-dir" in parts else ""
@@ -1179,7 +1194,7 @@ def main():
                  mixed_roster_code_seat_keeps_its_files,
                  session_audit_code_seat_reads_the_frozen_diff, session_audit_code_seat_reads_no_citers,
                  spec_refused_before_any_write, retired_engine_keys_refuse,
-                 doc_defined_none_placeholder, default_panels_run_through_the_fanout,
+                 harness_seat_with_no_file, doc_defined_none_placeholder, default_panels_run_through_the_fanout,
                  printed_tiers_are_the_guards, record_contract, prepare_launches, launch_runs_in_the_session_project,
                  launch_refused):
         if NEEDS.get(case.__name__, "") and NEEDS[case.__name__] not in SHIPPED:

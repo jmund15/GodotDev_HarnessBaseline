@@ -10,7 +10,3 @@ Read ONLY the section your dispatch names; if none is named, read `## detailed`.
 ## condensed
 
 - One `Workflow` call, exactly as the brief gives it; no other use of `Workflow`, and no echo of its result.
-
-## minimal
-
-Read this file's `## condensed` section.

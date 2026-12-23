@@ -309,18 +309,18 @@ def test_the_doctrine_prints_once_per_context_and_the_gate_still_credits_every_t
     second = deliver("fanout")
     assert _doctrine_lines(first) and not _doctrine_lines(second)
     assert "for-role: tiers fanout" in second and any(l.startswith("| `fanout` |") for l in second.splitlines())
-    assert sorted({t for e in _hook_state.ladder_loads(
-        _hook_state.read_json_salvage(_hook_state.state_path(sid))).values() for t in e["tiers"]}) == ["executor", "fanout"]
+    assert sorted(_hook_state.ladder_load(
+        _hook_state.read_json_salvage(_hook_state.state_path(sid)))[1]) == ["executor", "fanout"]
     credit = model_ladder_gate.ladder_credit(sid)
     assert credit.covers("executor") and credit.covers("fanout")
     _hook_state.clear_compaction_keys(sid)
-    assert _hook_state.ladder_loads(_hook_state.read_json_salvage(_hook_state.state_path(sid))) == {}
+    assert _hook_state.ladder_load(_hook_state.read_json_salvage(_hook_state.state_path(sid))) == (False, frozenset())
     assert _doctrine_lines(_print(mr, monkeypatch, tmp_path, sid, "fanout"))
 
 
-def test_a_run_in_another_checkout_credits_that_checkouts_ladder_and_a_piped_one_earns_nothing(mr, tmp_path, monkeypatch):
-    """The session's project P and the checkout B the run reads hold differing ladders: a delivered run credits B's
-    text, never P's, and `_doctrine_in_context` reads the credit of the ladder the run cuts from."""
+def test_a_delivered_run_credits_from_any_checkout_and_a_piped_one_earns_nothing(mr, tmp_path, monkeypatch):
+    """The session's project P and the checkout B the run reads hold differing ladders: one delivered run is enough,
+    and a piped one earns nothing."""
     monkeypatch.syspath_prepend(str(HOOKS))
     import model_ladder_gate
     roots = {}
@@ -338,13 +338,12 @@ def test_a_run_in_another_checkout_credits_that_checkouts_ladder_and_a_piped_one
     assert model_ladder_gate.mark_loaded({
         "tool_name": "Bash", "session_id": "otherpip", "tool_input": {"command": cmd + " | head -3"},
         "tool_response": {"stdout": "".join(piped.splitlines(True)[:3]), "exitCode": 0}}) is False
-    assert model_ladder_gate.ladder_credit("otherpip", root=roots["B"]).status == model_ladder_gate.NONE
+    assert model_ladder_gate.ladder_credit("otherpip").tiers == frozenset()
     text = _print(mr, monkeypatch, tmp_path, "otherrun", "executor")
     assert model_ladder_gate.mark_loaded({
         "tool_name": "Bash", "session_id": "otherrun", "tool_input": {"command": cmd},
         "tool_response": {"stdout": text.rstrip("\n"), "exitCode": 0}}) is True
-    assert model_ladder_gate.ladder_credit("otherrun", root=roots["B"]).covers("executor")
-    assert model_ladder_gate.ladder_credit("otherrun", root=roots["P"]).status == model_ladder_gate.STALE
+    assert model_ladder_gate.ladder_credit("otherrun").covers("executor")
     assert not _doctrine_lines(_print(mr, monkeypatch, tmp_path, "otherrun", "fanout"))
 
 
@@ -372,12 +371,10 @@ def test_the_doctrine_question_reads_the_session_the_caller_names(mr, tmp_path, 
     monkeypatch.syspath_prepend(str(HOOKS))
     import _hook_state
     monkeypatch.setenv("HARNESS_HOOK_STATE_DIR", str(tmp_path / "state"))
-    ladder = mr.ladder_path()
-    assert _hook_state.mark_ladder_slice("named001", ["executor"],
-                                         digest=_hook_state.ladder_text_digest(ladder))
+    assert _hook_state.mark_ladder_slice("named001", ["executor"])
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "ambient1")
-    assert mr._doctrine_in_context(ladder, session_id="named001") is True
-    assert mr._doctrine_in_context(ladder, session_id="ambient1") is False
+    assert mr._doctrine_in_context(session_id="named001") is True
+    assert mr._doctrine_in_context(session_id="ambient1") is False
 
 
 def test_for_role_text_cuts_for_the_session_it_is_given(mr, tmp_path, monkeypatch):
@@ -391,8 +388,7 @@ def test_for_role_text_cuts_for_the_session_it_is_given(mr, tmp_path, monkeypatc
     monkeypatch.setenv("HARNESS_HOOK_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.syspath_prepend(str(HOOKS))
     import _hook_state
-    assert _hook_state.mark_ladder_slice("held0001", ["executor"],
-                                         digest=_hook_state.ladder_text_digest(mr.ladder_path()))
+    assert _hook_state.mark_ladder_slice("held0001", ["executor"])
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "ambient1")
     held, err = mr.for_role_text(["executor"], seat="anthropic", session_id="held0001")
     other, _ = mr.for_role_text(["executor"], seat="anthropic", session_id="ambient1")

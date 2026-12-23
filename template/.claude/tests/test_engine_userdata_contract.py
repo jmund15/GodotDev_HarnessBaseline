@@ -43,12 +43,25 @@ class EngineUserdataContract(unittest.TestCase):
         self.assertTrue(values["APPDATA"].endswith("/agent-appdata/checkout"), values["APPDATA"])
         self.assertRegex(values["USERDIR"], "^" + re.escape(values["APPDATA"]) + r"/Godot/app_userdata/[^/]+$")
 
+    def test_an_engine_of_another_version_is_refused_before_it_opens_the_project(self):
+        (self.repo / "Game.csproj").write_text('<Project Sdk="Godot.NET.Sdk/4.8.0">', encoding="utf-8")
+        for reply in ("4.8.stable.mono.official.6b1d9928d", "4.8.0.stable.mono"):
+            engine_userdata.require_project_engine(self.repo, "engine", ask=lambda _: reply)
+        for reply in ("4.7.1.stable.mono.official.abc", "4.8.1.stable.mono", "4.9.beta1.mono", ""):
+            with self.assertRaises(ValueError, msg=reply) as caught:
+                engine_userdata.require_project_engine(self.repo, "engine", ask=lambda _: reply)
+            self.assertIn("4.8.0", str(caught.exception))
+
+    def test_a_folder_that_pins_no_engine_takes_any(self):
+        def never(_):
+            raise AssertionError("asked an engine no project pins")
+        engine_userdata.require_project_engine(self.repo, "engine", ask=never)
+
     def test_shell_cli_prints_exports(self):
         env = dict(os.environ, LOCALAPPDATA=self.local)
         env.pop("ENGINE_OWNER_USERDATA", None)
         done = subprocess.run([sys.executable, str(TOOL), "--repo", str(self.repo), "--shell"],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
-                              timeout=120)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("export USERDIR=", done.stdout)
         self.assertRegex(done.stdout, r"app_userdata/[^/\s']+")

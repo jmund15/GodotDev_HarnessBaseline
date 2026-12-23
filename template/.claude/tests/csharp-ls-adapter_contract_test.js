@@ -48,7 +48,7 @@ function exitOf(child, timeoutMs) {
 }
 
 async function missingServerIsRefused() {
-  const done = spawnSync(process.execPath, [adapter, stub, "--solution", solution], { encoding: "utf8", timeout: 60000 });
+  const done = spawnSync(process.execPath, [adapter, stub, "--solution", solution], { encoding: "utf8" });
   assert.notStrictEqual(done.status, 0, "adapter must fail without " + path.basename(original));
   assert.match(done.stderr, /ENOENT/);
   assert.ok(!fs.existsSync(argsOut), "stub must not run when the server is missing");

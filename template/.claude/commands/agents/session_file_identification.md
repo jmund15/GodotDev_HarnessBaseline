@@ -28,12 +28,11 @@ Its `commits` are the full hashes of the session's commits and its `files` the r
 
 Use this step only when Step 1 reports `transcript not found`.
 
-`logs/session_files/<session_id>.json` is written by the PreCompact hook only, so it stops at the last compaction and omits every later edit.
+The PreCompact hook's summaries stop at the last compaction and omit every later edit.
 
-1. Check `logs/pre_compact.json` for entries matching the current session ID
-2. No match (or the file is missing — this harness's compaction hook writes `logs/transcript_backups/` instead): check `logs/transcript_backups/transcript_<session-id>_*.summary.json` — the transcript-backup summary carries the same machine-generated `files_modified` field
-3. Read the LATEST `.summary.json` and check its `files_modified` field (sorted list of file paths edited before compaction). Summaries are cumulative — each later summary is a superset of all earlier ones.
-4. **If `files_modified` is absent** (older summary format, schema <1.1): fall back to `todo_final_state` and `last_user_request` for clues, plus git history.
+1. Find `logs/transcript_backups/transcript_<first 8 of the session ID>_*.summary.json`
+2. Read the LATEST one and check its `files_modified` field (sorted list of file paths edited before compaction). Summaries are cumulative — each later summary is a superset of all earlier ones.
+3. **If `files_modified` is absent** (older summary format, schema <1.1): fall back to `todo_final_state` and `last_user_request` for clues, plus git history.
 
 **Narrative summaries are NOT file lists:** The "Summary:" block injected into conversation after compaction is a narrative for context resumption, NOT an authoritative file list. Only `.summary.json` `files_modified` fields are machine-generated and authoritative — they capture every Edit/Write tool call from the pre-compaction window.
 

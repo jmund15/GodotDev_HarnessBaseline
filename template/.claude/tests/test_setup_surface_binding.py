@@ -25,7 +25,7 @@ import _hook_state  # noqa: E402
 # project MCP registration whose args and env the parity proof reads.
 SURFACES = (".mcp.json", ".claude/cloud-setup.sh", ".claude/reference/project_stack.md")
 # Proof policy: its edits change which inputs a battery certifies, so it is a setup surface too. The
-# proof that reads its proof_heavy / proof_excluded tables binds it.
+# proof that reads its proof_heavy table binds it.
 POLICY_SURFACE = ".claude/skills/project_subsystems/adaptation.json"
 POLICY_PROOF = "test_harness_tests_adaptation.py"
 # Neither harness code nor a setup surface: nothing binds it, so nothing may be selected for it.

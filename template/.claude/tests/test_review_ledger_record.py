@@ -22,7 +22,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_review_ledger as fixtures  # noqa: E402
 from test_review_ledger import (  # noqa: E402
-    BuiltOnce, RecordBase, REVIEW_SCOPE, Repo, TOOL, TOOLS, load_module, section_text,
+    BuiltOnce, RecordBase, REVIEW_SCOPE, Repo, TOOL, TOOLS, load_module,
 )
 
 setUpModule = fixtures.setUpModule

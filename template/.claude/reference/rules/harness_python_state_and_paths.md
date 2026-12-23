@@ -25,4 +25,4 @@ A listing and the stat of its entry are not atomic either: another process can r
 
 A content id a later step resolves (a review ledger blob, a fold snapshot) is stored when computed: `.claude/hooks/_git_objects.py` is the one seam that runs `git hash-object`, its `store_*` calls pass `-w` and return the id, and its compare-only calls return no id a caller can record. An unwritten id strands its record when the file moves on; the project's frozen-blob proof asserts the seam is the only call site.
 
-Append-only state also needs rotation, a stale-sweep, or a size cap (`instruction_quality` §15). The exemption is an append-only log whose rows a reader must see in full: `escape_log.jsonl` stays unrotated because a dropped row would silently restore the coverage it revoked, and `.gitattributes` gives it `merge=union` on that basis: a rotation or rewrite path added to it removes the attribute, since a union merge keeps both sides' lines wherever hunks conflict. Any other append-only state still rotates and keeps git's text merge.
+Append-only state also needs rotation, a stale-sweep, or a size cap (`instruction_quality` §15).

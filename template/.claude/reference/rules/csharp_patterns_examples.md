@@ -62,7 +62,7 @@ public float Degrees => !(Speed > 0f) || !float.IsFinite(Along) ? 90f : ...;
 - **Why the cascade exists:** Godot's source generator does not inherit `[Tool]`. When a `[Tool]` script `[Export]`s a typed Resource, the generated setter loads the instance as a bare `Godot.Resource` and casts it, so a subclass without `[Tool]` throws `InvalidCastException` — **in the editor only**. No GdUnit4 or runtime test catches it, because at runtime every script is its real type.
 - **Why Nodes are selective and Resources are blanket:** `[Tool]` on a Resource is side-effect-free (the editor only runs property setters); on a Node the editor runs `_EnterTree` / `_Ready` / `_Process`, firing game logic in-editor.
 - **Escape hatch:** type the `[Export]` as base `Resource` / `Node` and cast at runtime (`prop as IFoo`) to break the cascade. This is the route for exporting a non-`[Tool]` Jmodot Resource — Jmodot is a submodule, so fix its gaps in a Jmodot PR, not a project-side edit.
-- **Enforcement chain:** `pattern_enforcer.py` blocks a `[GlobalClass]` Resource without `[Tool]` at edit time; `tool_cascade_audit.py` / `apply_blanket_tool.py` check the static graph in `/regression_gate` step 1c; headless `--import` runs in step 4b. Full mechanism: [`architecture_philosophy/SKILL.md`](../../skills/architecture_philosophy/SKILL.md) → *`[Tool]` Attribute Policy*.
+- **Enforcement chain:** `pattern_enforcer.py` adds `[Tool]` to a `[GlobalClass]` Resource at edit time; `tool_cascade_audit.py` checks the static graph in `/regression_gate` step 1c; headless `--import` runs in step 4b. Full mechanism: [`architecture_philosophy/SKILL.md`](../../skills/architecture_philosophy/SKILL.md) → *`[Tool]` Attribute Policy*.
 - **Parameterless constructor entry points:** `_ParseEnd` is one of the engine-invoked `_Parse*` entry points that must tolerate the inert recreated instance.
 
 ## Parameterless-constructor requirement
@@ -80,7 +80,7 @@ Investigating any editor crash, capture stdout first:
 Tests and production share one `.csproj`, so `internal` provides no access control; the `#if TOOLS` guard is what keeps test access out of the shipped surface.
 
 - **Sanctioned shapes:** `Set<PropertyName>(...)` property setters, `_Test<Action>()` hooks, `Simulate<Action>()` event triggers, `ResetForTesting()`, and bulk `SetTestValues(...)`.
-- **Why `#if TOOLS`:** Godot's `Debug` configuration (editor, `dotnet build`, `dotnet test`) defines `TOOLS`, not `DEBUG`, so guarded members exist in development and are stripped from exported builds. `#if DEBUG` code is absent under `dotnet test`.
+- **Why `#if TOOLS`:** `TOOLS` is defined only in the `Debug` configuration (editor, `dotnet build`, `dotnet test`), so guarded members exist in development and are stripped from every export. `DEBUG` is also defined in `ExportDebug`, so a `#if DEBUG` member ships in a debug export.
 - **Production invocations:** an unguarded production call such as `_TestOnVFXSpawnRequested?.Invoke(...)` leaves export builds with a dangling reference.
 - **Why route through the production method:** direct mutation splits semantics silently. Tests see the new value without its side effects, and subscribers depending on them do not fire. The `SetForTest_BypassEvents(...)` name makes a deliberate divergence grep-visible.
 - **Enforcement:** the `Unguarded test accessors` item of `commands/checklists/code_quality_godot.md` carries the sweep for unguarded members and production callers.
@@ -105,5 +105,4 @@ Public setters instead of `#if TOOLS` members would break encapsulation in the s
 Complex test setup uses a fluent Builder: static `Create()` → `.With*()` → terminal `.Build()` or `.Execute()`. It removes duplicated setup and makes test intent readable at a glance.
 
 - *Location:* the test framework's builders folder
-- *Canonical shape:* `ScenarioBuilder.Create().WithPlayer(...).WithEnemies(...).Execute()`
 - *Production:* a Builder in production code is rarely needed — the project's factory classes already serve this role.

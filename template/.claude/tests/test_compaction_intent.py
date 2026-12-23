@@ -36,6 +36,8 @@ SID = "00000000-0000-4000-8000-intentproof0"
 sys.path.insert(0, str(HOOKS))
 from amend_delivery import HOOK_TEXT_CAP as HOOK_OUTPUT_LIMIT  # noqa: E402
 import _compaction_rail  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+import _hook_entry  # noqa: E402
 
 GOAL_A = "GOAL-A-START " + " ".join(f"set-in-stone-{i}" for i in range(180))[:2850] + " GOAL-A-END"
 GOAL_B = "GOAL-B-START " + " ".join(f"idea-brainstorm-{i}" for i in range(250))[:4470] + " GOAL-B-END"
@@ -143,7 +145,7 @@ def anchor_registrations():
         if group.get("matcher") != "compact":
             continue
         for hook in group.get("hooks", []):
-            command = hook.get("command", "")
+            command = _hook_entry.line(hook)
             if "compact_directive_anchor.py" in command:
                 found.append(command.split("compact_directive_anchor.py", 1)[1].strip(' "').split())
     return found
@@ -175,7 +177,7 @@ class World:
     def run(self, hook, payload, *args):
         payload = dict(payload, session_id=SID, transcript_path=str(self.transcript), cwd=str(self.project))
         r = subprocess.run([sys.executable, str(HOOKS / hook), *args], input=json.dumps(payload).encode("utf-8"),
-                           capture_output=True, env=self.env(), cwd=str(self.project), timeout=180)
+                           capture_output=True, env=self.env(), cwd=str(self.project))
         out = r.stdout.decode("utf-8", errors="replace")
         err = r.stderr.decode("utf-8", errors="replace")
         return out, r.returncode != 0 or "Traceback" in err, err
@@ -219,9 +221,8 @@ def main():
         rail, crashed, _ = world.run("subagent_compaction_rail.py", PRE_AUTO)
         cases.append(("parent auto PreCompact: the subagent rail stays silent", rail == "" and not crashed))
         world.run("transcript_backup.py", PRE_AUTO)
-        backups = list((world.project / "logs" / "transcript_backups").glob("*.jsonl")) \
-            if (world.project / "logs" / "transcript_backups").exists() else []
-        cases.append(("parent auto PreCompact: the transcript is backed up", len(backups) == 1))
+        backups = list((world.project / "logs" / "transcript_backups").glob("*.summary.json"))
+        cases.append(("parent auto PreCompact: the transcript is summarized", len(backups) == 1))
 
         resume, crashed, _ = world.run("subagent_compaction_rail.py", START)
         cases.append(("parent SessionStart(compact): no subagent resume line", resume == "" and not crashed))

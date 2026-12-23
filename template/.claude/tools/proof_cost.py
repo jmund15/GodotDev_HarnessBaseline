@@ -22,6 +22,7 @@ See `reference/mechanism_litmus.md` L3. The tool retires once the runner records
 pass record, so a change reads the recorded counts with no separate run.
 """
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -38,10 +39,36 @@ sys.path.insert(0, _SCRIPTS_DIR)
 sys.path.insert(0, _HOOKS_DIR)
 import harness_tests  # noqa: E402
 import _bounded_run  # noqa: E402
+import _git_run  # noqa: E402
 import _msys  # noqa: E402
 from _proof_runner import attempt as _attempt  # noqa: E402
 
 PROBE_WAIT_S = 30
+
+
+@contextlib.contextmanager
+def _revision_checkout(repo_root, rev):
+    """A private sparse checkout of `.claude` at `rev`, removed on exit."""
+    env = {name: None for name in harness_tests.GIT_REPO_ENV}
+    tmp = tempfile.mkdtemp(prefix="harness_head_")
+
+    def git(cwd, *args):
+        result = _git_run.run(["-C", cwd, *args], env=env, timeout=None)
+        if result.returncode != 0:
+            raise RuntimeError("git %s failed: %s" % (args[0], result.stderr.decode("utf-8", "replace").strip()))
+
+    try:
+        git(repo_root, "worktree", "add", "--detach", "--no-checkout", tmp, rev)
+        git(tmp, "sparse-checkout", "set", "--cone", ".claude")
+        git(tmp, "checkout", "-q", "-f", "--detach", rev)
+        yield tmp
+    finally:
+        _git_run.run(["-C", repo_root, "worktree", "remove", "--force", tmp], env=env, timeout=None)
+        _attempt._remove_temp_root(tmp)
+
+
+def _soft(repo_root, *args):
+    return (_git_run.soft_text(["-C", repo_root, *args], timeout=None) or "").strip()
 
 
 def _unavailable_reason():
@@ -204,7 +231,7 @@ def measure(repo_root, proofs, base_rev, ctx=None, probe=None):
     base_commit = harness_tests._git(repo_root, ["rev-parse", "--verify", "--end-of-options",
                                                 base_rev + "^{commit}"]).strip()
     ctx = ctx or harness_tests._run_context(root=repo_root)
-    with harness_tests._revision_checkout(repo_root, base_commit) as base_root:
+    with _revision_checkout(repo_root, base_commit) as base_root:
         present = {}
         for rel in rels:
             at_base = os.path.isfile(os.path.join(base_root, rel))
@@ -222,8 +249,7 @@ def measure(repo_root, proofs, base_rev, ctx=None, probe=None):
                 root = base_root if side == "base" else repo_root
                 proof = os.path.join(root, rel)
                 answer = _attempt.run(ctx, _attempt.AttemptJob(
-                    proof=proof, purpose="diagnostic", root=root, usage={},
-                    timeout=harness_tests._TIMEOUT_SEC))
+                    proof=proof, purpose="diagnostic", root=root, usage={}))
                 if answer.status == "pass":
                     sides[side] = answer
                 else:
@@ -270,8 +296,9 @@ def render(report):
 
 
 def _default_base(repo_root):
-    ref = harness_tests._default_ref(repo_root) or "main"
-    return harness_tests._git_soft(repo_root, ["merge-base", "HEAD", ref])
+    ref = next((ref for ref in ("origin/HEAD", "origin/main", "origin/master")
+                if _soft(repo_root, "rev-parse", "--verify", "-q", ref + "^{commit}")), "main")
+    return _soft(repo_root, "merge-base", "HEAD", ref)
 
 
 def main(argv=None):
@@ -285,7 +312,7 @@ def main(argv=None):
         print("proof_cost: no merge-base with the default branch; pass --base REV", file=sys.stderr)
         return 2
     try:
-        if args.base is None and base == harness_tests._head(REPO_ROOT):
+        if args.base is None and base == _soft(REPO_ROOT, "rev-parse", "--verify", "--quiet", "HEAD"):
             paths = _proof_paths(REPO_ROOT, args.proofs)
             dirty = harness_tests._git(REPO_ROOT, ["--literal-pathspecs", "status", "--porcelain",
                                                    "--untracked-files=all", "--ignored=matching", "--", *paths])

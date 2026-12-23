@@ -96,7 +96,7 @@ RETIRED_FLAGS = {
 # session or the ladder reads.
 ALWAYS_RUN = {
     "digest": "the digest always runs: the audit, autolearn and the recap read it",
-    "ratings": "the dispatch ratings always run: the ladder reads them",
+    "ratings": "the dispatch record always runs: the ladder and the cost reports read it",
     "gate": "the regression gate always runs where its predicate says one is owed: it keeps unverified work from landing",
     "worklog": "the worklog re-gate always runs: an item this session added stays open only with a Do-now gate "
                "reason; --no-worklog-completion skips only the completion half",
@@ -434,25 +434,6 @@ def unpublished_peer_sessions(repo, transcript):
     return {line.strip() for line in r.text.splitlines() if line.strip()} - own
 
 
-def unresolved_pull(repo):
-    """Paths an earlier `baseline_sync.py pull` wrote whose proof is still red or pending and that no commit has
-    taken (the pull journal, `hooks/_pull_proof.py`): rows left in the tree that nothing else reports at close.
-    Empty when the project keeps no journal."""
-    hooks = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'hooks')
-    sys.path.insert(0, hooks)
-    try:
-        import _pull_proof
-    except ImportError:
-        return []
-    finally:
-        sys.path.remove(hooks)
-    state, rows = _pull_proof.record_state(repo)
-    if state == _pull_proof.UNREADABLE:
-        # Unknown rows stay named: the record itself is the open row.
-        return [_pull_proof.RECORD]
-    return _pull_proof.open_paths(repo, rows)
-
-
 def phase_mandatory(stem, mandatory, project_dir=None):
     """Whether `stem` must end completed or skipped: its PHASES flag, unless it runs a command the project lacks."""
     if not mandatory:
@@ -787,11 +768,6 @@ def main():
         print('Recorded ' + a.record + ': ' + a.status)
         return 0
     missing, resume_label = render(path, sid, receipts, a.stage, a.repo)
-    stuck = unresolved_pull(a.repo)
-    if stuck:
-        print('unresolved baseline pull: ' + ', '.join(stuck))
-        print('  an earlier pull wrote these paths and no commit has taken them: their proof is red or pending, '
-              'or the pull record is unreadable')
 
     if a.stage == 'final' and not a.resume:
         changed, why = artifact_changes(a.repo, sid, path)
@@ -814,8 +790,6 @@ def main():
         for m in missing:
             print(f"  - {m}")
         print("Finish the phase and record evidence, or record its specific blocker. A mention is not completion.")
-        return 1
-    if stuck:
         return 1
     print("All checked phases have current receipts; verify their stated scope before claiming full closeout.")
     return 0

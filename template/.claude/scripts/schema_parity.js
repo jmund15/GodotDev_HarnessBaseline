@@ -90,7 +90,7 @@ const ENGINE_DIR = path.join(ROOT, '.claude', 'workflows')
 // The shared engines below carry the blocks, and `--write` fences their copies; a project's own engine joins
 // by fencing one block, so no list names a project's workflows. An absent engine has no blocks to check.
 // A plugin's engines are checked through the directory arguments.
-const SHARED_BLOCK_ENGINES = ['dispatch', 'dispatch_chains', 'idea_fanout',
+const SHARED_BLOCK_ENGINES = ['dispatch', 'idea_fanout',
   'worklog_relevance']
 const BLOCK_ENGINES = [...new Set([
   ...SHARED_BLOCK_ENGINES.filter(e => fs.existsSync(path.join(ENGINE_DIR, e + '.js'))),

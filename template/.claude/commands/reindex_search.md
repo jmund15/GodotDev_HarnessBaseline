@@ -6,7 +6,6 @@ description: Refresh semantic search after file changes or index drift
 
 Refreshes the DreB semantic-search index (`.search-index/search.db`) so subsequent
 `mcp__plugin_semantic-search_semantic-search__search` queries reflect the current code state.
-For indexed file types and tool guidance, see CLAUDE.core.md §9.
 
 ## When to run
 
@@ -30,16 +29,7 @@ For indexed file types and tool guidance, see CLAUDE.core.md §9.
    ```
    Report the counts the commands print and any failing command; neither blocks the re-index.
 
-4. Report composition — what the corpus is now made of, top buckets by chunk count plus
-   `.claude/auto-memory`'s share, read straight from the refreshed db:
-   ```bash
-   python3 "$CLAUDE_PROJECT_DIR/.claude/tools/index_composition.py"
-   ```
-   Print the table as-is. It is the only routine signal that the corpus has drifted; recall
-   degrades silently otherwise, so a number every refresh is what makes drift visible.
-   Flag a bucket that has become disproportionate against §Corpus hygiene below. Run `python3 "$CLAUDE_PROJECT_DIR/.claude/tools/index_composition.py" --set-baseline` when it prints `no baseline set`, or when a flag traces to an intended scope change (a newly indexed file type), and the corpus passes §Corpus hygiene.
-
-5. Report:
+4. Report:
    - Time elapsed
    - Whether the index took the session's changes: the search response carries no error, and `search.db`'s mtime (`ls -la .search-index/`) is *now* when any indexed file changed since the last search. An unchanged mtime after changed files means the refresh failed and the stale db stands.
    - Any obvious errors from the search response
@@ -59,7 +49,7 @@ a harness path goes in `.claude/searchignore.harness`, which `baseline_sync.py p
 stays tracked (the test: `CLAUDE.interactive.md` §Landing what you finish).
 
 Do NOT respond to a recall failure by adding query-phrasing guidance. Encoding a workaround for a structural fault outlives the fault and misleads after it
-is repaired — check composition first.
+is repaired — check the corpus against the invariant above first.
 
 ## Failure modes
 
@@ -77,5 +67,4 @@ is repaired — check composition first.
 
 ## Cross-references
 
-- Memory entity `Semantic_Search_Composition_Pattern` — canonical pointer for subagent contexts.
 - Upstream SKILL.md at `~/.claude/plugins/cache/dreb/semantic-search/<version>/skills/search/SKILL.md` — for parameter details and ranking model.

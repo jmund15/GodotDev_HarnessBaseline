@@ -1,11 +1,11 @@
 # Rigor per stage (coding layer)
 
-What rigor changes at each stage this layer adds, beyond every panel's rule in `orchestration` reference `rigor.md`, which owns recording, the bar and the shared stages. The quality floor (`execution_depth.md` §Boundary) never scales with it.
+What rigor changes at each stage this layer adds, beyond every panel's rule in `orchestration` reference `rigor.md`, which owns recording and the bar. The quality floor (`execution_depth.md` §Boundary) never scales with it.
 
 | Stage | Owner file | What rigor changes |
 |---|---|---|
 | Admission rows | `skills/_brainstorm_shared/execution_depth.md` §What each element weighs | Which stages run follows the sizing of the work's fields, so a risky change never skips its review at light. Two rows weigh rigor in the candidate review's panel: candidate width (`execution_depth.md` §Candidate width) and the harness-quality seat. |
-| Premises block, Instruction-quality load | `skills/_brainstorm_shared/execution_depth.md` §What each element weighs | Nothing: both are floors, with the same admission at every level. |
+| Instruction-quality load | `skills/_brainstorm_shared/execution_depth.md` §What each element weighs | Nothing: a floor, with the same admission at every level. |
 | `/explore`, `explore_result.py` | `commands/explore.md`, `commands/agents/explore_agents.md` | Nothing. Claims carry `bearing` (relevance to the planner), not weight, and a missed premise costs rework at every level. |
 | `/idea_brainstorm_fanout` | `commands/idea_brainstorm_fanout.md` | Nothing. Generators return candidates, not findings, and nothing converges. |
 | `/architecture_brainstorm_redteam` | `commands/architecture_brainstorm_redteam.md` | The five-lens floor stays. APPROVE needs zero counting design-holes, zero dead-ends and every lens returned; `--auto` stops on a round with no new counting design-hole. A dead-end halts and a taste-fork counts at every level. |

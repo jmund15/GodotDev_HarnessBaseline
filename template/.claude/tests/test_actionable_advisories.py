@@ -1,5 +1,5 @@
-"""S18 proofs for hooks/budget_posture.py, hooks/shell_census.py,
-hooks/run_call_router.py and hooks/running_script_edit_guard.py.
+"""S18 proofs for hooks/budget_posture.py, hooks/shell_census.py
+and hooks/run_call_router.py.
 """
 import io
 import json
@@ -13,19 +13,14 @@ sys.path.insert(0, str(HOOKS))
 import budget_posture as budget
 import shell_census as shells
 import run_call_router as router
-import running_script_edit_guard as running
-from _checkout_root import main_checkout_root
 
 
 def test_main_background_run_has_no_started_line(tmp_path, monkeypatch):
     monkeypatch.setenv('HARNESS_HOOK_STATE_DIR', str(tmp_path))
     monkeypatch.setenv('CLAUDE_CODE_ENTRYPOINT', 'cli')
-    # main's own script, named absolutely: a run from a worktree is routed and carries its route line, which is
-    # not the started line this case is about. The name is one of the router's own long entrypoints, and the path is assembled
-    # as the router assembles it, so this pure proof cites no gate layer's script.
-    gate_name = min(router.ENTRYPOINTS & router.LONG_RUNS)
-    gate = (Path(main_checkout_root(str(HOOKS.parents[1]))) / '.claude' / 'scripts' / (gate_name + '.ps1')).as_posix()
-    payload = {'tool_name': 'Bash', 'session_id': 'main', 'tool_input': {'command': 'pwsh -File ' + gate}}
+    # Assembled from the router's own names, so this pure proof cites no gate layer's script.
+    gate = '.claude/scripts/%s.ps1' % min(router.RUNNERS & router.LONG_RUNS)
+    payload = {'tool_name': 'Bash', 'session_id': 'main', 'tool_input': {'command': 'pwsh -File "%s"' % gate}}
     changed, notes = router.route(payload)
     assert changed['run_in_background'] is True and notes == []
 
@@ -99,14 +94,3 @@ def test_nonspendable_band_emits_without_dispatch(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, 'stdout', out)
     budget.main()
     assert '[budget-posture]' in out.getvalue()
-
-
-def test_powershell_scripts_are_not_corruptible_edit_targets():
-    payload = {'tool_name': 'Edit', 'tool_input': {'file_path': '.claude/scripts/example.ps1'}}
-    assert running.process(payload, scan=lambda: {123: {'ppid': 1, 'cmd': 'pwsh -File example.ps1'}}) is None
-    assert running.is_guarded_script('.claude/scripts/example.sh')
-
-
-if __name__ == '__main__':
-    import pytest
-    sys.exit(pytest.main([__file__, '-q', '-s']))

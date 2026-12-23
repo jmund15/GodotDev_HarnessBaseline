@@ -4,9 +4,8 @@ or the launch reader (`_reach_artifact._named_paths`) finds an artifact in.
 
 The grammar is the oracle. Planted shapes cover each way a command reaches an artifact path (a redirect, `tee`, a
 heredoc, an interpreter's inline write, a relative path from a cwd inside the artifact folder, a quote-split word, a
-launch naming a jobs file); a sample of the machine's recorded Bash calls (`tools/floor_replay.extract`) is judged by
-both and must show zero calls the grammar finds an artifact in that the fast path drops. The sample is a scrubbed capture
-under `fixtures/`; `--live` runs the same judgment over this machine's own transcripts, as an observation.
+launch naming a jobs file); a scrubbed sample of recorded Bash calls under `fixtures/` is judged by both and must show
+zero calls the grammar finds an artifact in that the fast path drops.
 
     python3 .claude/tests/test_post_edit_dispatch_bash_fast_path.py
 """
@@ -68,7 +67,7 @@ def test_the_grammar_finds_an_artifact_in_the_shapes_the_plants_stand_for():
     assert len(found) >= 8, found
 
 
-def test_a_bash_call_that_cannot_reach_an_artifact_path_runs_no_member_but_the_shell_members():
+def test_a_bash_call_that_cannot_reach_an_artifact_path_runs_no_member():
     called = []
     real = ped._invoke
     ped._invoke = lambda *args, **kwargs: called.append(args[0]) or ("ok", {})
@@ -76,7 +75,7 @@ def test_a_bash_call_that_cannot_reach_an_artifact_path_runs_no_member_but_the_s
         for command in NO_WRITES:
             assert not ped.may_write_artifact(payload(command)), command
             assert ped.dispatch(payload(command)) == (0, "", ""), command
-        assert set(called) <= set(ped.SHELL_MEMBERS), called
+        assert not called, called
         ped.dispatch(payload(WRITES[0][0]))
         assert called, "a write to the artifact folder still runs the chain"
     finally:
@@ -103,7 +102,7 @@ def test_a_powershell_call_takes_the_same_decision_as_a_bash_call():
         for command in POWERSHELL_NO_WRITES:
             assert not ped.may_write_artifact(payload(command, tool="PowerShell")), command
             assert ped.dispatch(payload(command, tool="PowerShell")) == (0, "", ""), command
-        assert set(called) <= set(ped.SHELL_MEMBERS), called
+        assert not called, called
         for command in POWERSHELL_WRITES:
             assert ped.may_write_artifact(payload(command, tool="PowerShell")), command
     finally:
@@ -155,30 +154,14 @@ def _judged(calls, raised=None):
 
 
 def test_no_captured_bash_call_the_grammar_finds_an_artifact_in_is_dropped():
-    """A scrubbed slice of recorded Bash calls (`fixtures/fast_path_corpus.jsonl`, cut from the machine's transcripts by
-    `tools/floor_replay.extract`: paths, names and project terms replaced): the fast path drops none the grammar finds
-    an artifact in, and the slice holds both kinds of call, so the case reaches the decision."""
+    """A scrubbed slice of recorded Bash calls (`fixtures/fast_path_corpus.jsonl`: paths, names and project terms
+    replaced): the fast path drops none the grammar finds an artifact in, and the slice holds both kinds of call, so the case reaches the decision."""
     with open(CORPUS, encoding="utf-8") as fh:
         rows = [json.loads(line) for line in fh if line.strip()]
     calls = [(row["command"], row["cwd"]) for row in rows]
     kept, missed, found = _judged(calls)
     assert found >= 5 and len(calls) - kept >= 10, "the slice must hold calls the grammar finds and calls the path drops"
     assert not missed, missed[:5]
-
-
-def observe_live_corpus():
-    """On demand (`--live`): the same judgment over the newest recorded Bash calls of this machine. An observation for a
-    commit message, never part of the routine proof: it reads state outside the proof's own plant."""
-    import floor_replay
-    stores = floor_replay.transcript_stores(os.path.dirname(CLAUDE))
-    calls = floor_replay.extract(stores, newest=int(os.environ.get("FASTPATH_CORPUS_TRANSCRIPTS", "60"))).calls
-    raised = []
-    kept, missed, found = _judged([(call.command, call.cwd or CWD) for call in calls], raised)
-    print("corpus: %d calls, chain kept for %d, skipped %d, grammar found an artifact in %d, missed %d, grammar raised on %d"
-          % (len(calls), kept, len(calls) - kept, found, len(missed), len(raised)))
-    for command in raised[:3]:
-        print("  raised on: " + command)
-    return 1 if missed or raised or not calls else 0
 
 
 def main():
@@ -200,6 +183,4 @@ def main():
 
 
 if __name__ == "__main__":
-    if "--live" in sys.argv[1:]:
-        sys.exit(observe_live_corpus())
     main()

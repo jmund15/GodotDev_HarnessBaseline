@@ -106,23 +106,6 @@ def runnable_namespaces(lines):
     return found
 
 
-def declares_runnable_suite(lines):
-    return bool(runnable_namespaces(lines))
-
-
-def suite_files(directory):
-    """Sorted rel-posix paths under `directory` that declare a runnable [TestSuite]."""
-    found = []
-    for path in sorted(directory.rglob("*.cs")):
-        try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            continue
-        if declares_runnable_suite(lines):
-            found.append(path.relative_to(REPO).as_posix())
-    return found
-
-
 def declared_filters():
     """Suite names the gate actually issues `FullyQualifiedName~Tests.<X>` filters for."""
     names = set()
@@ -156,10 +139,9 @@ def covered_by_filters(qualified_name, filters):
     return any('Tests.Integration.' + segment + '.' in qualified_name + '.' for segment in segments)
 
 
-def find_violations(authored=None):
+def find_violations():
     """Return [(kind, name, detail)] -- kind is 'ungated' (a suite no gate filter selects) or 'uncovered'
-    (a suite file it could not read). `authored` is what `Publication.authored` returns for a merge -- None to
-    judge every suite file."""
+    (a suite file it could not read)."""
     findings = []
     filters = declared_filters()
     tests_root = REPO / tests_root_rel()
@@ -173,8 +155,6 @@ def find_violations(authored=None):
         files = []
         for path in sorted(directory.rglob("*.cs")):
             rel = path.relative_to(REPO).as_posix()
-            if authored is not None and rel not in authored:
-                continue
             try:
                 namespaces = runnable_namespaces(path.read_text(encoding="utf-8").splitlines())
             except (OSError, UnicodeError) as exc:

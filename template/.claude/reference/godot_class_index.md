@@ -1,6 +1,6 @@
-# Godot Class Index — 4.7.1
+# Godot Class Index — 4.8
 
-Generated from the class-reference cache at engine **4.7.1**. 810 classes.
+Generated from the class-reference cache at engine **4.8**. 833 classes.
 
 Discovery layer only — brief descriptions, no member lists. For the verbatim signature, parameters, or description of any member, read `.claude/cache/godot-docs/doc/classes/<Class>.xml` (gitignored; populate with `.claude/scripts/godot_docs_cache.sh`). That XML is the source the official HTML class reference is generated from, so it is first-party P1 evidence.
 
@@ -111,6 +111,22 @@ A sub-tree of many type [AnimationNode]s used for complex animations. Used by [A
 ## AnimationNodeExtension
 Inherits: AnimationNode
 Base class for extending [AnimationRootNode]s from GDScript, C#, or C++.
+
+## AnimationNodeObserver
+Inherits: Resource
+Base class for observer types which relay [AnimationNode] events for a particular [AnimationTree] node.
+
+## AnimationNodeObserverBlendSpace
+Inherits: AnimationNodeObserver
+Observer for events from [AnimationNodeBlendSpace1D] and [AnimationNodeBlendSpace2D] instances.
+
+## AnimationNodeObserverOneShot
+Inherits: AnimationNodeObserver
+Observer for events from [AnimationNodeOneShot] instances.
+
+## AnimationNodeObserverTransition
+Inherits: AnimationNodeObserver
+Observer for events from [AnimationNodeTransition] instances.
 
 ## AnimationNodeOneShot
 Inherits: AnimationNodeSync
@@ -433,6 +449,10 @@ A node that may modify Skeleton3D's bone with associating the two bones.
 ## BoneMap
 Inherits: Resource
 Describes a mapping of bone names for retargeting [Skeleton3D] into common names defined by a [SkeletonProfile].
+
+## BoneSpaceAdjuster3D
+Inherits: SkeletonModifier3D
+Inputs a scale and converts it to the position of a child bone.
 
 ## BoneTwistDisperser3D
 Inherits: SkeletonModifier3D
@@ -1047,6 +1067,14 @@ A variation of a font with additional settings.
 Inherits: Object
 Framebuffer cache manager for Rendering Device based renderers.
 
+## FuzzySearch
+Inherits: RefCounted
+Provides fuzzy string searching and matching capabilities.
+
+## FuzzySearchMatch
+Inherits: RefCounted
+Result returned by [FuzzySearch] containing match information.
+
 ## GDExtension
 Inherits: Resource
 A native library for GDExtension.
@@ -1450,6 +1478,10 @@ Limit bone rotation angular velocity.
 ## Line2D
 Inherits: Node2D
 A 2D polyline that can optionally be textured.
+
+## LineBase3D
+Inherits: GeometryInstance3D
+A base class to draw a 3D line in space.
 
 ## LineEdit
 Inherits: Control
@@ -1863,6 +1895,22 @@ Abstract base class for 2D game objects affected by physics.
 Inherits: CollisionObject3D
 Abstract base class for 3D game objects affected by physics.
 
+## PhysicsCastMotionResult2D
+Inherits: RefCounted
+Stores the result of a shape motion cast query.
+
+## PhysicsCastMotionResult3D
+Inherits: RefCounted
+Stores the result of a shape motion cast query.
+
+## PhysicsCollideShapeResult2D
+Inherits: RefCounted
+Stores the collision points of a shape collision query.
+
+## PhysicsCollideShapeResult3D
+Inherits: RefCounted
+Stores the collision points of a shape collision query.
+
 ## PhysicsDirectBodyState2D
 Inherits: Object
 Provides direct access to a physics body in the [PhysicsServer2D].
@@ -1894,6 +1942,38 @@ Provides direct access to a physics space in the [PhysicsServer3D].
 ## PhysicsDirectSpaceState3DExtension
 Inherits: PhysicsDirectSpaceState3D
 Provides virtual methods that can be overridden to create custom [PhysicsDirectSpaceState3D] implementations.
+
+## PhysicsGetRestInfoResult2D
+Inherits: RefCounted
+Stores the nearest collision information of a shape query.
+
+## PhysicsGetRestInfoResult3D
+Inherits: RefCounted
+Stores the nearest collision information of a shape query.
+
+## PhysicsIntersectPointResult2D
+Inherits: RefCounted
+Stores the results of a point intersection query.
+
+## PhysicsIntersectPointResult3D
+Inherits: RefCounted
+Stores the results of a point intersection query.
+
+## PhysicsIntersectRayResult2D
+Inherits: RefCounted
+Stores the result of a ray intersection query.
+
+## PhysicsIntersectRayResult3D
+Inherits: RefCounted
+Stores the result of a ray intersection query.
+
+## PhysicsIntersectShapeResult2D
+Inherits: RefCounted
+Stores the results of a shape intersection query.
+
+## PhysicsIntersectShapeResult3D
+Inherits: RefCounted
+Stores the results of a shape intersection query.
 
 ## PhysicsMaterial
 Inherits: Resource
@@ -2209,6 +2289,14 @@ A rectangular box for designing UIs.
 Inherits: VisualInstance3D
 Captures its surroundings to create fast, accurate reflections from a given point.
 
+## RegEx
+Inherits: RefCounted
+Class for searching text for patterns using regular expressions.
+
+## RegExMatch
+Inherits: RefCounted
+Contains the results of a [RegEx] search.
+
 ## RemoteTransform2D
 Inherits: Node2D
 RemoteTransform2D pushes its own [Transform2D] to another [Node2D] derived node in the scene.
@@ -2325,6 +2413,10 @@ Imports a glTF, FBX, COLLADA, or Blender 3D scene.
 Inherits: ResourceImporter
 Imports native GLSL shaders (not Godot shaders) as an [RDShaderFile].
 
+## ResourceImporterStreamedTexture
+Inherits: ResourceImporter
+Imports an image as a streaming-capable texture for dynamic mipmap loading.
+
 ## ResourceImporterTexture
 Inherits: ResourceImporter
 Imports an image for use in 2D or 3D rendering.
@@ -2381,6 +2473,10 @@ A 3D physics body that is moved by a physics simulation.
 Inherits: VisualInstance3D
 Editor-only helper for setting up root motion in [AnimationMixer].
 
+## ScenePaint2DEditor
+Inherits: Control
+Class for interacting with the 2D editor's Scene Paint Mode.
+
 ## SceneState
 Inherits: RefCounted
 Provides access to a scene file's information.
@@ -2406,7 +2502,7 @@ Inherits: ConfirmationDialog
 Godot editor's popup dialog for creating new [Script] files.
 
 ## ScriptEditor
-Inherits: PanelContainer
+Inherits: EditorDock
 Godot editor's script editor.
 
 ## ScriptEditorBase
@@ -2558,7 +2654,7 @@ A humanoid [SkeletonProfile] preset.
 
 ## Skin
 Inherits: Resource
-_(no brief description)_
+A list of inverse bind poses and corresponding bones.
 
 ## SkinReference
 Inherits: RefCounted
@@ -2666,7 +2762,7 @@ A 3D physics body that can't be moved by external forces. When moved manually, i
 
 ## StatusIndicator
 Inherits: Node
-Application status indicator (aka notification area icon). Note: Status indicator is implemented on macOS and Windows.
+Application status indicator (also known as notification area icon, or tray icon).
 
 ## StreamPeer
 Inherits: RefCounted
@@ -2699,6 +2795,10 @@ A stream peer that handles TLS connections.
 ## StreamPeerUDS
 Inherits: StreamPeerSocket
 A stream peer that handles UNIX Domain Socket (UDS) connections.
+
+## StreamedTexture2D
+Inherits: Texture2D
+A texture that supports dynamic mipmap streaming for optimized VRAM usage.
 
 ## String
 A built-in type for strings.
@@ -2854,6 +2954,10 @@ Texture-based progress bar. Useful for loading screens and life or stamina bars.
 Inherits: Control
 A control that displays a texture.
 
+## TextureStreaming
+Inherits: Object
+Manages dynamic texture mipmap streaming to optimize VRAM usage.
+
 ## Theme
 Inherits: Resource
 A resource used for styling/skinning [Control]s and [Window]s.
@@ -2865,38 +2969,6 @@ A singleton that provides access to static information about [Theme] resources u
 ## Thread
 Inherits: RefCounted
 A unit of execution in a process.
-
-## TileData
-Inherits: Object
-Settings for a single tile in a [TileSet].
-
-## TileMap
-Inherits: Node2D
-Node for 2D tile-based maps.
-
-## TileMapLayer
-Inherits: Node2D
-Node for 2D tile-based maps.
-
-## TileMapPattern
-Inherits: Resource
-Holds a pattern to be copied from or pasted into [TileMap]s.
-
-## TileSet
-Inherits: Resource
-Tile library for tilemaps.
-
-## TileSetAtlasSource
-Inherits: TileSetSource
-Exposes a 2D atlas texture as a set of tiles for a [TileSet] resource.
-
-## TileSetScenesCollectionSource
-Inherits: TileSetSource
-Exposes a set of scenes as tiles for a [TileSet] resource.
-
-## TileSetSource
-Inherits: Resource
-Exposes a set of tiles for a [TileSet] resource.
 
 ## Time
 Inherits: Object
@@ -2913,6 +2985,10 @@ Class representing a torus [PrimitiveMesh].
 ## TouchScreenButton
 Inherits: Node2D
 Button for touch screen devices for gameplay use.
+
+## Trail3D
+Inherits: LineBase3D
+A node to draw lines behind moving objects.
 
 ## Transform2D
 A 2×3 matrix representing a 2D transformation.
@@ -3072,6 +3148,22 @@ A box-shaped region of 3D space that detects whether it is visible on screen.
 ## VisualInstance3D
 Inherits: Node3D
 Parent of all visual 3D nodes.
+
+## VisualShaderGroup
+Inherits: Resource
+A reusable group of [VisualShaderNode]s similar to a function in programming.
+
+## VisualShaderNodeGroup
+Inherits: VisualShaderNode
+A visual shader node that instances a [VisualShaderGroup].
+
+## VisualShaderNodeGroupInput
+Inherits: VisualShaderNode
+Represents the input ports of a [VisualShaderGroup] within its graph.
+
+## VisualShaderNodeGroupOutput
+Inherits: VisualShaderNode
+Represents the output ports of a [VisualShaderGroup] within its graph.
 
 ## VoxelGI
 Inherits: VisualInstance3D

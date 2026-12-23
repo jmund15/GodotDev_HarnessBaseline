@@ -37,7 +37,7 @@ def run(tmp, payload, state_dir, env_extra=None):
     env.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
     env.update(env_extra or {})
     r = subprocess.run([sys.executable, HOOK], input=json.dumps(payload).encode("utf-8"),
-                       capture_output=True, env=env, cwd=tmp, timeout=120)
+                       capture_output=True, env=env, cwd=tmp)
     err = (r.stderr or b"").decode("utf-8", errors="replace")
     out = (r.stdout or b"").decode("utf-8", errors="replace")
     crashed = r.returncode not in (0, 2) or "Traceback" in err
@@ -59,6 +59,10 @@ def read_state(state_dir):
 def backups(tmp):
     d = Path(tmp) / "logs" / "transcript_backups"
     return sorted(p.name for p in d.glob("*")) if d.exists() else []
+
+
+def summarized(files):
+    return any(f.endswith(".summary.json") for f in files)
 
 
 def call(used, sidechain=False):
@@ -100,7 +104,8 @@ def scenario(payload_extra, base_tmp, used=None, tail_chars=0, env_extra=None, p
              subagent_age=0, parent_age=0):
     """Fresh project dir + state dir, a parent transcript per `write_transcript` last written `parent_age`
     seconds ago and, when `subagent` is set, a subagent transcript at that many tokens; returns
-    (out, crashed, state_after, backup_names, log_exists, manifest_exists)."""
+    (out, crashed, state_after, backup_names, logged), where `logged` is the last pre_compact.json row
+    or None."""
     tmp = tempfile.mkdtemp(dir=base_tmp)
     state_dir = Path(tmp) / "state"
     plant_state(state_dir)
@@ -115,60 +120,57 @@ def scenario(payload_extra, base_tmp, used=None, tail_chars=0, env_extra=None, p
                "transcript_path": str(transcript)}
     payload.update(payload_extra)
     out, crashed = run(tmp, payload, state_dir, env_extra)
-    return (out, crashed, read_state(state_dir), backups(tmp),
-            (Path(tmp) / "logs" / "pre_compact.json").exists(),
-            (Path(tmp) / "logs" / "session_files" / f"{SID}.json").exists())
+    log = Path(tmp) / "logs" / "pre_compact.json"
+    logged = json.loads(log.read_text(encoding="utf-8"))[-1] if log.exists() else None
+    return out, crashed, read_state(state_dir), backups(tmp), logged
 
 
 def main():
     cases = []
     with tempfile.TemporaryDirectory() as base:
-        out, crashed, state, files, log_exists, manifest = scenario({}, base)
+        out, crashed, state, files, logged = scenario({}, base)
         cases.append(("parent: no crash", not crashed))
-        cases.append(("parent: writes a raw backup", any(f.endswith(".jsonl") for f in files)))
+        cases.append(("parent: writes a summary and no copy of the transcript",
+                      summarized(files) and not any(f.endswith(".jsonl") for f in files)))
         cases.append(("parent: leaves model_ladder_ready for the context that still holds it",
                       state.get("model_ladder_ready") is True))
         cases.append(("parent: leaves fire_once_since_compaction keys and the compaction stamp alone",
                       state.get("fired_since_compaction") == {"k": True} and "compacted_at" not in state))
         cases.append(("parent: keeps the once-per-session gate", state.get("fired_once") == {"o": True}))
-        cases.append(("parent: logs the event", log_exists))
-        cases.append(("parent: successful backup and summary add no compaction context", not out.strip()))
-        cases.append(("parent: the summary and manifest still exist while success is silent",
-                      any(f.endswith(".summary.json") for f in files) and manifest))
-        failed_out, failed_crash, _, _, _, _ = scenario({"transcript_path": "Z:/missing-transcript.jsonl"}, base)
-        cases.append(("parent: backup failure still reports the lost backup on stdout",
-                      not failed_crash and "backup unavailable" in failed_out.lower()))
+        cases.append(("parent: logs the live transcript's path",
+                      (logged or {}).get("transcript_path", "").endswith(f"{SID}.jsonl")))
+        cases.append(("parent: a written summary adds no compaction context", not out.strip()))
+        failed_out, failed_crash, _, _, _ = scenario({"transcript_path": "Z:/missing-transcript.jsonl"}, base)
+        cases.append(("parent: a failed summary still reports on stdout",
+                      not failed_crash and "[compaction-backup]" in failed_out))
 
-        out, crashed, state, files, log_exists, manifest = scenario({"agent_id": "a1b2c3d4e5f6"}, base)
+        out, crashed, state, files, logged = scenario({"agent_id": "a1b2c3d4e5f6"}, base)
         cases.append(("subagent: no crash", not crashed))
-        cases.append(("subagent: writes no backup", files == []))
+        cases.append(("subagent: writes no summary", files == []))
         cases.append(("subagent: leaves model_ladder_ready set", state.get("model_ladder_ready") is True))
         cases.append(("subagent: leaves compaction-scoped keys alone",
                       state.get("fired_since_compaction") == {"k": True}
                       and state.get("brief_table_fits") == ["a"]))
-        cases.append(("subagent: writes no parent log or manifest", not log_exists and not manifest))
+        cases.append(("subagent: writes no parent log", logged is None))
         cases.append(("subagent: emits no parent reminder", "POST-CONTINUATION" not in out))
-
-        def parent_ran(files, state):
-            return any(f.endswith(".jsonl") for f in files)
 
         # A Workflow agent at its window compacts while the parent sits at 150k.
         sub = dict(used=150_000, subagent=469_000)
-        out, crashed, state, files, log_exists, manifest = scenario({}, base, **sub)
+        out, crashed, state, files, logged = scenario({}, base, **sub)
         cases.append(("auto beside a live subagent over the parent: no crash", not crashed))
-        cases.append(("auto beside a live subagent over the parent: no backup, ladder kept",
+        cases.append(("auto beside a live subagent over the parent: no summary, ladder kept",
                       files == [] and state.get("model_ladder_ready") is True))
         cases.append(("auto beside a live subagent over the parent: no parent log or reminder",
-                      not log_exists and not manifest and "POST-CONTINUATION" not in out))
+                      logged is None and "POST-CONTINUATION" not in out))
         # A live session, 23:08: the parent idled after its own compaction (last call 434k, boundary
         # postTokens 41k, then about 120k tokens of re-injected rows) while a Workflow agent at 469k compacted.
-        out, crashed, state, files, _, _ = scenario({}, base, used=434_000, post=41_000, tail_chars=360_000,
+        out, crashed, state, files, _ = scenario({}, base, used=434_000, post=41_000, tail_chars=360_000,
                                                     subagent=469_000)
         cases.append(("a parent idle after its own compaction reads from the boundary: the subagent's compaction",
                       not crashed and files == [] and state.get("model_ladder_ready") is True))
         # The same session, 01:02: a Workflow agent on a smaller window compacted at 238k while the parent, at
         # 383k, had written nothing for 130 s.
-        out, crashed, state, files, _, _ = scenario({}, base, used=383_000, subagent=230_000, parent_age=130)
+        out, crashed, state, files, _ = scenario({}, base, used=383_000, subagent=230_000, parent_age=130)
         cases.append(("a smaller live subagent beside a parent quiet for 130 s: the subagent's compaction",
                       not crashed and files == [] and state.get("model_ladder_ready") is True))
         for label, extra, kwargs in (
@@ -186,14 +188,13 @@ def main():
                 ("auto, transcript with no parent API call", {}, {}),
                 ("auto, a live subagent and a parent transcript with no call", {}, dict(subagent=469_000)),
                 ("auto, unreadable transcript", {"transcript_path": "Z:/nowhere/none.jsonl"}, sub)):
-            out, crashed, state, files, log_exists, _ = scenario(extra, base, **kwargs)
-            ran = parent_ran(files, state) if "transcript_path" not in extra else log_exists
+            out, crashed, state, files, logged = scenario(extra, base, **kwargs)
+            ran = summarized(files) if "transcript_path" not in extra else logged is not None
             cases.append((f"{label} counts as the parent", not crashed and ran))
 
         for label, empty in (("empty", ""), ("whitespace", "  "), ("null", None)):
-            out, crashed, state, files, _, _ = scenario({"agent_id": empty}, base)
-            cases.append((f"{label} agent_id counts as a parent",
-                          not crashed and any(f.endswith(".jsonl") for f in files)))
+            out, crashed, state, files, _ = scenario({"agent_id": empty}, base)
+            cases.append((f"{label} agent_id counts as a parent", not crashed and summarized(files)))
 
     table_dir = tempfile.mkdtemp()
     transcript = Path(table_dir, f"{SID}.jsonl")

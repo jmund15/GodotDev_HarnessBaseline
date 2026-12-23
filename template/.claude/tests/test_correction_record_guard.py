@@ -173,8 +173,7 @@ def test_the_real_dispatcher_denies_the_hand_record_and_passes_a_loaded_one(tmp_
     payload = json.dumps({"tool_name": "Bash", "session_id": "wired001", "tool_input": {"command": RECORD}})
 
     def run():
-        proc = subprocess.run([sys.executable, DISPATCH], input=payload, capture_output=True, text=True,
-                              timeout=120, encoding="utf-8", env=env)
+        proc = subprocess.run([sys.executable, DISPATCH], input=payload, capture_output=True, text=True, encoding="utf-8", env=env)
         assert proc.returncode in (0, 2), proc.stderr
         return (json.loads(proc.stdout).get("hookSpecificOutput") or {}).get("permissionDecision") if proc.stdout else None
 
@@ -323,22 +322,3 @@ def test_a_relay_of_the_sessions_request_is_not_the_dispatch(state, tmp_path):
     transcripts = native_job(tmp_path, ["python3 x.py"])
     write_transcript(transcripts["agent_transcript"], relay, native_prompt(["python3 x.py"]))
     assert verdict(RECORD, state, **transcripts)[0] == "deny"
-
-
-def test_a_load_in_the_calls_checkout_admits_the_record(state, tmp_path, monkeypatch):
-    """A session started in P and run from B: the pass's load carries B's `SKILL.md` digest (an exact Read in
-    that checkout), so a record call whose cwd is B is admitted; the env checkout's differing copy is not read."""
-    p, b = tmp_path / "P", tmp_path / "B"
-    for root, body in ((p, "P codify body\n"), (b, "B codify body\n")):
-        skill = root / ".claude" / "skills" / "codify" / "SKILL.md"
-        skill.parent.mkdir(parents=True)
-        skill.write_text(body, encoding="utf-8")
-    import _compaction_record
-    monkeypatch.setenv("HARNESS_HOOK_STATE_DIR", state)
-    _hook_state.mark_skill_in_context(SID, "codify",
-                                      digest=_compaction_record.skill_file_digest("codify", str(b)))
-    payload = {"tool_name": "Bash", "session_id": SID, "cwd": str(b), "tool_input": {"command": RECORD}}
-    env = dict(os.environ, HARNESS_HOOK_STATE_DIR=state, CLAUDE_PROJECT_DIR=str(p))
-    code, _out, err, output = _hook_call.call(HOOK, payload, env=env)
-    assert code == 0, err
-    assert (output or {}).get("permissionDecision") is None, (output or {}).get("permissionDecisionReason")

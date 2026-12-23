@@ -7,6 +7,7 @@ module nobody imports.
 
     python3 -m pytest .claude/tests/test_module_closure.py
 """
+import json
 import sys
 from pathlib import Path
 
@@ -134,3 +135,44 @@ def test_the_gate_code_set_follows_a_static_guards_module_level_imports(tmp_path
     deps = _gate_code.dependencies(_gate_tree(tmp_path))
     assert deps is not None
     assert ".claude/hooks/guard_entry.py" in deps and ".claude/hooks/_guard_helper.py" in deps
+
+
+def test_the_gate_code_set_is_read_from_the_entrypoints_own_lines(tmp_path):
+    """A planted tree's set is exactly what its entrypoints load, so no list names a layer's file."""
+    import _gate_code
+
+    def write(rel, text, mode="w"):
+        path = tmp_path / ".claude" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, mode, encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+
+    # Keys are stems: the names are this tree's fixture data, never a citation of a shipped script.
+    loads = {"verify": ". (Join-Path $PSScriptRoot 'Left.ps1')\n$tool = Join-Path $PSScriptRoot '../tools/Tool.py'\n",
+             "run_test_suite": "$pins = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.pin.ps1' -File)\n",
+             "Left": "$deep = Join-Path $PSScriptRoot 'Deep.ps1'\n",
+             "regression_gate": "$scripts = $PSScriptRoot\n. (Join-Path $scripts 'Right.ps1')\n"}
+    entrypoints = [name + ".ps1" for name in _gate_code.ENTRYPOINTS]
+    for name in entrypoints + ["Left.ps1", "Deep.ps1", "Right.ps1", "Loose.ps1", "Planted.pin.ps1"]:
+        write("scripts/" + name, loads.get(name[:-4], "# planted: names no script\n"))
+    for name, body in (("Tool.py", "import Helper\n"), ("Helper.py", "from extra import thing\n"),
+                       ("extra.py", "thing = 1\n")):
+        write("tools/" + name, body)
+    # `Loose.ps1` is loaded by no entrypoint; `_gate_code.py` is the owner module the gate launches.
+    assert _gate_code.dependencies(tmp_path) == (
+        {".claude/scripts/" + name for name in entrypoints + ["Left.ps1", "Deep.ps1", "Right.ps1", "Planted.pin.ps1"]}
+        | {".claude/tools/" + name for name in ("Tool.py", "Helper.py", "extra.py")}
+        | {".claude/hooks/_gate_code.py"})
+
+    # The guards a gate script runs from its own table and the project's `gate_guards` are code the gate runs.
+    write("scripts/PlantedGuards.ps1", "$guards = [ordered]@{\n    nullstrip = 'table_guard.py'\n}\n")
+    write("scripts/" + entrypoints[0], ". (Join-Path $PSScriptRoot 'PlantedGuards.ps1')\n", "a")
+    write("hooks/table_guard.py", "x = 1\n")
+    write("skills/project_subsystems/adaptation.json",
+          json.dumps({"gate_guards": json.dumps({"planted": "planted_guard.py"})}))
+    # A branch that adds a project guard holds the file in its own tree, not in the tree walked: it stays in the set,
+    # so a consumer that hashes the set fails on it.
+    assert {".claude/hooks/table_guard.py", ".claude/hooks/planted_guard.py"} <= _gate_code.dependencies(tmp_path)
+
+    write("scripts/Right.ps1", ". (Join-Path $PSScriptRoot 'Gone.ps1')\n")
+    assert _gate_code.dependencies(tmp_path) is None  # a load of a file the tree lacks reads unknown

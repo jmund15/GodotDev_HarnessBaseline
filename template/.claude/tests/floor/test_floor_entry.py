@@ -14,10 +14,11 @@ from pathlib import Path
 
 import pytest
 
-import foreground_wait_guard
 import pre_bash_dispatch
 from case import bash, decide
 from conftest import CLAUDE, git, write
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hooks"))
+import _hook_entry  # noqa: E402
 
 FLOOR_MODULES = {
     # module -> (a call its matcher selects, a call it does not select or None when it selects every shell call)
@@ -38,9 +39,12 @@ def tree(tmp_path_factory):
 def spawn(tree, payload, raw=None):
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "BASH_ENV", "PYTHONSTARTUP")}
     env["CLAUDE_PROJECT_DIR"] = str(tree.parent)
+    guard_temp = tree.parent / "guard_temp"  # a case's repository is no throwaway clone under the guard's temp dir
+    guard_temp.mkdir(exist_ok=True)
+    env.update(TEMP=str(guard_temp), TMP=str(guard_temp), TMPDIR=str(guard_temp))
     text = raw if raw is not None else json.dumps(payload)
     done = subprocess.run([sys.executable, str(tree / "hooks" / "pre_bash.py")], input=text, capture_output=True,
-                          text=True, env=env, cwd=str(tree.parent), timeout=60)
+                          text=True, env=env, cwd=str(tree.parent))
     assert done.returncode == 0, "CRASH exit %s: %s" % (done.returncode, done.stderr)
     out = done.stdout.strip()
     if not out:
@@ -157,14 +161,14 @@ def _pre_tool_use():
 
 def test_the_entry_is_registered_for_every_tool_the_floor_judges():
     rows = [entry for entry in _pre_tool_use()
-            if any("hooks/pre_bash.py" in hook.get("command", "") for hook in entry.get("hooks", []))]
+            if any("hooks/pre_bash.py" in _hook_entry.line(hook) for hook in entry.get("hooks", []))]
     assert len(rows) == 1
     assert set(rows[0]["matcher"].split("|")) == {"Bash", "PowerShell", "Monitor", "TaskStop"}
 
 
 def test_no_floor_member_runs_twice():
     """kill_guard and the dispatcher run only through the entry, so no call is judged twice."""
-    commands = [hook.get("command", "") for entry in _pre_tool_use() for hook in entry.get("hooks", [])]
+    commands = [_hook_entry.line(hook) for entry in _pre_tool_use() for hook in entry.get("hooks", [])]
     for name in ("kill_guard.py", "dangerous_shell_guard.py", "pre_bash_dispatch.py"):
         assert not any(name in command for command in commands), name
 
@@ -173,9 +177,9 @@ def test_no_floor_member_runs_twice():
 def test_a_floor_check_that_raises_denies_its_call(monkeypatch, tmp_path):
     import dangerous_shell_guard
 
-    def boom(_payload):
+    def boom(*_args, **_kwargs):
         raise RuntimeError("planted fault")
-    monkeypatch.setattr(dangerous_shell_guard, "check", boom)
+    monkeypatch.setattr(dangerous_shell_guard, "verdict", boom)
     got = bash("ls", tmp_path)
     assert got.denied and "dangerous_shell_guard" in got.reason
 
@@ -248,11 +252,6 @@ def test_a_json_deny_carries_no_rewrite_or_context_and_gives_back_once_keys(monk
     assert "updatedInput" not in hso and "additionalContext" not in hso and given, (hso, given)
 
 
-def test_the_commit_fold_rewrite_does_not_ride_on_a_later_floor_deny(plant):
-    hso = _decision_output("git add -- README.md && git commit -q -m x && rm -rf /c/Users/planted_important", plant)
-    assert hso.get("permissionDecision") == "deny" and "updatedInput" not in hso, hso
-
-
 class _Mover(_Member):
     """A member that changes the process directory, as the `.tres` guards do to read the repository a commit targets."""
 
@@ -296,7 +295,7 @@ def test_a_taskstop_runs_the_stop_check_alone(monkeypatch):
 def test_a_decision_whose_git_reads_run_out_of_time_denies(monkeypatch, plant):
     """The client treats a hook it kills on timeout as a non-blocking error, so the floor ends its own git reads
     first and denies the call they left unjudged."""
-    command = "git commit -q --allow-empty -m x"
+    command = "git checkout -- ."  # a main-checkout discard reads `git status` to decide
     assert not bash(command, plant).denied
     monkeypatch.setattr(pre_bash_dispatch, "BUDGET_S", 0.0)
     got = bash(command, plant)
@@ -344,19 +343,14 @@ def test_monitor_and_other_tools_pass_the_destructive_checks_as_in_v1(plant):
 ], ids=["grep-r", "find-xargs-grep", "pwsh-recurse", "monitor-grep-r", "git-grep", "quoted-mention", "past-cut",
         "under-cut"])
 def test_the_helpers_judge_through_the_entry(tmp_path, tool, command, kind):
+    (tmp_path / ".git").mkdir()  # the grep guard refuses a walk of a main checkout
+    (tmp_path / ".claude").mkdir()
     assert bash(command, tmp_path, tool=tool).kind == kind
 
 
-def test_the_path_repair_rewrites_through_the_entry_and_keeps_backslashes(tmp_path):
-    command = "git show origin/main:README.md | grep 'a" + "\\" * 2 + "b'"
-    got = bash(command, tmp_path)
-    assert got.kind == "rewrite" and got.updated["command"] == "MSYS_NO_PATHCONV=1 " + command
-
-
-def test_the_stop_check_runs_beside_the_destructive_check_and_the_rewriter_runs_last():
+def test_the_stop_check_runs_beside_the_destructive_check():
     order = [module.__name__ for module, _argv in pre_bash_dispatch.HOOKS]
     assert order.index("kill_guard") == order.index("dangerous_shell_guard") + 1
-    assert order[-1] == "bash_backslash_fidelity"
 
 
 def test_a_cd_compound_of_reads_is_allowed_through_the_floor(tmp_path):
@@ -373,12 +367,3 @@ def test_a_deny_in_the_same_call_beats_the_cd_approvers_allow(tmp_path):
 def test_a_cd_compound_is_allowed_through_the_spawned_entry(tree, tmp_path):
     verdict, reason = spawn(tree, shell("cd %s && git log --oneline -3" % tmp_path.as_posix(), tmp_path))
     assert verdict == "allow" and "Auto-approved" in reason
-
-
-def test_a_native_delegates_long_foreground_wait_is_clamped_through_the_floor(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_HOOK_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")
-    payload = {"tool_name": "Bash", "tool_input": {"command": "make build", "timeout": 600000}, "cwd": str(tmp_path),
-               "session_id": "floorh01", "agent_id": "agent-wf"}
-    updated = decide(payload).updated
-    assert updated["timeout"] == foreground_wait_guard.SUBAGENT_WAIT_MS and updated.get("command") == "make build"

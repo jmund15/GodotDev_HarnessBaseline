@@ -56,7 +56,7 @@ python3 .claude/tools/session_digest.py --list 8
    shell with no end notice, a detached job) and the checkout's dirty and ahead counts, each
    verified on disk or in the process list before it is called hung: a finished job nobody consumed looks the same.
    The default and `--handoff` runs move the running sidecar jobs of a session with no live host into this
-   session's hook state and print `Adopted <n> running job(s)` with their labels. The session watcher
+   session's job index and print `Adopted <n> running job(s)` with their labels. The session watcher
    (`watch_records.py --session --wake`) then wakes this session when each one ends. A session with a live host
    keeps its jobs, and a job that already ended stays with the old session: read its result from its record.
 5. **Friction to avoid** — denials and errors that recur on the same path.

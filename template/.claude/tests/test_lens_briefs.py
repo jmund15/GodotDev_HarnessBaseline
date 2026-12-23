@@ -509,8 +509,8 @@ def fix_history_checks():
               rows.get("tools/missing_tool.py", {}).get("unresolved") is True
               and "fixes" not in rows.get("tools/missing_tool.py", {}), repr(rows))
         check("a write-set test file is never counted", not any("tests/" in path for path in rows), repr(rows))
-        check("with no census reading recorded, a row's listing is unknown, never `false`",
-              census in rows and rows[census].get("listed") is None and "no census reading" in text, repr(rows))
+        check("a file the most-fixed list lacks reads `listed: false`",
+              census in rows and rows[census].get("listed") is False, repr(rows))
     with tempfile.TemporaryDirectory() as tmp:
         ci = ".github/workflows/main_check.yml"
         _outcome, text, _out = fix_brief(Path(tmp), FIX_JOB_MAP.replace("`tools/lens.py`", f"`{ci}`"), "plan")

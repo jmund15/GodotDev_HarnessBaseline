@@ -89,8 +89,14 @@ def publish(rows, report_path, output_path, *, result=None, errors=()):
 
 
 def complete_record(record, *, root=REPO, capture=None):
-    record = Path(record)
     text = dispatch_result.final_message_of(capture or (str(record) + '.out'))
+    checked = complete_text(text, record, root=root)
+    return 0 if checked['verification']['status'] == 'pass' else 1
+
+
+def complete_text(text, record, *, root=REPO):
+    """Check the claims `text` holds against `root` and write `<record>.post_check.json` and `.claims.json`."""
+    record = Path(record)
     rows, errors = source_rows(record.stem, text)
     report_path, output = str(record) + '.post_check.json', str(record) + '.claims.json'
     for row in rows:
@@ -104,8 +110,7 @@ def complete_record(record, *, root=REPO, capture=None):
         source = str(record) + '.claims.input.json'
         post_check._write(source, {'claims': checker_rows(rows)})
         post_check.main(['claims', '--result', source, '--root', str(root), '--out', report_path])
-    checked = publish(rows, report_path, output, result=text, errors=errors)
-    return 0 if checked['verification']['status'] == 'pass' else 1
+    return publish(rows, report_path, output, result=text, errors=errors)
 
 
 def main():

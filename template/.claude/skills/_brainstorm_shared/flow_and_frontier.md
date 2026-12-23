@@ -1,10 +1,5 @@
 # Phase cardinality, decision frontier, interview rounds (§7–§9)
 
-> Detail body of the brainstorming shared surface, read at the step named in [`common.md`](common.md).
-> Section numbers are stable across the split; a § cited here that is not in this file is mapped to its file by the `common.md` index.
-
----
-
 ## §7. Workflow phase cardinality
 
 The three brainstorming phases (`/idea_brainstorm` → `/architecture_brainstorm` → plan production + impl) generally fan **forward**:

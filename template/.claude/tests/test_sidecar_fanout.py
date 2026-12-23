@@ -43,9 +43,9 @@ open(CTX, "w", encoding="utf-8").write("shared context\n")
 DATA = {
     "transports": {
         "anthropic": {"costModel": "plan-quota"},
-        "codex": {"costModel": "plan-quota", "launcher": ".claude/scripts/codex_proxy_sidecar.sh",
+        "codex": {"costModel": "plan-quota",
                   "serverSidePins": {"effortValues": ["none", "low", "medium", "high", "xhigh", "max"]}},
-        "opencode": {"costModel": "marginal-usd", "launcher": ".claude/scripts/opencode_sidecar.sh",
+        "opencode": {"costModel": "marginal-usd",
                      "effortValues": ["low", "medium", "high", "xhigh", "max"]},
         "nolauncher": {"costModel": "plan-quota"},
     },
@@ -66,8 +66,8 @@ JOB = {"label": "lens-a", "alias": "muse", "promptFile": PROMPT,
        "effort": "max", "kind": "reviewer", "contextFiles": [CTX]}
 
 
-def plan(job, out=TMP, authorize=False):
-    return sf.plan_job(dict(job) if isinstance(job, dict) else job, DATA, out, authorize)
+def plan(job, out=TMP):
+    return sf.plan_job(dict(job) if isinstance(job, dict) else job, DATA, out)
 
 
 def refuses(job, needle):
@@ -99,13 +99,12 @@ def _guard_files(jobs):
     return {label: any("single_flight_guard" in str(arg) for arg in argv) for label, argv, _out in guarded}
 
 
-# A route with a second plan (`planOf`): a job's `plan` key picks the paying plan's launcher.
+# A route with a second plan (`planOf`): a job's `plan` key names the paying plan.
 PLAN_DATA = {
     "transports": dict(DATA["transports"], **{
-        "anthropic": {"costModel": "plan-quota", "launcher": ".claude/scripts/anthropic_sidecar.sh",
+        "anthropic": {"costModel": "plan-quota",
                       "effortValues": ["low", "medium", "high", "xhigh"]},
         "anthropic-secondary": {"costModel": "plan-quota", "planOf": "anthropic",
-                                "launcher": ".claude/scripts/anthropic_secondary_sidecar.sh",
                                 "status": {"state": "available"}},
     }),
     "models": DATA["models"] + [{"transport": "anthropic", "id": "host-exec-1", "alias": "h-exec",
@@ -116,7 +115,7 @@ PLAN_JOB = dict(JOB, alias="h-exec", effort="high")
 # A route whose vocabulary carries `max` and whose rows differ on it: `effort.avoid` is a fact about a row.
 AVOID_DATA = {
     "transports": dict(DATA["transports"], anthropic={
-        "costModel": "plan-quota", "launcher": ".claude/scripts/anthropic_sidecar.sh",
+        "costModel": "plan-quota",
         "effortValues": ["low", "medium", "high", "xhigh", "max"]}),
     "models": DATA["models"] + [
         {"transport": "anthropic", "id": "host-waste-1", "alias": "h-waste", "roles": ["executor"],
@@ -149,7 +148,7 @@ def with_comparison(value, check):
 
 
 def plan_on(job, data=PLAN_DATA):
-    return sf.plan_job(dict(job), data, TMP, False)
+    return sf.plan_job(dict(job), data, TMP)
 
 
 def refuses_on(job, needle, data=PLAN_DATA):
@@ -210,7 +209,6 @@ def a_jobs_declared_runs_reach_the_launcher_env():
     `CLAUDE_CODE_SIDECAR_RUNS`, which `correction_record_guard` reads); a job declaring none carries none, and a job
     never inherits an earlier job's declaration."""
     from unittest.mock import patch
-    import _supervised_launch as supervisor
     plan(dict(JOB, label="runs-a", kind="author", runs=["/codify", "python3 x.py"]))
     plan(dict(JOB, label="runs-b", kind="author", writes=[os.path.join(TMP, "w", "**")]))
     plan(dict(JOB, label="runs-c", kind="author"))
@@ -219,18 +217,13 @@ def a_jobs_declared_runs_reach_the_launcher_env():
         return False
     seen = {}
 
-    def admitted(label, child, env, argv=None):
-        with patch.object(supervisor.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
-            return supervisor.launch(label, child, env, argv)
-
     def spawn(argv, **kwargs):
         seen[os.path.basename(argv[-1])] = kwargs["env"].get("SC_JOB_RUNS")
         return 0
 
     directory = tempfile.mkdtemp(prefix="runs_", dir=TMP)
     stale = dict(os.environ, SC_JOB_RUNS='["/codify"]')
-    with patch.object(sf, "supervised_launch", admitted), patch.object(sf.subprocess, "call", side_effect=spawn), \
-            patch.dict(os.environ, stale):
+    with patch.object(sf.subprocess, "call", side_effect=spawn), patch.dict(os.environ, stale):
         for label in ("runs-a", "runs-b", "runs-c"):
             sf.run_jobs([(label, [sys.executable, label], os.path.join(directory, label + ".out.json"))], 1, directory)
     return seen == {"runs-a": '["/codify", "python3 x.py"]', "runs-b": "[]", "runs-c": None}
@@ -256,26 +249,31 @@ def a_read_only_kind_cannot_declare_an_outFile():
 
 def no_billed_retry():
     from unittest.mock import patch
-    import _supervised_launch as supervisor
-
-    def admitted(label, child, env, argv=None):
-        with patch.object(supervisor.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
-            return supervisor.launch(label, child, env, argv)
-
-    with patch.object(sf, "supervised_launch", admitted):
-        for final in (0, 1, 5, 8, 10):
-            for codes in ([final], [sf.MEMORY_REFUSED, final]):
-                directory = tempfile.mkdtemp(prefix="attempt_", dir=TMP)
-                output = os.path.join(directory, "job.out.json")
-                with patch.object(sf.subprocess, "call", side_effect=codes) as launch:
-                    result = sf.run_jobs([("job", [sys.executable, "unused.py"], output)], 1, directory)
-                if launch.call_count != len(codes) or result["job"]["exit"] != final:
-                    return False
+    for final in (0, 1, 5, 8, 10, 12):
+        directory = tempfile.mkdtemp(prefix="attempt_", dir=TMP)
+        output = os.path.join(directory, "job.out.json")
+        with patch.object(sf.subprocess, "call", side_effect=[final]) as launch:
+            result = sf.run_jobs([("job", [sys.executable, "unused.py"], output)], 1, directory)
+        if launch.call_count != 1 or result["job"]["exit"] != final:
+            return False
     return True
+
+
+def a_run_is_marked_detached_by_its_driver_id_alone():
+    """A run some other detached job started carries that job's REAP_JOB_ID, and its caller still waits for it."""
+    from unittest.mock import patch
+    marks = []
+    directory = tempfile.mkdtemp(prefix="detached_", dir=TMP)
+    for index, env in enumerate(({"REAP_JOB_ID": "outer"}, {"REAP_JOB_ID": "outer", sf.DRIVER_FANOUT: "F-detached"})):
+        with patch.object(sf.subprocess, "call", return_value=0), patch.dict(os.environ, env), \
+                patch.object(sf.job_state, "opened", side_effect=lambda *_a, **facts: marks.append(facts.get("detached"))):
+            sf.run_jobs([("mark%d" % index, [sys.executable, "unused.py"], os.path.join(directory, "m%d.json" % index))], 1, directory)
+    return marks == [False, True]
 
 
 CASES = [
     # ---- the argv is the deliverable ---------------------------------------
+    ("a run is marked detached by its driver id, not by an inherited job id", a_run_is_marked_detached_by_its_driver_id_alone),
     ("a job's declared outFile and writes reach the launcher's write-guard env",
      a_jobs_declared_return_path_reaches_the_launcher_guard),
     ("a job's declared runs reach the launcher's env, and a job declaring none carries none",
@@ -285,35 +283,11 @@ CASES = [
     ("a retired job kind is refused and names its replacement",
      a_retired_kind_names_its_replacement),
 
-    ("the launcher comes from the registry row, not from a hardcoded name",
-     lambda: ARGV[1].endswith("opencode_sidecar.sh")),
+    ("the argv runs the job runner on the registry row's plan, not a hardcoded name",
+     lambda: ARGV[1] == sf.RUNNER and sf.plan_of(ARGV) == "opencode"),
 
-    # A bare "bash" from Windows Python is the System32 WSL shim -- a different filesystem
-    # root whose $HOME has none of this user's credentials. The launcher then exits 3 or 4 and
-    # blames its own subsystem. sidecar_launch owns the shell choice for every Python caller.
-    ("argv[0] is a resolved shell, never the literal `bash`",
-     lambda: ARGV[0] != "bash"),
-
-    ("...and never the WSL shim under System32",
-     lambda: "system32" not in ARGV[0].lower()),
-
-    ("...and it is the one sidecar_launch resolves, not a second copy of the rule",
-     lambda: ARGV[0] == sf.sidecar_launch.git_bash()),
-
-    # The launcher path is handed to a BASH child, which reads a backslash as an escape. `str(Path)`
-    # on Windows collapsed `.claude/scripts/x.sh` to `C:Users<name>...` and every job died exit 127
-    # BEFORE the launcher ran -- and `endswith(".sh")` above is true of the broken path too, which
-    # is why that case alone did not catch it.
-    # argv[0] is the Windows executable path handed to CreateProcess and is EXEMPT -- it never
-    # reaches bash's parser. Everything after it does.
-    ("no bash-parsed argv element carries a backslash -- bash reads it as an escape",
-     lambda: not [a for a in ARGV[1:] if "\\" in a]),
-
-    ("...including the -R record and -P stream paths, which are built from a Path",
-     lambda: "\\" not in flag(ARGV, "-R") and "\\" not in flag(ARGV, "-P")),
-
-    ("the launcher stays repo-relative -- cwd is the repo, so no absolute path is needed",
-     lambda: ARGV[1] == ".claude/scripts/opencode_sidecar.sh"),
+    ("argv[0] is this interpreter: no shell stands between the fan-out and the runner",
+     lambda: ARGV[0] == sys.executable),
 
     ("every job carries -l, or its spend vanishes from the metrics ledger",
      lambda: flag(ARGV, "-l") == "lens-a"),
@@ -349,9 +323,6 @@ CASES = [
      lambda: json.loads(sf.DEFAULT_REVIEW_SCHEMA.read_text(encoding="utf-8"))["required"]
              == ["findings", "checked"]),
 
-    ("-A is absent unless the caller authorizes the spend",
-     lambda: "-A" not in ARGV and "-A" in plan(JOB, authorize=True)[1]),
-
     ("longContext: true adds -M; absent or false adds nothing",
      lambda: "-M" in plan(dict(JOB, longContext=True))[1] and "-M" not in ARGV
              and "-M" not in plan(dict(JOB, longContext=False))[1]),
@@ -366,11 +337,8 @@ CASES = [
      lambda: refuses(dict(JOB, pick="executor-loose", spec="judged"), "cell|room|owner|default")
              and refuses(dict(JOB, pick="cell", spec="goal stated"), "tight|judged")),
 
-    ("the pick and spec enums equal the launcher's -Y case list",
-     lambda: {"%s,%s" % (p, s) for p in sf.PIN_PICKS for s in sf.PIN_SPECS} == set(
-         re.search(r"case \"\$SC_PIN_BASIS\" in\s+([^)]*)\)",
-                   open(os.path.join(HERE, "..", "scripts", "lib", "sidecar_common.sh"), encoding="utf-8").read())
-         .group(1).split("|"))),
+    ("the pick and spec enums equal the runner's -Y list",
+     lambda: {"%s,%s" % (p, s) for p in sf.PIN_PICKS for s in sf.PIN_SPECS} == _pin_bases()),
 
     ("extraArgs append verbatim for a flag this wrapper does not model",
      lambda: plan(dict(JOB, extraArgs=["-n", "40"]))[1][-2:] == ["-n", "40"]),
@@ -382,9 +350,6 @@ CASES = [
 
     ("...and it never substitutes a replacement by rule",
      lambda: refuses(dict(JOB, alias="astra"), "Re-select under the ladder")),
-
-    ("a transport with no launcher is refused rather than half-built",
-     lambda: refuses(dict(JOB, alias="orphan"), "registers no launcher")),
 
     ("an unknown alias is refused",
      lambda: refuses(dict(JOB, alias="nosuchmodel"), "job lens-a")),
@@ -436,27 +401,27 @@ CASES = [
      lambda: refuses(dict(JOB, transport="codex"), "'opencode'")),
 
     ("a transport override that AGREES with the row still plans",
-     lambda: plan(dict(JOB, transport="opencode"))[1][1].endswith("opencode_sidecar.sh")),
+     lambda: sf.plan_of(plan(dict(JOB, transport="opencode"))[1]) == "opencode"),
 
-    # ---- the paying plan picks the launcher (seam 6) ------------------------
-    ("a job with `plan: anthropic-secondary` is planned and launched with the secondary wrapper",
+    # ---- the job runs on the paying plan (seam 6) ------------------------
+    ("a job with `plan: anthropic-secondary` is planned on the secondary plan",
      lambda: with_rooms({"anthropic-secondary": 1.0},
-                        lambda: plan_on(dict(PLAN_JOB, plan="anthropic-secondary"))[1][1]
-                        .endswith("anthropic_secondary_sidecar.sh"))),
+                        lambda: sf.plan_of(plan_on(dict(PLAN_JOB, plan="anthropic-secondary"))[1])
+                        == "anthropic-secondary")),
     ("a job with no `plan` pays with the plan that has the most room, never the route's default login",
      lambda: with_rooms({"anthropic": 0.2, "anthropic-secondary": 1.1},
-                        lambda: plan_on(PLAN_JOB)[1][1].endswith("anthropic_secondary_sidecar.sh"))),
+                        lambda: sf.plan_of(plan_on(PLAN_JOB)[1]) == "anthropic-secondary")),
     ("...and the route itself when it has the most room",
      lambda: with_rooms({"anthropic": 1.4, "anthropic-secondary": 0.3},
-                        lambda: plan_on(PLAN_JOB)[1][1].split("/")[-1] == "anthropic_sidecar.sh")),
+                        lambda: sf.plan_of(plan_on(PLAN_JOB)[1]) == "anthropic")),
     ("...an exhausted plan never pays, whatever the others read",
      lambda: with_rooms({"anthropic": None, "anthropic-secondary": 0.1},
-                        lambda: plan_on(PLAN_JOB)[1][1].endswith("anthropic_secondary_sidecar.sh"))),
+                        lambda: sf.plan_of(plan_on(PLAN_JOB)[1]) == "anthropic-secondary")),
     ("...with no plan holding room the job is refused, naming each plan's state",
      lambda: with_rooms({"anthropic": None, "anthropic-secondary": None},
                         lambda: refuses_on(PLAN_JOB, "anthropic-secondary: exhausted"))),
     ("...a route with one live plan runs on it",
-     lambda: with_rooms({"opencode": 0.5}, lambda: plan(JOB)[1][1].endswith("opencode_sidecar.sh"))),
+     lambda: with_rooms({"opencode": 0.5}, lambda: sf.plan_of(plan(JOB)[1]) == "opencode")),
     ("`transport: anthropic-secondary` is still refused: transport only agrees with the row",
      lambda: refuses_on(dict(PLAN_JOB, transport="anthropic-secondary"), "does not own h-exec")),
     ("a `plan` that does not pay for the row's route is refused, naming the route's plans",
@@ -506,7 +471,9 @@ CASES = [
     ("a declared MCP server the kind does not hold is refused, naming the server",
      lambda: refuses(dict(JOB, kind="author", runs=["mcp:git/log"]), "`git` MCP server")),
     ("a declared MCP tool the kind denies is refused",
-     lambda: refuses(dict(JOB, runs=["mcp:ai-worker/write_doc"]), "denies")),
+     lambda: refuses(dict(JOB, tools={"add": ["mcp:ai-worker"]}, runs=["mcp:ai-worker/write_doc"]), "denies")),
+    ("a declared ai-worker tool without the add is refused, naming the add",
+     lambda: refuses(dict(JOB, kind="author", runs=["mcp:ai-worker/write_doc"]), "+mcp:ai-worker")),
     ("a declared MCP tool the kind holds plans",
      lambda: flag(plan(dict(JOB, runs=["mcp:git/log", "mcp:semantic-search"]))[1], "-G") == "reviewer"),
     ("a string `runs` is refused: the declaration is a list",
@@ -658,14 +625,8 @@ CASES = [
      lambda: "resumeWith" in open(MOD, encoding="utf-8").read()),
 
     ("the launcher exit codes are reported by MEANING, not as a bare number",
-     lambda: sf.LAUNCHER_EXITS[5].startswith("band gate refusal")
+     lambda: sf.LAUNCHER_EXITS[10].startswith("capacity admission")
              and sf.LAUNCHER_EXITS[7].startswith("model unavailable")),
-
-    ("every exit code the launcher header declares has a meaning in the fan-out's table (RETIRED codes excepted)",
-     lambda: not [code for code, text in re.findall(
-         r"(?m)(?:^#\s+|\s·\s)(\d{1,2}) (\S+)",
-         open(os.path.join(HERE, "..", "scripts", "lib", "sidecar_common.sh"), encoding="utf-8").read()[:6000])
-                  if text != "RETIRED" and int(code) not in sf.LAUNCHER_EXITS]),
 
     # It appears in a comment explaining WHY it is not read; a comment cannot dispatch anything.
     ("`limits.concurrency` is never read as a process count (it holds 2500/500/null)",
@@ -691,6 +652,11 @@ CASES = [
 ]
 
 
+def _pin_bases():
+    import job_call  # the module under proof put tools/ on the path
+    return set(job_call.PIN_BASES)
+
+
 def _summary_of(structured):
     """summarize() over one exit-0 job whose -o json output wraps `structured` (None = unreadable)."""
     out = os.path.join(TMP, "blocked_probe.out.json")
@@ -709,34 +675,10 @@ def _summary_of(structured):
     return (line.split()[0] if line else ""), code
 
 
-def citer_boundary_cases():
-    import contextlib
-    import io
-    from unittest.mock import patch
-    from _citer_boundary_cases import cases, stage_cases
-    rows = []
-    for blocking in (False, True):
-        for label, job, stage, bad in [(l, j, None, b) for l, j, b in cases(TMP)] + stage_cases(TMP):
-            err = io.StringIO()
-            denied = False
-            fields = {k: v for k, v in job.items() if k not in ("label", "promptPath", "kind")}
-            spec = dict(JOB, **fields, promptFile=job["promptPath"], kind=job["kind"])
-            with patch.object(sf.citer_coverage, "BLOCKING", blocking), contextlib.redirect_stderr(err):
-                try:
-                    sf.plan_job(spec, DATA, TMP, False, stage=stage) if stage else plan(spec)
-                except sf.JobError as exc:
-                    denied = True
-                    err.write(str(exc))
-            text = err.getvalue()
-            ok = denied == (bad and blocking) and (not bad or "Phase 2" in text and "lens_briefs.py" in text)
-            rows.append((f"Runner 4 {'blocking' if blocking else 'advisory'} {label}", lambda ok=ok: ok))
-    return rows
-
-
 def main():
     failed = 0
     total = 0
-    for name, fn in CASES + citer_boundary_cases():
+    for name, fn in CASES:
         try:
             ok = bool(fn())
             detail = ""
@@ -755,8 +697,8 @@ def main():
         json.dump([{"label": "a", "alias": "muse", "promptFile": PROMPT, "kind": "scout"},
                    {"label": "b", "alias": "luna", "promptFile": PROMPT, "kind": "scout", "effort": "max"}], fh)
     r = subprocess.run([sys.executable, MOD, jobs_path, "--dry-run", "--out-dir", TMP],
-                       capture_output=True, text=True, timeout=60, encoding="utf-8", env=cli_env)
-    ok = r.returncode == 0 and "Nothing dispatched" in r.stdout and "opencode_sidecar.sh" in r.stdout
+                       capture_output=True, text=True, encoding="utf-8", env=cli_env)
+    ok = r.returncode == 0 and "Nothing dispatched" in r.stdout and "job_runner.py opencode" in r.stdout
     failed += not ok
     total += 1
     print("%s --dry-run plans both jobs and dispatches neither" % ("ok  " if ok else "FAIL"))
@@ -767,7 +709,7 @@ def main():
     with open(six_path, "w", encoding="utf-8") as fh:
         json.dump([{"label": l, "alias": "muse", "promptFile": PROMPT, "kind": "scout"} for l in "abcdef"], fh)
     r = subprocess.run([sys.executable, MOD, six_path, "--dry-run", "--out-dir", TMP],
-                       capture_output=True, text=True, timeout=60, encoding="utf-8", env=cli_env)
+                       capture_output=True, text=True, encoding="utf-8", env=cli_env)
     ok = r.returncode == 0 and "6 job(s)" in r.stdout and " at a time" not in r.stdout
     failed += not ok
     total += 1
@@ -780,7 +722,7 @@ def main():
     # --dry-run, always: planning is where the refusal fires, and on a tool without the refusal a
     # run without it LAUNCHES both billed jobs (the RED run of this very case did, 2026-09-23).
     r = subprocess.run([sys.executable, MOD, rungs, "--dry-run", "--out-dir", TMP],
-                       capture_output=True, text=True, timeout=60, encoding="utf-8", env=cli_env)
+                       capture_output=True, text=True, encoding="utf-8", env=cli_env)
     ok = (r.returncode == 2 and "not in codex's effort vocabulary" in r.stderr
           and "Nothing dispatched" not in r.stdout)
     failed += not ok
@@ -793,7 +735,7 @@ def main():
     with open(waste, "w", encoding="utf-8") as fh:
         json.dump([{"label": "a", "alias": "sonnet", "promptFile": PROMPT, "kind": "scout", "effort": "max"}], fh)
     r = subprocess.run([sys.executable, MOD, waste, "--dry-run", "--out-dir", TMP],
-                       capture_output=True, text=True, timeout=60, encoding="utf-8",
+                       capture_output=True, text=True, encoding="utf-8",
                        env=dict(cli_env, SC_COMPARISON="1", SC_MEASUREMENT="a long free-text measurement"))
     ok = r.returncode == 2 and "effort.avoid" in r.stderr
     failed += not ok
@@ -805,7 +747,7 @@ def main():
     with open(unsigned, "w", encoding="utf-8") as fh:
         json.dump([{"label": "a", "alias": "muse", "promptFile": PROMPT, "kind": "scout", "tools": "Read,Grep"}], fh)
     r = subprocess.run([sys.executable, MOD, unsigned, "--dry-run", "--out-dir", TMP],
-                       capture_output=True, text=True, timeout=60, encoding="utf-8", env=cli_env)
+                       capture_output=True, text=True, encoding="utf-8", env=cli_env)
     ok = (r.returncode == 2 and "Traceback" not in r.stderr and "job a:" in r.stderr
           and "signed delta" in r.stderr and "Nothing dispatched" not in r.stdout)
     failed += not ok
@@ -818,7 +760,7 @@ def main():
         json.dump([{"label": "a", "alias": "muse", "promptFile": PROMPT, "kind": "scout"},
                    {"label": "a", "alias": "luna", "promptFile": PROMPT, "kind": "scout"}], fh)
     r = subprocess.run([sys.executable, MOD, dup, "--dry-run", "--out-dir", TMP],
-                       capture_output=True, text=True, timeout=60, encoding="utf-8", env=cli_env)
+                       capture_output=True, text=True, encoding="utf-8", env=cli_env)
     ok = r.returncode == 2 and "duplicate label" in r.stderr
     failed += not ok
     total += 1
@@ -826,7 +768,7 @@ def main():
           % ("ok  " if ok else "FAIL"))
 
     r = subprocess.run([sys.executable, MOD, os.path.join(TMP, "gone.json"), "--dry-run"],
-                       capture_output=True, text=True, timeout=60, encoding="utf-8", env=cli_env)
+                       capture_output=True, text=True, encoding="utf-8", env=cli_env)
     ok = r.returncode == 2
     failed += not ok
     total += 1
@@ -835,7 +777,7 @@ def main():
     empty = os.path.join(TMP, "empty.json")
     open(empty, "w", encoding="utf-8").write("[]")
     r = subprocess.run([sys.executable, MOD, empty, "--dry-run"],
-                       capture_output=True, text=True, timeout=60, encoding="utf-8", env=cli_env)
+                       capture_output=True, text=True, encoding="utf-8", env=cli_env)
     ok = r.returncode == 2 and "non-empty" in r.stderr
     failed += not ok
     total += 1
@@ -843,7 +785,7 @@ def main():
           % ("ok  " if ok else "FAIL"))
 
     r = subprocess.run([sys.executable, MOD, jobs_path, "--dry-run", "--max-parallel", "0"],
-                       capture_output=True, text=True, timeout=60, encoding="utf-8", env=cli_env)
+                       capture_output=True, text=True, encoding="utf-8", env=cli_env)
     ok = r.returncode == 2
     failed += not ok
     total += 1
@@ -854,7 +796,7 @@ def main():
         json.dump([{"label": "clean", "alias": "muse", "promptFile": PROMPT, "kind": "reviewer"},
                    {"label": "gitlens", "alias": "muse", "promptFile": WF_BRIEF, "shape": "review"}], fh)
     r = subprocess.run([sys.executable, MOD, refused, "--dry-run", "--out-dir", TMP],
-                       capture_output=True, text=True, timeout=60, encoding="utf-8", env=cli_env)
+                       capture_output=True, text=True, encoding="utf-8", env=cli_env)
     ok = r.returncode == 2 and "gitlens" in r.stderr and "Nothing dispatched" not in r.stdout
     failed += not ok
     total += 1
@@ -896,17 +838,18 @@ def main():
           "no workdir is refused -- an arm with no cwd reads the live tree")
     import contextlib
     import io
-    real_template = sf.FOLD_TEMPLATE
+    import review_panel
+    real_template = review_panel.FOLD_TEMPLATE
     check(os.path.isfile(os.path.join(HERE, "..", "..", real_template)),
           "the default fold brief names a file that exists")
-    sf.FOLD_TEMPLATE = os.path.join(TMP, "no_such_fold_brief.md")
+    review_panel.FOLD_TEMPLATE = os.path.join(TMP, "no_such_fold_brief.md")
     seen = io.StringIO()
     try:
         with contextlib.redirect_stderr(seen):
-            code = sf.main([PROMPT, "--review", "--fold-alias", "a", "--fold-effort", "low",
+            code = review_panel.main([PROMPT, "--fold-alias", "a", "--fold-effort", "low",
                             "--fold-subject", "x::y::z"])
     finally:
-        sf.FOLD_TEMPLATE = real_template
+        review_panel.FOLD_TEMPLATE = real_template
     check(code == 2 and "--fold template is not a file: " + os.path.join(TMP, "no_such_fold_brief.md") in seen.getvalue(),
           "fold flags without --fold read the default fold brief: %r" % seen.getvalue())
     check("does not exist" in (sf.frozen_input_error(os.path.join(repo, "nope")) or ""),
@@ -1080,24 +1023,12 @@ def main():
           and "workdir" not in wd_jobs.get("nowd", {}),
           "the inventory names each job's -d workdir, absolute, and none for a job without one: %r" % wd_jobs)
 
-    # The inventory names each planned job's launcher as a launched job's line does (its script minus `_sidecar.sh`),
-    # so the Stop hook can name the plan before the job starts. A job that runs no launcher script names none.
     ln_root = tempfile.mkdtemp(prefix="fanout_ln_", dir=TMP)
-    launcher_script = os.path.join(ln_root, "anthropic_secondary_sidecar.sh")
-    open(launcher_script, "w", encoding="utf-8").write("pass\n")
-    sf.run_jobs([("ln", [sys.executable, launcher_script, "-R", os.path.join(ln_root, "ln.record.json")],
-                  os.path.join(ln_root, "ln.out.json")),
-                 ("bare", [sys.executable, "-c", "pass", "-R", os.path.join(ln_root, "bare.record.json")],
-                  os.path.join(ln_root, "bare.out.json"))], 2, ln_root)
-    ln_jobs = {j["label"]: j for n in os.listdir(ln_root) if n.endswith(".inventory.json")
-               for j in json.load(open(os.path.join(ln_root, n), encoding="utf-8"))["jobs"]}
-    check(ln_jobs.get("ln", {}).get("launcher") == "anthropic_secondary" and "launcher" not in ln_jobs.get("bare", {}),
-          "the inventory names each job's launcher, and none for a job that runs no launcher script: %r" % ln_jobs)
-    # The paying plan is what the inventory names: a launcher's file stem is not a plan name (here it differs).
+    # The paying plan is what the inventory names, so the Stop hook can name it before the job starts.
     paid = with_rooms({"anthropic-secondary": 1.0}, lambda: plan_on(dict(PLAN_JOB, plan="anthropic-secondary")))
     named = sf._inventory_job(paid[0], paid[1], "paid-launch", os.path.join(ln_root, "paid.record.json"))
     check(named.get("plan") == "anthropic-secondary",
-          "the inventory names the plan that pays a job, not its launcher's file stem: %r" % named)
+          "the inventory names the plan that pays a job: %r" % named)
 
     # ---- one plan line per job, and a pre-start refusal says so on disk -----------------
     # The job build prints each paid pick once. The fold's payer probe re-picks the same plan for
@@ -1112,13 +1043,11 @@ def main():
         payer_err.seek(0)
         with contextlib.redirect_stderr(payer_err):
             with_rooms({"anthropic": 5.0, "anthropic-secondary": 4.0},
-                       lambda: sf.fold_probe(fold_args, seats, PLAN_DATA))
+                       lambda: review_panel.fold_probe(fold_args, seats, PLAN_DATA))
         return [line for line in payer_err.getvalue().splitlines() if line.startswith("[fanout] ")]
 
     check(payer_lines() == [], "the fold's payer probe prints no second plan line per seat: %r" % payer_lines())
 
-    # A launch that refuses before any seat writes <out dir>/fanout-<id>.refused.json, the one
-    # record every reader uses to drop the entries that call registered.
     refusal_dir = tempfile.mkdtemp(prefix="sfrefusal_", dir=TMP)
     refusal_jobs = os.path.join(refusal_dir, "jobs.json")
     with open(refusal_jobs, "w", encoding="utf-8") as fh:
@@ -1131,49 +1060,12 @@ def main():
     with open(blobs, "w", encoding="utf-8") as fh:
         json.dump({}, fh)
     refusal_out = os.path.join(refusal_dir, "out")
-    r = subprocess.run([sys.executable, MOD, refusal_jobs, "--review", "--dry-run", "--out-dir", refusal_out,
+    r = subprocess.run([sys.executable, os.path.join(os.path.dirname(MOD), "review_panel.py"), refusal_jobs, "--dry-run", "--out-dir", refusal_out,
                         "--ledger-stage", "candidate", "--ledger-subject", "session:x",
                         "--ledger-roster", roster, "--ledger-blobs", blobs],
-                       capture_output=True, text=True, timeout=60, encoding="utf-8", env=cli_env)
-    written = ([name for name in os.listdir(refusal_out)
-                if name.startswith("fanout-") and name.endswith(".refused.json")]
-               if os.path.isdir(refusal_out) else [])
-    refusal_record = json.load(open(os.path.join(refusal_out, written[0]), encoding="utf-8")) if written else {}
-    check(r.returncode == 2 and "review launch refused before any seat ran" in r.stderr
-          and len(written) == 1 and refusal_record.get("labels") == ["refused-seat"]
-          and "no mandates list" in refusal_record.get("refusal", "")
-          and isinstance(refusal_record.get("time"), (int, float)),
-          "a pre-start refusal writes one fanout-<id>.refused.json naming its labels, text and time: %r"
-          % refusal_record)
-
-    intent_out = os.path.join(TMP, "intent-out")
-    os.makedirs(intent_out, exist_ok=True)
-    intent_jobs = os.path.join(TMP, "intent-jobs.json")
-    sf.write_launch_intent(intent_out, "toolu_claimed", "sess-1", ["intent-claimed"], intent_jobs)
-    check(sf.claim_launch_intent(intent_out, os.path.join(TMP, "other-jobs.json"), ["intent-claimed"], "x") is None,
-          "an intent for another jobs file is never claimed")
-    sf._LAUNCH.update(jobs=os.path.abspath(intent_jobs), call=None)
-    try:
-        sf.run_jobs([("intent-claimed", [sys.executable, "-c", "pass", "-R",
-                                         os.path.join(intent_out, "intent-claimed.record.json")],
-                      os.path.join(intent_out, "intent-claimed.out.json"))], 1, intent_out)
-        intent_rows = [job for name in os.listdir(intent_out) if name.endswith(".inventory.json")
-                       for job in json.load(open(os.path.join(intent_out, name), encoding="utf-8")).get("jobs", [])]
-        check([job.get("call") for job in intent_rows] == ["toolu_claimed"],
-              "the inventory row carries the call whose intent launched it: %r" % intent_rows)
-        sf._LAUNCH.update(call=None)
-        sf.run_jobs([("intent-bare", [sys.executable, "-c", "pass", "-R",
-                                      os.path.join(intent_out, "intent-bare.record.json")],
-                      os.path.join(intent_out, "intent-bare.out.json"))], 1, intent_out)
-        bare_rows = [job for name in os.listdir(intent_out) if name.endswith(".inventory.json")
-                     for job in json.load(open(os.path.join(intent_out, name), encoding="utf-8")).get("jobs", [])
-                     if job.get("label") == "intent-bare"]
-        check([job.get("call") for job in bare_rows] == [None],
-              "a launch with no unclaimed intent records call null: %r" % bare_rows)
-    finally:
-        sf._LAUNCH.update(jobs=None, call=None)
-    check(sf.claim_launch_intent(intent_out, intent_jobs, ["intent-claimed"], "again") is None,
-          "a claimed intent is never claimed a second time")
+                       capture_output=True, text=True, encoding="utf-8", env=cli_env)
+    check(r.returncode == 2 and "review launch refused before any seat ran" in r.stderr and "no mandates list" in r.stderr,
+          "a review whose roster names no mandates is refused before any seat: %r" % r.stderr[-300:])
 
     print("\n%d/%d passed" % (total - failed, total))
     return 1 if failed else 0

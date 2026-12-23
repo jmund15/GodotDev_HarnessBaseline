@@ -1,7 +1,6 @@
 # Existing-doc check (§1)
 
-> Detail body of the brainstorming shared surface, read at the step named in [`common.md`](common.md).
-> Section numbers are stable across the split; a § cited here that is not in this file is mapped to its file by the `common.md` index.
+> §7 and §8, cited below, are in [`flow_and_frontier.md`](flow_and_frontier.md).
 
 ---
 

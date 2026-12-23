@@ -53,7 +53,7 @@ def run(payload, ladder=True, cwd=None, project_dir=None, skill=True, spawned=Fa
         payload = dict(payload, cwd=cwd)
     if spawned:
         r = checked_run([sys.executable, HOOK], input=json.dumps(payload),
-                        capture_output=True, text=True, timeout=60, env=env, cwd=cwd)
+                        capture_output=True, text=True, env=env, cwd=cwd)
     else:
         # The hook's `main()` in this process (`_hook_call.call`); `spawned=True` starts it as a command.
         code, stdout, stderr, _ = _hook_call.call(HOOK, payload, env=env, cwd=cwd)
@@ -294,8 +294,7 @@ def test_the_embedded_slice_asks_the_payloads_session_not_the_process_env():
            "CLAUDE_CODE_TRANSPORT": "anthropic", "HARNESS_MODEL_REGISTRY": planted,
            "CLAUDE_CODE_SESSION_ID": "envsid01"}
     with patch.dict(os.environ, env), patch.object(sidecar_fanout, "plan_load", lambda data=None: {}):
-        assert _hook_state.mark_ladder_slice("envsid01", ["executor"],
-                                             digest=_hook_state.ladder_text_digest(ladder))
+        assert _hook_state.mark_ladder_slice("envsid01", ["executor"])
         _hook_state.mark_skill_in_context("paysid01", "orchestration")
         reason, fault = gate.doctrine_check({"session_id": "paysid01", "cwd": root},
                                             tiers=lambda: ["executor"], embed_slice=True)
@@ -422,7 +421,7 @@ def main():
     ]
     for label, source in helper_cases:
         try:
-            checked_run([sys.executable, "-c", source], capture_output=True, text=True, timeout=60)
+            checked_run([sys.executable, "-c", source], capture_output=True, text=True)
             ok = False
         except RuntimeError:
             ok = True

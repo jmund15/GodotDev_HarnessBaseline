@@ -5,6 +5,7 @@ logs/
 .claude/hooks/hook_debug.log
 .claude/scheduled_tasks.lock
 .claude/worktrees/
+/.agents/
 .claude/.cache/
 .claude/cache/
 .claude/tmp/

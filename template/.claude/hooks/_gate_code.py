@@ -1,22 +1,18 @@
 #!/usr/bin/env python3
 """The one owner of the code a gate run executes.
 
-Two consumers read it, so the set is derived once, here, from the gate's own source:
-- `hooks/run_call_router.py` imports `dependencies()` to decide whether a linked worktree's gate call runs the
-  branch's own copy of the entrypoint;
-- `scripts/TreeDigest.ps1`'s `Get-GateIdentity` runs this file as a CLI (`python3 _gate_code.py --root <checkout>
-  [--project-root <repo>]`, one repo-relative path per line, exit 1 and no list when the set cannot be read) and hashes
-  what it prints.
+`scripts/TreeDigest.ps1`'s `Get-GateIdentity` runs this file as a CLI (`python3 _gate_code.py --root <checkout>
+[--project-root <repo>]`, one repo-relative path per line, exit 1 and no list when the set cannot be read) and hashes
+what it prints.
 
-The set is every routed entrypoint, every code file their own `Join-Path` lines name (a dot-source or a launch,
+The set is every entrypoint, every code file their own `Join-Path` lines name (a dot-source or a launch,
 `../hooks` and `../tools` included), a `.pin.ps1` folder filter, the checkout-local imports of every Python file in
 the set (followed transitively through the one import walk, `_import_closure.closure`, so a gate hook's helper
 is code the gate runs too), the guards `StaticGuards.ps1` runs from its own table, the project's `gate_guards`
 guards, and this file, which the gate launches to compute the set. Nothing here is a list of another layer's files:
 the graph is read from the text at call time.
 
-A file whose text the walk needs and cannot read answers `None`: the route then keeps main's copy and the identity is
-unknown, which never matches. A file the set merely names (a guard, this module) is kept without a read, because a
+A file whose text the walk needs and cannot read answers `None`: the identity is then unknown, which never matches. A file the set merely names (a guard, this module) is kept without a read, because a
 branch that ADDS one holds it in its own tree while the reference tree used for the walk does not; a consumer that
 hashes the set fails on it instead.
 """
@@ -134,7 +130,7 @@ def dependencies(root, project_root=None):
         return None
     seen |= set(guards)
     # Every Python file the set names contributes its checkout-local imports. A guard the reference tree lacks
-    # stays in `seen` unread, so a branch that ADDS one still routes to its own copy; a guard that is present is
+    # stays in `seen` unread, so a branch that ADDS one keeps it in the set; a guard that is present is
     # walked like any other gate module.
     try:
         walked = closure([rel[len(CLAUDE_DIR):] for rel in seen if rel.endswith('.py')], claude, skip_unreadable=True)

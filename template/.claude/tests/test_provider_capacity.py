@@ -93,7 +93,7 @@ def main():
             },
         },
         "models": [
-            {"transport": "anthropic", "gate": {"minBand": "Surplus"}},
+            {"transport": "anthropic"},
             {"transport": "deepseek", "gate": {"minBalanceUSD": 1.0}},
             {"transport": "opencode", "gate": {"minBalanceUSD": 0.0}},
         ],
@@ -687,38 +687,8 @@ def main():
                   "limits the account",
                   Path.home() in default_cache.parents and Path(pc.ROOT) not in default_cache.parents))
     # ---- the launcher's gate fields ---------------------------------------
-    # host_band_fields reduces a reading to the band the launcher's floor gate decides on: the
-    # routing window's band and pressure, a spent allowance read as Hot, and the floor comparison
-    # answered in the same read. capacity_fields reduces the amount gate's six fields.
-    band_fields = pc.host_band_fields
+    # capacity_fields reduces the amount gate's six fields.
     amount_fields = pc.capacity_fields
-    cases.append(("host band: the routing band and its pressure pass a Surplus floor",
-                  band_fields(quota("available", band="On pace"), "Surplus") ==
-                  {"status": "available", "band": "On pace", "pressure": 0.5, "satisfies": 0}))
-    cases.append(("host band: the same reading is below a Hot floor",
-                  band_fields(quota("available", band="On pace"), "Hot") ==
-                  {"status": "available", "band": "On pace", "pressure": 0.5, "satisfies": 1}))
-    cases.append(("host band: a required name the roster lacks is invalid",
-                  band_fields(quota("available"), "Lukewarm") ==
-                  {"status": "available", "band": "On pace", "pressure": 0.5, "satisfies": 2}))
-    cases.append(("host band: an empty floor is invalid",
-                  band_fields(quota("available"), "") ==
-                  {"status": "available", "band": "On pace", "pressure": 0.5, "satisfies": 2}))
-    cases.append(("host band: a spent allowance reads Hot/spent",
-                  band_fields(quota("exhausted"), "Surplus") ==
-                  {"status": "exhausted", "band": "Hot", "pressure": "spent", "satisfies": 0}))
-    cases.append(("host band: a dispatch floor reads Hot/dispatch-floor",
-                  band_fields(quota("dispatch-floor"), "Surplus") ==
-                  {"status": "dispatch-floor", "band": "Hot", "pressure": "dispatch-floor", "satisfies": 0}))
-    cases.append(("host band: an unreadable reading names no band and no comparison",
-                  band_fields(quota("rate-limited"), "Surplus") ==
-                  {"status": "rate-limited", "band": "On pace", "pressure": 0.5, "satisfies": ""}))
-    routing = quota("available", band="On pace")
-    routing["quota"].update(routingBand="Ahead", routingWindow="thirty_day")
-    routing["quota"]["windows"].append({"name": "thirty_day", "pressure": 0.1})
-    routing_band = band_fields(routing, "Surplus")
-    cases.append(("host band: the routing window's own pressure is the one read",
-                  [routing_band["band"], routing_band["pressure"]] == ["Ahead", 0.1]))
     cases.append(("capacity fields: an available plan-quota window",
                   amount_fields(quota("available")) ==
                   {"status": "available", "band": "On pace", "amount": "", "source": "live", "unreadable": 0,
@@ -749,7 +719,7 @@ def main():
 
     # A refused argument exits 2 and prints the shape it accepts and one call that works, like every
     # measured tool.
-    for argv in (["host-band"], ["--bogus"]):
+    for argv in (["--bogus"],):
         err = io.StringIO()
         try:
             with contextlib.redirect_stderr(err):

@@ -4,14 +4,14 @@ disable-model-invocation: true
 
 # `metrics_report.py` — report forms and how to read them
 
-Read when a report is the work: a cost question, a ladder or pin proposal, a panel-seat review, a rating-debt question. Rating and archiving are [`../orchestration_metrics.md`](../orchestration_metrics.md); `metrics_report.py` has no recording flag and never writes the archive, its shards or the verdict file. The one file a report form writes on its own is `--archive-summary`'s `.claude/orchestration_candidates.json`; `--rollup --json PATH` also writes the machine form to the named path.
+Read when a report is the work: a cost question, a ladder or pin proposal, a panel-seat review. Rating and archiving are [`../orchestration_metrics.md`](../orchestration_metrics.md); `metrics_report.py` has no recording flag and never writes the archive or its shards. The one file a report form writes on its own is `--archive-summary`'s `.claude/orchestration_candidates.json`; `--rollup --json PATH` also writes the machine form to the named path.
 
 | Form | Reports |
 |---|---|
-| (no flag), `--session <id\|dir>` | This session's dispatches with the pending ratings merged in, as `--archive` would archive them |
+| (no flag), `--session <id\|dir>` | This session's dispatches, as the archive holds them or `--archive` would write them |
 | `--sidecar-all` | The global sidecar ledger, unlabeled legacy rows included; a spend report |
 | `--all-time` | Every session's Workflow runs in this project plus the global sidecar ledger, delegation only, never the account's usage page |
-| `--archive-summary` | The archive rolled up across sessions: the model x effort table, the model x role tier readout, task totals, the unrated-by-reason counts, the panel-yield line and the over-pin candidates |
+| `--archive-summary` | The archive rolled up across sessions: the model x effort table, the model x role tier readout, task totals, the panel-yield line and the over-pin candidates |
 | `--run <runId>` | One Workflow run's per-seat cache write, cache read, output and input-equivalent, with the consolidator on its own row |
 | `--rollup [--json PATH]` | The whole session priced: orchestrator `O`, every dispatch attempt `D<n>`, proofs `P`, totals `T`, waste `X` |
 | `--job-time <jsonl>...` | Each job stream's or transcript's wall time split into model turns versus each tool category |
@@ -29,9 +29,9 @@ Workflow cost is normalized to base-input-token equivalents: output x5, cache-wr
 
 Every report prints the panel-yield line: `UNCOVERED` for each not-reached mandate, and each mandate with zero unique findings across its reached merged-seat window (`PANEL_YIELD_WINDOW`, `tools/orchestration_metrics.py`). That line is the trigger to re-open the seat map that merges it. A run of the retired `review-fanout` engine also prints a `Seat overlap` line, and the yield line names a seat key with no unique finding in its recent runs; both read the engine journal and need no rating, and only runs already on disk have one. A review seat's row gains `ledger_join` (`joined`, `absent` or `unreadable`); a joined row carries `author_model`, `domain` and `review_stage`. An absent or unreadable join is unknown, not zero (`tools/review_ledger.py`).
 
-## Why a row is unrated
+## What an outcome says
 
-`--archive-summary` names the unrated rows it can explain, by reason, read at collection and never stored (`orchestration_metrics.unrated_reason`, `UNRATED_REASONS`): `sidecar` (rate it with `--rate`), `panel-seat` (a review lens seat, needs `--mandates`), `engine-step` (a review engine's Merge, Verify or Fold stage, never hand-rated), `not-completed`, `no-effort`, `sampled-out` (reported separately) and `session-never-rated` (no row in that session or run was rated). A row in a session that was rated and otherwise rateable names no reason: it is plain rating debt.
+`clean` means nobody marked a completed job wrong. It is not a checked pass, so read a failure share as a floor. `unrated` is a job that did not complete, or an older row nobody rated. A panel line counts only the seats a rating gave `mandates`.
 
 ## Over-pin candidates: advisory, not a new default
 

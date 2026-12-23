@@ -39,7 +39,7 @@ def run(url):
     env = dict(os.environ, DEEPSEEK_BALANCE_URL=url, PROVIDER_CAPACITY_TOKEN=FAKE_BEARER,
                PYTHONIOENCODING="utf-8")
     result = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True,
-                            encoding="utf-8", errors="replace", env=env, timeout=20)
+                            encoding="utf-8", errors="replace", env=env)
     try:
         payload = json.loads(result.stdout)
     except Exception:

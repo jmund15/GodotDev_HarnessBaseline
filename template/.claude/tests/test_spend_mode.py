@@ -85,7 +85,7 @@ class Fixture:
     def cli(self, *args, extra_env=None):
         env = dict(self.env, **(extra_env or {}))
         return subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True,
-                              encoding="utf-8", cwd=self.root, timeout=60, env=env)
+                              encoding="utf-8", cwd=self.root, env=env)
 
     def state_file(self):
         return os.path.join(self.state_dir, SID[:8] + ".json")

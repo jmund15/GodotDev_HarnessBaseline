@@ -108,7 +108,7 @@ class Fixture:
     def run(self, *argv):
         proc = subprocess.run([sys.executable, str(REPO / ".claude" / "tools" / "semantic_search_idle_install.py"),
                                "--home", str(self.home), *argv],
-                              capture_output=True, text=True, encoding="utf-8", timeout=300)
+                              capture_output=True, text=True, encoding="utf-8")
         return proc
 
     def cleanup(self):
@@ -295,11 +295,11 @@ class InstallerProof(unittest.TestCase):
         self.install()
         command = self.fx.paths.check_command()
         env = {**os.environ, "USERPROFILE": str(self.fx.home), "HOME": str(self.fx.home)}
-        proc = subprocess.run(command, shell=True, capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
+        proc = subprocess.run(command, shell=True, capture_output=True, text=True, encoding="utf-8", env=env)
         self.assertEqual(proc.stdout, "", "healthy: the SessionStart checker must stay silent")
 
         inst.write_json_atomic(self.fx.plugin_root / ".mcp.json", {"mcpServers": {"semantic-search": STOCK_ENTRY}})
-        proc = subprocess.run(command, shell=True, capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
+        proc = subprocess.run(command, shell=True, capture_output=True, text=True, encoding="utf-8", env=env)
         self.assertEqual(proc.returncode, 1)
         self.assertIn("reverted", proc.stdout, proc.stdout)
         self.assertEqual(proc.stdout.count("\n"), 1, f"one warning line, got: {proc.stdout!r}")
@@ -380,10 +380,10 @@ class ConfigDirProof(unittest.TestCase):
 
     def test_23_the_registered_command_checks_its_own_login(self):
         self.assertEqual(self.fx.run("--install", "--config-dir", str(self.login)).returncode, 0)
-        proc = subprocess.run(self.command(), shell=True, capture_output=True, text=True, encoding="utf-8", timeout=60)
+        proc = subprocess.run(self.command(), shell=True, capture_output=True, text=True, encoding="utf-8")
         self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
         inst.write_json_atomic(self.login / ".claude.json", {"mcpServers": {"semantic-search": STOCK_ENTRY}})
-        proc = subprocess.run(self.command(), shell=True, capture_output=True, text=True, encoding="utf-8", timeout=60)
+        proc = subprocess.run(self.command(), shell=True, capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("duplicate user-scope MCP registration", proc.stdout,
                       "a non-default login's user config is <config-dir>/.claude.json")

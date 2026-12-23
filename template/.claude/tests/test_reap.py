@@ -12,13 +12,14 @@ only on processes this proof starts, so other work on the machine changes no ver
 Nothing here stops a process it did not start.
 Run: python3 .claude/tests/test_reap.py
 """
-import atexit, io, json, os, re, shutil, subprocess, sys, tempfile, time, types
+import atexit, contextlib, io, json, os, re, shutil, subprocess, sys, tempfile, time, types
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
+import job_state  # noqa: E402
 import reap  # noqa: E402
 import model_registry  # noqa: E402
 import _platform_skip  # noqa: E402
@@ -64,6 +65,22 @@ def last_ledger_row():
         return json.loads(open(reap.LEDGER, encoding="utf-8").read().splitlines()[-1])
     except (OSError, IndexError, ValueError):
         return {}
+
+
+@contextlib.contextmanager
+def job_in_index(folder, session, pid):
+    """One running job: `session`'s index line, and a journal naming `pid` as of now."""
+    record = os.path.join(folder, "job-%d.record.json" % pid)
+    index = os.path.join(HOOK_STATE, "%s.jobs.jsonl" % session)
+    with open(record + ".journal.jsonl", "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": "started",
+                             "launchId": "L", "pid": pid, "winpid": pid}) + "\n")
+    with open(index, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"open": "run", "id": "L#1", "launch": "L", "record": record}) + "\n")
+    try:
+        yield
+    finally:
+        os.unlink(index)
 
 
 def row(pid, ppid, name, cmd, start="2026-09-15 14:00:00"):
@@ -223,34 +240,28 @@ def main():
     rc, killed, out = run(["901", "--why", "x"], table())
     ck("a peer session's identical daemon is denied (not ours)", rc == 2 and killed == [] and "NOT OWNED" in out, out[-300:])
 
-    # 3. an orphan: parent gone, ownership proven through its dispatch record's parentSessionId
+    # 3. an orphan whose environment reads nothing: the job's journal names its pid, and the index that holds its
+    #    line names the session.
     with tempfile.TemporaryDirectory() as td:
-        recp = os.path.join(td, "ARM-T5-OPUS-r1.daemon.record.json")
-        json.dump({"parentSessionId": SID}, open(recp, "w", encoding="utf-8"))
-        orphan = row(300, 7777, "bash.exe", f"bash anthropic_sidecar.sh -m haiku -R {recp} -l daemon:ARM-T5-OPUS-r1")
-        rc, killed, out = run(["300", "--reason", "orphan", "--why", "parent daemon killed"], table([orphan]))
-        ck("an orphan whose record names this session is ours: killed", rc == 0 and killed == [300], out[-300:])
-        json.dump({"parentSessionId": "someone-else"}, open(recp, "w", encoding="utf-8"))
-        rc, killed, out = run(["300", "--reason", "orphan", "--why", "x"], table([orphan]))
-        ck("... and denied when the record names another session", rc == 2 and killed == [], out[-300:])
-
-    # 3b. the -R path is any path the launcher was given, not one ending in ".record.json"
-    #     (2026-09-18: every real dispatch used -R .../rec_arch.json, so the record proof never ran)
-    with tempfile.TemporaryDirectory() as td:
-        plain = os.path.join(td, "rec_arch.json")
-        json.dump({"parentSessionId": SID}, open(plain, "w", encoding="utf-8"))
-        ck("the -R matcher accepts a path that does not end in .record.json",
-           reap.RECORD_RE.search(f"bash codex_proxy_sidecar.sh -R {plain} -l plc-arch") is not None,
-           "a real launch command must yield its record path")
-        orphan = row(301, 7777, "bash.exe", f"bash codex_proxy_sidecar.sh -m luna -R {plain} -l plc-arch")
-        rc, killed, out = run(["301", "--reason", "orphan", "--why", "wrapper killed"], table([orphan]))
-        ck("an orphan whose plainly-named record names this session is killed", rc == 0 and killed == [301], out[-300:])
+        orphan = row(300, 7777, "python.exe", "python job_runner.py --prepared")
+        with job_in_index(td, SID, 300):
+            rc, killed, out = run(["300", "--reason", "orphan", "--why", "parent daemon killed"], table([orphan]))
+            ck("an orphan whose job record is in this session's index is ours: killed",
+               rc == 0 and killed == [300], out[-300:])
+            reused = row(300, 7777, "python.exe", "python x.py", start="2099-01-01 00:00:00")
+            with job_in_index(td, "11111111-2222-3333-4444-555555555555", 301):
+                rc, killed, out = run(["300", "--dry-run"], table([reused]))
+                ck("... while a process started after the journal stamped that pid is another one: no proof from it",
+                   "job record" not in out, out[-300:])
+        with job_in_index(td, "11111111-2222-3333-4444-555555555555", 300):
+            rc, killed, out = run(["300", "--reason", "orphan", "--why", "x"], table([orphan]))
+            ck("... and denied when another session's index holds it",
+               rc == 2 and killed == [] and "DIFFERENT" in out, out[-300:])
 
     # 3c. the hung-run case (2026-09-18): the wrapper was killed by TaskStop, so no ancestor is
     #     left and the -R record is 0 bytes. The surviving proof is the target's OWN environment.
     with tempfile.TemporaryDirectory() as td:
-        hung = row(7865, 7744, "bash.exe",
-                   f'"C:/Program Files/Git/usr/bin/bash.exe" {td}/snap.sh -m luna -R {td}/rec_arch.json -l plc-arch')
+        hung = row(7865, 7744, "python.exe", "python job_runner.py --prepared")
         mine = lambda pid: (b"PATH=/usr/bin\0CLAUDE_CODE_SESSION_ID=" + SID.encode() + b"\0CLAUDE_PID=1\0")
         theirs = lambda pid: (b"CLAUDE_CODE_SESSION_ID=11111111-2222-3333-4444-555555555555\0")
         rc, killed, out = run(["7865", "--reason", "orphan", "--why", "wrapper killed by TaskStop"],
@@ -259,20 +270,14 @@ def main():
         rc, killed, out = run(["7865", "--reason", "orphan", "--why", "x"], table([hung]), environ=theirs)
         ck("... and denied when its environment names another session", rc == 2 and killed == [], out[-300:])
         rc, killed, out = run(["7865", "--reason", "orphan", "--why", "x"], table([hung]))
-        ck("... and, with no environment readable and an empty record, nothing names another session: the orphan fact decides",
-           rc == 0 and killed == [7865], out[-300:])
-        json.dump({"parentSessionId": "11111111-2222-3333-4444-555555555555"},
-                  open(os.path.join(td, "rec_arch.json"), "w", encoding="utf-8"))
-        rc, killed, out = run(["7865", "--reason", "orphan", "--why", "x"], table([hung]))
-        ck("... and denied when no environment is readable and its record names another session",
-           rc == 2 and killed == [] and "DIFFERENT" in out, out[-300:])
-        # The environ proof outranks the record one: a record naming another session cannot
-        # authorize a process whose own environment says a different session launched it.
-        plain = os.path.join(td, "rec_arch.json")
-        json.dump({"parentSessionId": SID}, open(plain, "w", encoding="utf-8"))
-        rc, killed, out = run(["7865", "--reason", "orphan", "--why", "x"], table([hung]), environ=theirs)
-        ck("another session's process is denied even when a record on disk names ours",
-           rc == 2 and killed == [], out[-300:])
+        ck("... and, with no environment readable and no job record, nothing names another session: the orphan fact "
+           "decides", rc == 0 and killed == [7865], out[-300:])
+        # The environment proof outranks the record one: an index of ours cannot authorize a process whose own
+        # environment says a different session launched it.
+        with job_in_index(td, SID, 7865):
+            rc, killed, out = run(["7865", "--reason", "orphan", "--why", "x"], table([hung]), environ=theirs)
+            ck("another session's process is denied even when a job record puts it in ours",
+               rc == 2 and killed == [], out[-300:])
 
     # 4. ours, but the orphan justification does not hold: the parent is alive
     rc, killed, out = run(["101", "--reason", "orphan", "--why", "x"], table())
@@ -317,6 +322,11 @@ def main():
     rc, killed, out = run(["971"], table([chatgpt, app_codex]))
     ck("a codex.exe parented by ChatGPT.exe is refused by the NEVER gate",
        rc == 2 and killed == [] and "ChatGPT" in out, out[-300:])
+    # 6c. every terminal window shares one terminal host, so no session stops it, unclaimed as it is
+    for host in ("WindowsTerminal.exe", "OpenConsole.exe"):
+        rc, killed, out = run(["973"], table([row(973, 1, host, "C:\\x\\" + host)]))
+        ck("%s is refused by the NEVER gate and the refusal sends it to the owner" % host,
+           rc == 2 and killed == [] and "owner" in out, out[-300:])
     own_codex = row(972, SESSION_PID, "codex.exe", r"C:\Users\x\codex.exe exec judge-brief")
     rc, killed, out = run(["972"], table([own_codex]))
     ck("a codex.exe this session launched is still killable", rc == 0 and killed == [972], out[-300:])
@@ -563,21 +573,17 @@ def main():
                           environ=tagged("11111111-2222-3333-4444-555555555555"))
     ck("... and refused when its tag names another session", rc == 2 and killed == [], out[-300:])
 
-    # 16. a child launched before the tag existed: its prompt file, launched by this session's own
-    #     transcript, proves it; the same env with no such launch in the transcript refuses.
+    # 16. an untagged child: its prompt file, the brief of a job in this session's index, proves it.
     with tempfile.TemporaryDirectory() as td:
         brief = os.path.join(td, "fold_brief.md").replace("\\", "/")
         env_prompt = lambda pid: b"PATH=/usr/bin\0CLAUDE_CODE_SIDECAR_PROMPT_FILE=" + brief.encode() + b"\0"
-        launch = {"type": "assistant", "sessionId": SID, "cwd": td, "message": {"role": "assistant", "content": [
-            {"type": "tool_use", "name": "Bash", "input": {"command":
-             "D=%s && bash .claude/scripts/codex_proxy_sidecar.sh -m sol -e high -f $D/fold_brief.md -R $D/r.json -X" % td.replace("\\", "/")}}]}}
-        rows_with_launch = [owner_row("run the sidecar")] + [launch]
+        rc, killed, out = run(["400", "--reason", "orphan", "--why", "x"], table([child]), environ=env_prompt)
+        ck("a sidecar child whose prompt file this session never launched is refused", rc == 2 and killed == [], out[-300:])
+        job_state.open_run(SID, "L-fold", os.path.join(td, "r.json"), brief=brief)
         rc, killed, out = run(["400", "--reason", "orphan", "--why", "over-pinned fold child"], table([child]),
-                              environ=env_prompt, transcript=rows_with_launch)
+                              environ=env_prompt)
         ck("an untagged sidecar child whose prompt file this session launched is ours: killed",
            rc == 0 and killed == [400], out[-300:])
-        rc, killed, out = run(["400", "--reason", "orphan", "--why", "x"], table([child]), environ=env_prompt)
-        ck("... and refused when this session never launched that prompt file", rc == 2 and killed == [], out[-300:])
 
     # 17. dispatch servers: a sidecar starts a claude-code-proxy and a text-only shim under
     #     nohup and kills them in an exit trap, which a TerminateProcess never runs. Their SIDECAR_LAUNCH_ID
@@ -772,13 +778,14 @@ def main():
     ck("... and refused, naming it, while a launcher carrying the same launch id lives",
        rc == 2 and killed == [] and "630" in out, out[-400:])
     direct_launcher = row(640, 7203, "bash.exe", codex % ("C:/x/brief.md", "s1", "C:/x/s1"))
-    fork = row(641, 640, "bash.exe", direct_launcher["cmd"])
+    runner_of_it = row(641, 640, "python.exe", "python3 C:/x/.claude/tools/job_runner.py x_sidecar.sh")
     seat_under = row(642, 641, "claude.exe", seat_cmd)
+    envs18[641] = env18(S1, session=SID)
     envs18[642] = env18(S1, parent=SID, seat=True)
     rc, killed, out = run(["642", "--reason", "orphan", "--why", "x"],
-                          table([direct_launcher, fork, seat_under]), environ=planted18)
-    ck("... and refused while its launcher is an ancestor, though the launcher's own block lacks the id",
-       rc == 2 and killed == [] and ("640" in out or "641" in out), out[-400:])
+                          table([direct_launcher, runner_of_it, seat_under]), environ=planted18)
+    ck("... and refused while its runner is an ancestor, though the bash above that holds no id",
+       rc == 2 and killed == [] and "641" in out, out[-400:])
     env_parent = row(651, 7204, "env.exe", "/usr/bin/env CLAUDE_CODE_ENTRYPOINT=cli claude -p")
     seat_env = row(652, 651, "claude.exe", seat_cmd)
     envs18[652] = env18(S1, parent=SID, seat=True)
@@ -786,6 +793,15 @@ def main():
                           environ=planted18)
     ck("a seat child whose parent lives but whose launcher is gone is orphan",
        rc == 0 and killed == [652], out[-400:])
+
+    on_runner = row(632, 7202, "python.exe", '"C:/py/python.exe" C:/x/.claude/tools/job_runner.py --prepared '
+                    'C:/x/.claude/scripts/anthropic_sidecar.sh -m model-a -t -mcp:semantic-search,+mcp:ai-worker')
+    with patch.object(reap, "launch_environ", side_effect=lambda pid: env18(S1, session=SID)), reap.invocation():
+        ck("a job's own process whose flags name MCP servers is no shared server",
+           reap.never_reason(on_runner, table([on_runner])) is None)
+    with patch.object(reap, "launch_environ", side_effect=lambda pid: env18(S1, parent=SID, seat=True)), reap.invocation():
+        ck("... while the same words on a process of its seat are a server",
+           reap.never_reason(on_runner, table([on_runner])) is not None)
 
     # A dead session's leftovers: nothing can consume their result, so any session may reap them.
     leftover = row(660, 7205, "claude.exe", seat_cmd)
@@ -850,122 +866,6 @@ def main():
     rc, killed, out = run(["680", "--reason", "owner", "--why", "x"], table([runner]), environ=planted18)
     ck("... and the owner reason still does not reach it", rc == 2 and killed == [], out[-400:])
 
-    # The duplicate-launch scan: a launch refuses while a live launcher or seat child already runs
-    # its prompt file (or resumes its session), naming each PID and the reap command.
-    prompt = "C:/x/brief.md"
-    rel_launcher = row(670, 7209, "bash.exe", codex % (".claude/scratch/j3/brief.md", "rel", "C:/x/rel"))
-    resumer = row(671, 7210, "bash.exe", "bash /c/x/.claude/scripts/codex_proxy_sidecar.sh -m model-a -r sess-abc -l r1")
-    resumed_seat = row(672, 7211, "claude.exe", seat_cmd + " --resume sess-xyz")
-    prompt_seat = row(673, 7212, "claude.exe", seat_cmd)
-    envs18.update({630: env18(S1, session=SID, fanout="fan-a"), 673: env18("launch-s3", parent=SID, prompt=prompt, seat=True),
-                   672: env18("launch-s5", parent=SID, seat=True)})
-    rc, killed, out = run(["live-launch", "--prompt", prompt], table([fan_launcher]), environ=planted18)
-    ck_win("live-launch: a live launcher carrying the prompt file refuses (3), naming its pid and the reap command",
-       rc == 3 and "630" in out and "reap.py 630" in out and "launch=%s" % S1 in out and killed == [], out[-600:])
-    rc, killed, out = run(["live-launch", "--prompt", "C:/x/other.md"], table([fan_launcher]), environ=planted18)
-    ck_win("live-launch: another prompt file proceeds (0)", rc == 0 and "630" not in out, out[-400:])
-    rc, _, out = run(["live-launch", "--prompt", str(reap.REPO / ".claude/scratch/j3/brief.md")],
-                     table([rel_launcher]), environ=planted18)
-    ck_win("live-launch: a relative -f resolves against the repo", rc == 3 and "670" in out, out[-400:])
-    rc, _, out = run(["live-launch", "--prompt", "c:\\X\\Brief.md"], table([fan_launcher]), environ=planted18)
-    ck_win("live-launch: path case and separators are normalized", rc == 3 and "630" in out, out[-400:])
-    rc, _, out = run(["live-launch", "--resume", "sess-abc"], table([resumer]), environ=planted18)
-    ck_win("live-launch: a resume of a session a live launcher resumes refuses", rc == 3 and "671" in out, out[-400:])
-    rc, _, out = run(["live-launch", "--resume", "sess-xyz"], table([resumed_seat]), environ=planted18,
-                     sessions={672: "sess-xyz"})
-    ck_win("live-launch: a resume of a session a live seat child runs refuses", rc == 3 and "672" in out, out[-400:])
-    rc, _, out = run(["live-launch", "--prompt", prompt], table([prompt_seat]), environ=planted18)
-    ck_win("live-launch: an orphaned seat child carrying the prompt refuses, and its stop command is orphan",
-       rc == 3 and "673" in out and "reap.py 673 --reason orphan" in out, out[-400:])
-    rc, _, out = run(["live-launch", "--prompt", prompt, "--self", "630"], table([fan_launcher]), environ=planted18)
-    ck_win("live-launch: the launch's own process is never its duplicate", rc == 0, out[-400:])
-    child_of_self = row(631, 630, "bash.exe", fan_launcher["cmd"])
-    rc, _, out = run(["live-launch", "--prompt", prompt, "--self", "631"], table([fan_launcher, child_of_self]),
-                     environ=planted18)
-    ck_win("live-launch: nor is an ancestor of it (the re-exec stub, the -X wrapper)", rc == 0, out[-400:])
-    rc, _, out = run(["live-launch", "--prompt", prompt, "--fanout", "fan-a"], table([fan_launcher]),
-                     environ=planted18)
-    ck_win("live-launch: a sibling job of the same fan-out is not a duplicate", rc == 0, out[-400:])
-    rc, _, out = run(["live-launch", "--prompt", prompt, "--fanout", "fan-b"], table([fan_launcher]),
-                     environ=planted18)
-    ck_win("live-launch: another fan-out's job is", rc == 3, out[-400:])
-    # The key is the JOB (its -l label, its -R record) on the shared prompt: an A/B shares one frozen brief
-    # across arms on purpose, while a relaunch of the same job is still a duplicate.
-    rc, _, out = run(["live-launch", "--prompt", prompt, "--label", "s2", "--record", "C:/x/s2.record.json"],
-                     table([fan_launcher]), environ=planted18)
-    ck_win("live-launch: another job on the same prompt (own label and record) is not a duplicate", rc == 0, out[-400:])
-    rc, _, out = run(["live-launch", "--prompt", prompt, "--label", "s1", "--record", "C:/x/new.record.json"],
-                     table([fan_launcher]), environ=planted18)
-    ck_win("live-launch: the same label on the same prompt is a duplicate", rc == 3 and "630" in out, out[-400:])
-    rc, _, out = run(["live-launch", "--prompt", prompt, "--label", "s2", "--record", "C:/x/s1.record.json"],
-                     table([fan_launcher]), environ=planted18)
-    ck_win("live-launch: the same record on the same prompt is a duplicate", rc == 3 and "630" in out, out[-400:])
-    rc, _, out = run(["live-launch", "--prompt", "C:/x/other.md", "--label", "s1"], table([fan_launcher]),
-                     environ=planted18)
-    ck_win("live-launch: the same label on another prompt is another job", rc == 0, out[-400:])
-    labeled_seat = row(674, 7214, "claude.exe", seat_cmd)
-    envs18[674] = env18("launch-s4", parent=SID, prompt=prompt, label="seat-lbl", seat=True)
-    rc, _, out = run(["live-launch", "--prompt", prompt, "--label", "seat-lbl"], table([labeled_seat]), environ=planted18)
-    ck_win("live-launch: an orphaned seat child of the same label refuses", rc == 3 and "674" in out, out[-400:])
-    rc, _, out = run(["live-launch", "--prompt", prompt, "--label", "other-job"], table([labeled_seat]), environ=planted18)
-    ck_win("live-launch: an orphaned seat child of another label does not", rc == 0, out[-400:])
-    rc, _, out = run(["live-launch", "--prompt", prompt, "--label", "other-job"], table([prompt_seat]), environ=planted18)
-    ck_win("live-launch: a seat child carrying no label cannot be matched to a job", rc == 0, out[-400:])
-    # A launcher re-execs from a snapshot copy whose Windows block lacks the ids; its MSYS block has them.
-    snap = row(632, 7213, "bash.exe", codex.replace("scripts/codex", "snap/codex") % ("C:/x/brief.md", "s1", "C:/x/s1"))
-    peb_bare = lambda pid: b"PATH=/usr/bin\0" if pid == 632 else b""  # noqa: E731
-    msys_ids = lambda pid: env18(S1, session=SID, fanout="fan-a") if pid == 632 else b""  # noqa: E731
-    rc, _, out = run(["live-launch", "--prompt", prompt, "--fanout", "fan-a"], table([snap]),
-                     environ=planted18, peb=peb_bare, msys=msys_ids)
-    ck_win("live-launch: a sibling's snapshot re-exec, ids only in its MSYS block, is not a duplicate", rc == 0, out[-400:])
-    rc, _, out = run(["live-launch", "--prompt", prompt, "--fanout", "fan-b"], table([snap]),
-                     environ=planted18, peb=peb_bare, msys=msys_ids)
-    ck_win("... while another fan-out's snapshot re-exec is", rc == 3 and "632" in out, out[-400:])
-    # Tool shells predate the launch-id export and can sit outside the Windows ancestry chain.
-    with tempfile.TemporaryDirectory(prefix="reap_direct_") as td:
-        record = Path(td, "direct.json")
-        other_record = Path(td, "other.json")
-        Path(str(record) + ".pid").write_text("launch=direct-own winpid=680 pid=1000\n", encoding="utf-8")
-        Path(str(other_record) + ".pid").write_text("launch=direct-other winpid=681 pid=1001\n", encoding="utf-8")
-        direct_cmd = ('bash ".claude/scripts/codex_proxy_sidecar.sh" -m model-a -f %s '
-                      '-l a8f-direct -R %s -e low -G survey -P stream') % (prompt, record.as_posix())
-        wrappers = [
-            row(35000, 7300, "bash.exe", r'"C:\Program Files\Git\bin\..\usr\bin\bash.exe" -c "source /c/Users/x/.claude/shell-snapshots/snapshot-bash-test.sh; ' + direct_cmd + '"'),
-            row(62764, 7301, "bash.exe", r'"C:\Program Files\Git\bin\bash.exe" -c "source /c/Users/x/.claude/shell-snapshots/snapshot-bash-test.sh; ' + direct_cmd + '"'),
-        ]
-        own_launcher = row(680, 7302, "bash.exe", direct_cmd)
-        scan = ["live-launch", "--prompt", prompt, "--self", "680", "--launch", "direct-own"]
-        rc, killed, out = run(scan, table(wrappers + [own_launcher]))
-        ck_win("live-launch: both own -c tool wrappers are skipped by their record's launch id",
-           rc == 0 and killed == [], f"rc={rc}\n{out[-1000:]}")
-        for peer_record in (other_record, record):
-            second = row(681, 7303, "bash.exe", direct_cmd.replace(record.as_posix(), peer_record.as_posix()))
-            rc, killed, out = run(scan, table(wrappers + [own_launcher, second]))
-            ck_win("live-launch: a second launcher still refuses, including a reused -R (%s)" % peer_record.name,
-               rc == 3 and "pid=681 " in out and "pid=35000 " not in out and "pid=62764 " not in out
-               and killed == [], f"rc={rc}\n{out[-1000:]}")
-        second_seat = row(682, 7304, "claude.exe", seat_cmd)
-        rc, killed, out = run(scan, table(wrappers + [own_launcher, second_seat]),
-                              environ=lambda pid: env18("direct-first", prompt=prompt, seat=True) if pid == 682 else b"")
-        ck_win("live-launch: a prior seat still refuses when the new launch reuses its record",
-           rc == 3 and "pid=682 " in out and "pid=35000 " not in out and "pid=62764 " not in out
-           and killed == [], f"rc={rc}\n{out[-1000:]}")
-        different_wrapper = row(683, 7305, "bash.exe", wrappers[0]["cmd"].replace(record.as_posix(), other_record.as_posix()))
-        rc, _, out = run(scan, table([own_launcher, different_wrapper]))
-        ck_win("live-launch: a -c wrapper with a different -R for the same prompt refuses",
-           rc == 3 and "pid=683 " in out, f"rc={rc}\n{out[-600:]}")
-        for stamp in (None, "garbage\n", "launch=direct-other pid=1001\n"):
-            pidfile = Path(str(record) + ".pid")
-            if stamp is None:
-                pidfile.unlink()
-            else:
-                pidfile.write_text(stamp, encoding="utf-8")
-            rc, _, out = run(scan, table(wrappers + [own_launcher]))
-            ck_win("live-launch: own-record wrappers without this launch's id still refuse (%r)" % stamp,
-               rc == 3 and "pid=35000 " in out and "pid=62764 " in out, f"rc={rc}\n{out[-600:]}")
-
-    rc, _, out = run(["live-launch", "--prompt", prompt], {}, environ=planted18)
-    ck("live-launch: an unreadable process table is unknown (4), never a refusal", rc == 4, out[-400:])
 
     # The owner check reads the transcript where THIS session's login writes it: a session on a second
     # login (CLAUDE_CONFIG_DIR) keeps its transcripts under that login, not under ~/.claude.
@@ -1009,8 +909,8 @@ def main():
            "resolved path, and only those that exist",
            [os.path.normcase(str(p)) for p in got] == [os.path.normcase(str(p)) for p in want], str(got))
 
-    # 9. a stop the session orders is remembered in its hook state (sidecar_stopped_launches), so the session
-    #    watcher reads that job's end as the session's own: the launch id lands only after a kill lands, once.
+    # 9. a stop the session orders is remembered in its job index, so its waits read that job's end as the
+    #    session's own: the launch id lands only after a kill lands.
     L1, L2 = "launch-stop-l1", "launch-stop-l2"
 
     def launch_env(launch):
@@ -1022,10 +922,10 @@ def main():
     def stop_case(name):
         folder = tempfile.mkdtemp(prefix="reap_stop_%s_" % name, dir=SCRATCH)
         os.environ["HARNESS_HOOK_STATE_DIR"] = folder
-        return Path(folder) / (SID[:8] + ".json")
+        return Path(folder)
 
     def stopped_of(path):
-        return json.loads(path.read_text(encoding="utf-8")).get("sidecar_stopped_launches") if path.exists() else None
+        return sorted(job_state.book(SID).stopped) if Path(job_state.index_path(SID)).exists() else None
 
     launcher_env = {102: launch_env(L1), 103: launch_env(L1)}
     path = stop_case("owner")
@@ -1064,7 +964,7 @@ def main():
     path = stop_case("twice")
     for _ in range(2):
         run(["102", "--why", "x"], table(), environ=planted(launcher_env))
-    ck("the same launch id stopped twice is listed once", stopped_of(path) == [L1], f"state={stopped_of(path)}")
+    ck("the same launch id stopped twice reads as one stop", stopped_of(path) == [L1], f"state={stopped_of(path)}")
     os.environ["HARNESS_HOOK_STATE_DIR"] = HOOK_STATE
 
     peer_sid = "11111111-2222-3333-4444-555555555555"
@@ -1088,13 +988,6 @@ def main():
     ck("orphan: a live process that started after the target under its parent pid is no parent",
        ok and why == "parent 5000 is gone", f"ok={ok} why={why!r}")
 
-    # end-seat: a seat member whose parent pid was reused by another seat member is its own root, or nothing stops it.
-    tbl = {p: row(p, pp, n, c) for p, pp, n, c in (
-        (7401, 4, "claude.exe", "claude.exe -p --model x"), (7402, 7401, "node.exe", "node old.js"))}
-    tbl[7401]["start"], tbl[7402]["start"] = "2026-01-02 00:00:00", "2026-01-01 00:00:00"
-    rc, killed, out = run(["end-seat", "L1"], tbl, peb=lambda pid: b"SIDECAR_SEAT_LAUNCH_ID=L1\0")
-    ck("end-seat stops a seat member whose parent pid another seat member now holds",
-       rc == 0 and sorted(killed) == [7401, 7402], f"rc={rc} killed={killed} out={out!r}")
 
     # taskkill exits nonzero for a target that already ended: the process list decides, with no tasklist spawn.
     real_run = reap.subprocess.run
@@ -1203,7 +1096,7 @@ def main():
          {"others": [s4_blind, s4_child]}, (False, "unknown")),
         ("the owner's transcript is in another project", s4_pane, {560: env18(session=D)},
          {"transcripts": (), "other_project": (D,)}, (False, "other-project")),
-        ("a live launcher of the target's launch", s4_pane, {560: env18(S4_LAUNCH, session=D),
+        ("a live launcher of the target's launch", s4_pane, {560: env18(S4_LAUNCH, session=D, seat=True),
                                                             563: env18(S4_LAUNCH, session=D)},
          {"others": [s4_launcher]}, (False, "live-launcher")),
         ("the owner's transcript is in no project: the explicit path still proves it", s4_pane,
@@ -1492,6 +1385,9 @@ def main():
                                   ("F1: an LSP script in an option value", "node --require=C:/tools/peer-ls.js worker.js",
                                    True),
                                   ("an LSP script as the option's next word", "node --require C:/tools/peer-ls.js", True),
+                                  ("a module run whose file argument names an MCP server",
+                                   "python3 -m pytest -q .claude/tests/godot_mcp_launch_test.py", False),
+                                  ("a module that is an MCP server (control)", "python3 -m mcp_server_git -r x", True),
                                   ("a flag carrying an MCP server name (control)", "node --require=mcp-shim worker.js",
                                    True),
                                   ("lua-ls named at the end of a token", "node C:/x/lua-ls", True)):
@@ -1499,42 +1395,6 @@ def main():
         ck("VD12: %s is %sinfra" % (label, "" if infra else "not "),
            bool(reap.never_reason(process, {940: process})) is infra, command)
 
-    # 21. `end-seat <launch>` stops the seat by its tag, a process whose parent left the tree included; a dispatch
-    #     server and a nested launch's launcher (with its own seat below it) are spared; another launch is untouched.
-    seat_env = b"SIDECAR_SEAT_LAUNCH_ID=L1\0"
-    tbl = {p: row(p, pp, n, c) for p, pp, n, c in (
-        (7101, 4, "claude.exe", "claude.exe -p --model x"),
-        (7102, 7101, "bash.exe", "bash -c python3 .claude/scripts/harness_tests.py --proofs-for x"),
-        (7103, 7102, "python3.exe", "python3 .claude/scripts/harness_tests.py --proofs-for x"),
-        (7110, 5, "python3.exe", "python3 -c sleep"),
-        (7104, 7101, "claude-code-proxy.exe", "claude-code-proxy.exe"),
-        (7105, 7101, "bash.exe", "bash .claude/scripts/anthropic_sidecar.sh -l nested"),
-        (7106, 7105, "claude.exe", "claude.exe -p --model y"),
-        (7200, 6, "claude.exe", "claude.exe -p --model z"))}
-    envs = {7101: seat_env, 7102: seat_env, 7103: seat_env, 7110: seat_env, 7104: seat_env, 7105: seat_env,
-            7106: b"SIDECAR_SEAT_LAUNCH_ID=L3\0", 7200: b"SIDECAR_SEAT_LAUNCH_ID=L2\0"}
-    rc, killed, out = run(["end-seat", "L1"], tbl, peb=lambda pid: envs.get(pid, b""))
-    ck("end-seat stops the seat by tag, sparing a dispatch server and a nested launch, leaving another launch",
-       rc == 0 and sorted(killed) == [7101, 7102, 7103, 7110], f"rc={rc} killed={killed} out={out!r}")
-
-    # 22. A job the seat detached under its own job id (a bench roster: REAP_JOB_ID; a nested launch's proxy:
-    #     another SIDECAR_LAUNCH_ID) outlives the seat by design, so end-seat spares it with its subtree even
-    #     though it inherited the seat tag. The seat and its shells still die, though they carry the job id
-    #     the launcher itself inherited from a detached fan-out: that id is not theirs.
-    own = b"SIDECAR_SEAT_LAUNCH_ID=L1\0SIDECAR_LAUNCH_ID=L1\0REAP_JOB_ID=job-fanout\0"
-    tbl = {p: row(p, pp, n, c) for p, pp, n, c in (
-        (7301, 4, "claude.exe", "claude.exe -p --model x"),
-        (7302, 9, "bash.exe", "bash /c/arms/roster.sh --worker"),
-        (7303, 7302, "bash.exe", "bash kick_off.sh campaign arm:1"),
-        (7304, 8, "python.exe", "python.exe -m litellm --port 57454"),
-        (7305, 7301, "bash.exe", "bash -c work/wait.sh"))}
-    roster = b"SIDECAR_SEAT_LAUNCH_ID=L1\0SIDECAR_LAUNCH_ID=L1\0REAP_JOB_ID=roster:roster.sh\0"
-    envs = {7301: own, 7305: own, 7302: roster, 7303: roster,
-            7304: b"SIDECAR_SEAT_LAUNCH_ID=L1\0SIDECAR_LAUNCH_ID=C9\0REAP_JOB_ID=job-fanout\0"}
-    rc, killed, out = run(["end-seat", "L1"], tbl, peb=lambda pid: envs.get(pid, b""),
-                          env={"REAP_JOB_ID": "job-fanout"})
-    ck("end-seat spares a job the seat detached under its own job id, with its subtree",
-       rc == 0 and sorted(killed) == [7301, 7305], f"rc={rc} killed={killed} out={out!r}")
 
     # 23. One snapshot, one graph (plan S7a). Every route reads `snapshot()`, whose `ps -W` links build on the first
     #     graph read; a parsed view with no edge is an answer, an unreadable one is unknown (VD17). A child joins a stop
@@ -1581,31 +1441,6 @@ def main():
             "its session unknown", gone_of(host_child, ps_view((931, 930)), {931: env18(session=D)}) is False)
     ck_msys("VD17: host_gone over an unreadable ps -W view is False",
             gone_of(host_child, None, {931: env18(session=D)}) is False)
-
-    seat_l1 = lambda: {p: row(p, pp, n, c) for p, pp, n, c in (
-        (7101, 4, "claude.exe", "claude.exe -p --model x"), (7120, 7101, "bash.exe", "bash -c work"),
-        (7500, 1, "bash.exe", "bash other.sh"))}
-    seat_env = {7101: b"SIDECAR_SEAT_LAUNCH_ID=L1\0SIDECAR_LAUNCH_ID=L1\0"}
-    joined = seat_l1()
-    joined[7120]["msys_ppid"] = 7500
-    rc, killed, out = run(["end-seat", "L1"], joined, peb=lambda pid: seat_env.get(pid, b""))
-    ck("P15/VD9: end-seat leaves a member whose second parent sits outside the seat's tree",
-       rc == 0 and killed == [7101], f"rc={rc} killed={killed} out={out!r}")
-    rc, killed, out = run(["end-seat", "L1"], seat_l1(), peb=lambda pid: seat_env.get(pid, b""), ps=None)
-    ck_msys("VD17: end-seat over an unreadable ps -W view stops nothing and exits 1",
-            rc == 1 and killed == [], f"rc={rc} killed={killed} out={out!r}")
-
-    prompt = "C:/x/j2/prompt.md"
-    launch_pair = lambda: table([
-        row(300, 1, "bash.exe", "bash -c bash .claude/scripts/anthropic_sidecar.sh -f %s -l job" % prompt),
-        row(301, 8888, "bash.exe", "bash .claude/scripts/anthropic_sidecar.sh -f %s -l job" % prompt,
-            start="2026-09-15 14:30:00")])
-    rc, _, _ = run(["live-launch", "--prompt", prompt, "--self", "301", "--label", "job"], launch_pair(),
-                   ps=ps_view((301, 300)))
-    rc2, _, out2 = run(["live-launch", "--prompt", prompt, "--self", "301", "--label", "job"], launch_pair(),
-                       ps=None)
-    ck_msys("VD17: live-launch skips (4) over an unreadable ps -W view instead of naming its own wrapper a duplicate",
-            rc == 0 and rc2 == 4, f"linked={rc} unreadable={rc2} {out2[-300:]}")
 
     # Arch F1: only the reaper's snapshot carries the `ps -W` state, and a table without one reads unknown, never
     # "the view parsed": a planted dict must meet the same fail-closed check a failed read does.
@@ -1724,22 +1559,13 @@ def main():
     rc, killed, out = run(["100", "--dry-run"], table([row(905, 1, "claude.exe", "claude.exe")]), broken_rows={905: None})
     ck("VD18 control: a peer's unreadable row refuses only its own tree; this session's child still reaches DRY",
        rc == 0 and "DRY 100" in out, out[-300:])
-    with patch.object(reap, "registered_sessions", return_value=None):
-        rc, killed, _ = run(["end-seat", "L1"], seat_l1(), peb=lambda pid: seat_env.get(pid, b""))
-    ck("P14/V19: end-seat with the session registry unreadable stops nothing and exits 1",
-       rc == 1 and killed == [], f"rc={rc} killed={killed}")
     with tempfile.TemporaryDirectory() as folder:
         broken = Path(folder) / "broken_models.json"
         broken.mkdir()
         with patch.object(model_registry, "find_registry", return_value=broken):
             rc, killed, out = run(["901", "--dry-run"], table(), real_registry=True)
-            err = io.StringIO()
-            with redirect_stderr(err):
-                rc2, killed2, _ = run(["end-seat", "L1"], seat_l1(), peb=lambda pid: seat_env.get(pid, b""),
-                                      real_registry=True)
-    ck("S11: the explicit stop's and end-seat's registry refusals name the broken path",
-       rc == 2 and "broken_models.json" in out and rc2 == 1 and not killed2 and "broken_models.json" in err.getvalue(),
-       f"rc={rc} rc2={rc2}\n{out[-300:]}\n{err.getvalue()[-300:]}")
+    ck("S11: the explicit stop's registry refusal names the broken path",
+       rc == 2 and "broken_models.json" in out, f"rc={rc}\n{out[-300:]}")
 
     # 28. The retired surface (S9 M27): only `--reason orphan` is a class. Every cut class refuses with exit 2, names its
     #     stand-in and stops nothing, even with its old evidence flags on the line; `inspect` and `leftovers` as a
@@ -1759,11 +1585,6 @@ def main():
     rc, killed, out = run(["leftovers"], table())
     ck("leftovers is retired: exit 2, stops nothing, names the census and --reason orphan",
        rc == 2 and killed == [] and "--reason orphan" in out, f"rc={rc} killed={killed}\n{out[-300:]}")
-    run(["101", "--dry-run"], table())  # plants the table, environment and registry the hint below reads
-    with reap.invocation(SID):
-        hint = reap.describe_launches(table(), [(102, "runs prompt p.md")])
-    ck("the duplicate-launch hint for a launch that is not an orphan names the plain stop, never a retired class",
-       "reap.py 102" in hint and "--reason queued" not in hint and "once the owner" not in hint, hint[-300:])
 
     helped = subprocess.run([sys.executable, str(HERE.parent / "tools" / "reap.py"), "--help"],
                             capture_output=True, text=True)

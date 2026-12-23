@@ -28,7 +28,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _shell_lex import lex  # noqa: E402
+import _hook_entry  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SETTINGS = os.path.join(ROOT, ".claude", "settings.json")
@@ -85,7 +85,7 @@ TOOLS = {
 
 
 def _registered(tool, event="PreToolUse"):
-    """(command line, timeout) for each hook settings.json registers for `event` on `tool`, in order."""
+    """(argument list, timeout) for each hook settings.json registers for `event` on `tool`, in order."""
     with open(SETTINGS, encoding="utf-8") as fh:
         settings = json.load(fh)
     out = []
@@ -95,14 +95,8 @@ def _registered(tool, event="PreToolUse"):
             continue
         for hook in group.get("hooks", []):
             if hook.get("type", "command") == "command" and hook.get("command"):
-                out.append((hook["command"], hook.get("timeout") or DEFAULT_TIMEOUT))
+                out.append((_hook_entry.argv(hook, ROOT), hook.get("timeout") or DEFAULT_TIMEOUT))
     return out
-
-
-def _argv(command):
-    native = ROOT.replace("\\", "/")
-    text = command.replace("$CLAUDE_PROJECT_DIR", native).replace("${CLAUDE_PROJECT_DIR}", native)
-    return [word.value for segment in lex(text) for word in segment.words]
 
 
 def _queue(conversation):
@@ -141,10 +135,10 @@ def _tool_session(payload, event, **fields):
     return tool, back, claude
 
 
-def _run(command, timeout, claude):
+def _run(argv, timeout, claude):
     """(exit code, stdout, stderr) of one hook, or None when it cannot start or times out."""
     try:
-        run = subprocess.run(_argv(command), input=json.dumps(claude), capture_output=True, text=True, encoding="utf-8",
+        run = subprocess.run(argv, input=json.dumps(claude), capture_output=True, text=True, encoding="utf-8",
                              errors="replace", env=dict(os.environ, CLAUDE_PROJECT_DIR=ROOT), cwd=claude["cwd"],
                              timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
@@ -166,9 +160,9 @@ def pre_tool_use(payload):
         return {"decision": "allow"}
     tool, back, claude = mapped
     overwrite = {}
-    for command, timeout in _registered(tool):
-        label = os.path.basename(_argv(command)[1]) if len(_argv(command)) > 1 else command
-        got = _run(command, timeout, claude)
+    for argv, timeout in _registered(tool):
+        label = os.path.basename(argv[1] if len(argv) > 1 else argv[0])
+        got = _run(argv, timeout, claude)
         if got is None:
             return {"decision": "deny", "reason": f"project guard {label} did not run (could not start or timed out); "
                                                   "the call is denied until it can"}
@@ -197,8 +191,8 @@ def post_tool_use(payload):
     if not mapped:
         return {}
     tool, _, claude = mapped
-    for command, timeout in _registered(tool, "PostToolUse"):
-        got = _run(command, timeout, claude)
+    for argv, timeout in _registered(tool, "PostToolUse"):
+        got = _run(argv, timeout, claude)
         spec = (_json(got[1]).get("hookSpecificOutput") or {}) if got and got[0] == 0 else {}
         if isinstance(spec, dict) and spec.get("additionalContext"):
             _note(payload.get("conversationId"), spec["additionalContext"])
@@ -209,8 +203,8 @@ def session_start(payload):
     """The startup SessionStart hooks' context (a delegate's rails among it), injected once as a system message."""
     claude = _session(payload, "SessionStart", source="startup")
     parts = []
-    for command, timeout in _registered("startup", "SessionStart"):
-        got = _run(command, timeout, claude)
+    for argv, timeout in _registered("startup", "SessionStart"):
+        got = _run(argv, timeout, claude)
         if not got or got[0] != 0 or not got[1].strip():
             continue
         out = _json(got[1])
@@ -224,8 +218,8 @@ def stop(payload):
     """The Stop hooks, run as at a Claude child's stop: a block keeps agy going with its reason. A hook that cannot
     run lets the job stop, since a broken check that kept the loop alive would spend quota with no end."""
     claude = _session(payload, "Stop", stop_hook_active=bool(payload.get("continuationActive")))
-    for command, timeout in _registered("", "Stop"):
-        got = _run(command, timeout, claude)
+    for argv, timeout in _registered("", "Stop"):
+        got = _run(argv, timeout, claude)
         if not got:
             continue
         rc, out, err = got

@@ -50,23 +50,19 @@ def main():
     root = tempfile.mkdtemp(prefix="mrreadonly_")
     session = os.path.join(root, "session")
     os.makedirs(os.path.join(session, "workflows"))
-    om.PENDING_VERDICTS = os.path.join(root, "orchestration_verdicts.json")
-    om.LEGACY_PENDING_VERDICTS = os.path.join(root, "scratch_verdicts.json")
     om.ARCHIVE = os.path.join(root, "orchestration_metrics.jsonl")
     om.SIDECAR_LEDGER = os.path.join(root, "no_ledger.jsonl")
     mr.CANDIDATES_FILE = os.path.join(root, "orchestration_candidates.json")
     shard = om.ARCHIVE + ".1"
     planted = {"run": "wf_old", "label": "old", "effort": "low", "state": "completed",
                "outcome": "clean", "archived_date": "2026-01-01", "date": "2026-01-01"}
-    watched = [om.ARCHIVE, shard, om.PENDING_VERDICTS, om.LEGACY_PENDING_VERDICTS]
+    watched = [om.ARCHIVE, shard]
 
     def plant():
         with open(om.ARCHIVE, "w", encoding="utf-8", newline=NL) as fh:
             fh.write(json.dumps(planted) + NL)
         with open(shard, "w", encoding="utf-8", newline=NL) as fh:
             fh.write(json.dumps(dict(planted, run="wf_older")) + NL)
-        with open(om.PENDING_VERDICTS, "w", encoding="utf-8", newline=NL) as fh:
-            json.dump({"wf_1:review:x": "clean", "wf_1:review:y": "defects"}, fh)
 
     om.collect = lambda *_: [dict(r) for r in ROWS]
     om.collect_session_sidecar = lambda *_: []

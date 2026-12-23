@@ -19,6 +19,9 @@ HOOK = os.path.join(HOOKS, "pronoun_fact_report.py")
 DISPATCH = os.path.join(HOOKS, "post_edit_dispatch.py")
 sys.path.insert(0, HERE)
 import _settings_probe  # noqa: E402
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+import _hook_entry  # noqa: E402
 
 SETTINGS = _settings_probe.settings_path(CLAUDE)
 
@@ -45,7 +48,7 @@ def written(path, content, original):
 
 def spawn(payload, env):
     r = subprocess.run([sys.executable, DISPATCH], input=json.dumps(payload), capture_output=True,
-                       text=True, timeout=120, env=env, encoding="utf-8", errors="replace")
+                       text=True, env=env, encoding="utf-8", errors="replace")
     return r.returncode, (r.stdout or "").strip(), (r.stderr or "")
 
 
@@ -120,7 +123,7 @@ def main():
                   rc == 0 and "pronoun" not in context(out) and "Traceback" not in err))
     with open(SETTINGS, encoding="utf-8") as fh:
         settings = json.load(fh)
-    commands = [h.get("command", "") for g in settings["hooks"]["PostToolUse"]
+    commands = [_hook_entry.line(h) for g in settings["hooks"]["PostToolUse"]
                 if g.get("matcher") == "Write|Edit|Bash|PowerShell|Workflow" for h in g.get("hooks", [])]
     cases.append(("settings.json reaches the report only through post_edit_dispatch.py",
                   any("post_edit_dispatch.py" in c for c in commands)

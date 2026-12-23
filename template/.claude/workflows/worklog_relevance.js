@@ -339,9 +339,6 @@ if (!checkerOk) {
 log('PINS ' + JSON.stringify({ 'worklog:relevance': PIN(A.model) + '/' + EFF(A.effort) + ' tier:' + A.tier }))
 if (A.justification) log('EFFORT-JUSTIFICATION: ' + A.justification)
 
-// Parity-checked against worklog_relevance.schema.json (the sidecar path's -S file) by
-// `node .claude/scripts/schema_parity.js` — see that script's header. Edit BOTH or the check fails.
-// SCHEMA-SSOT-BEGIN
 const RELEVANCE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -381,7 +378,6 @@ const RELEVANCE_SCHEMA = {
     },
   },
 }
-// SCHEMA-SSOT-END
 
 phase('Relevance')
 // The platform relays the triggering user message to every agent as authoritative; a delegate whose
@@ -412,10 +408,7 @@ log('TOOL-PROFILES ' + JSON.stringify(RECORDED))
 // A result whose own fields contradict each other is a failed output step (an agent whose real answer was lost
 // can leave a schema-valid placeholder), never a clean sweep. Each rule follows from the mandate's definition of
 // `checked.stoppedAt` (worklog_relevance.prompt.md, Output contract) and is decided by the object alone.
-// The twin of the wrapper's heredoc check (scripts/worklog_relevance_sidecar.sh): the sandbox has no require, so
-// the rules live in both copies, and tests/test_worklog_relevance_sidecar.py runs both over one fixture list.
-// A contradiction here is re-asked once with it named, since this route still holds its agent; the one-shot
-// sidecar CLI has none to re-ask and exits 1 for a rerun.
+// A contradiction is re-asked once with it named.
 const contradictions = (res) => {
   const c = res && typeof res === 'object' && res.checked && typeof res.checked === 'object' ? res.checked : null
   if (!c || !Array.isArray(res.overlaps)) return ['the result holds no `checked` record or no `overlaps` array']

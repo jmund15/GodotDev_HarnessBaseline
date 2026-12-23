@@ -9,7 +9,7 @@
 3. A multi-job run at --max-parallel > 1 hands every child the single-flight guard as a `-C` file
    rendered from `.claude/guards/single_flight.json`, the source dispatch.js's guard is pinned to.
 
-The end-to-end cases run `main()` against a planted registry whose launcher is a fake bash script,
+The end-to-end cases run `main()` against a planted registry with a fake script in the job runner's place,
 so no provider is called. The planted row claims the tiers its jobs' shapes imply (`roles`), because `main()`
 runs the launchers' tier fit before anything starts and refuses a pin outside the shape's tier.
 
@@ -44,23 +44,25 @@ def posix(p):
     return str(p).replace("\\", "/")
 
 
-FAKE = os.path.join(TMP, "fake_launcher.sh")
+FAKE = os.path.join(TMP, "fake_runner.py")
 with open(FAKE, "w", encoding="utf-8", newline="\n") as fh:
-    fh.write(
-        "#!/usr/bin/env bash\n"
-        "orig=(\"$@\"); record=''; label=''\n"
-        "while [ $# -gt 0 ]; do case \"$1\" in -R) record=\"$2\"; shift 2;; -l) label=\"$2\"; shift 2;; *) shift;; esac; done\n"
-        "printf '%s\\n' \"${orig[@]}\" > \"${record}.args\"\n"
-        "if [ \"$label\" != mute ]; then\n"
-        "  printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\"}' "
-        "\"{\\\"type\\\":\\\"result\\\",\\\"subtype\\\":\\\"success\\\",\\\"result\\\":\\\"deliverable of $label\\\\nsecond line\\\"}\" > \"${record}.out\"\n"
-        "fi\n"
-        "echo \"${SIDECAR_CACHE_TTL:-}\" > \"${record}.ttl\"\n"
-        "echo 0 > \"${record}.exit\"\n"
-    )
+    fh.write("""import json, os, sys
+argv = sys.argv[1:]
+label, record = argv[argv.index("-l") + 1], argv[argv.index("-R") + 1]
+def put(suffix, text, mode="w"):
+    with open(record + suffix, mode, encoding="utf-8", newline="\\n") as fh:
+        fh.write(text + "\\n")
+put(".args", "\\n".join(argv))
+if label != "mute":
+    result = {"type": "result", "subtype": "success", "result": "deliverable of %s\\nsecond line" % label}
+    put(".out", json.dumps({"type": "system", "subtype": "init"}) + "\\n" + json.dumps(result))
+put(".ttl", os.environ.get("SIDECAR_CACHE_TTL", ""))
+put(".journal.jsonl", json.dumps({"event": "ended", "code": 0}), "a")
+""")
+sf.RUNNER = FAKE
 
 DATA = {
-    "transports": {"fake": {"costModel": "plan-quota", "launcher": posix(FAKE)}},
+    "transports": {"fake": {"costModel": "plan-quota"}},
     "models": [{"transport": "fake", "id": "fake-model-1", "alias": "fakem", "roles": ["executor", "fanout"]}],
 }
 sf.model_registry.load = lambda *a, **k: DATA
@@ -74,7 +76,7 @@ def rendered(writes):
 
 
 def plan(job):
-    return sf.plan_job(dict(job), DATA, TMP, False)
+    return sf.plan_job(dict(job), DATA, TMP)
 
 
 def refuses(job, needle):
@@ -168,7 +170,7 @@ case("a codex event stream's final message is its last agent_message",
      lambda: sf.dispatch_result.final_message_of(CODEX) == "codex final")
 
 # ---- 2b. a legal context suffix on the model id ------------------------------------------------
-case("a `[1m]` model id plans the bare row (the launcher adds the suffix for a 1M-window row)",
+case("a `[1m]` model id plans the bare row (the runner adds the suffix for a 1M-window row)",
      lambda: flag_values(plan(dict(DJOB, model="fake-model-1[1m]"))[1], "-m") == ["fake-model-1"])
 case("a `[1m]` alias plans the bare alias",
      lambda: flag_values(plan(dict(DJOB, model="fakem[1m]"))[1], "-m") == ["fakem"])
@@ -223,7 +225,7 @@ def _ttl(label):
         return None
 
 
-case("an author job with cacheTtl 1h launches with SIDECAR_CACHE_TTL=1h; a job without the field leaves it to the launcher",
+case("an author job with cacheTtl 1h launches with SIDECAR_CACHE_TTL=1h; a job without the field leaves it to the runner",
      lambda: _ttl_code == 0 and _ttl("ct1") == "1h" and _ttl("ct2") == "")
 case("a cacheTtl other than 5m or 1h is refused before launch",
      lambda: refuses({"label": "ct3", "alias": "fakem", "effort": "high", "kind": "author", "promptFile": PROMPT, "cacheTtl": "2h"},

@@ -25,10 +25,7 @@ import citers
 import close_predicates
 import deleted_origins
 import drift_scan
-import escape_log
 import mechanism_census
-import reach_census
-import restate_scan
 import review_ledger
 import review_snapshot
 import session_audit_inputs as inputs
@@ -36,7 +33,6 @@ import task_record
 import triage
 sys.path.insert(0, str(TOOLS.parent / "scripts"))
 import main_check
-import rule_retirement
 
 RULE = ".claude/rules/a.md"
 SPACED = ".claude/rules/\u00e9.md"  # not printable ASCII: committed_objects reads it through `rev-parse`
@@ -118,11 +114,9 @@ class NestedRoot(unittest.TestCase):
         self.assertEqual(citers.head_text(self.root, RULE), "two\n")
         self.assertEqual(citers.text_at(self.root, self.base, RULE), "one\n")
 
-    def test_restate_scan_reads_revision_texts(self):
-        self.assertEqual(restate_scan.revision_texts(self.root, [RULE], self.base), {RULE: "one\n"})
-
     def test_mechanism_census_finds_a_root_relative_path_at_a_revision(self):
-        self.assertTrue(mechanism_census._exists_at(self.root, self.head, RULE))
+        self.assertEqual(mechanism_census._existing(self.root, [(self.head, RULE), (self.head, RULE + ".absent")]),
+                         {(self.head, RULE)})
 
     def test_a_landed_commit_lists_root_relative_changes(self):
         self.assertEqual([change.path for change in triage.changes_from_commit(str(self.root), self.head)], [RULE])
@@ -159,9 +153,6 @@ class NestedRootLane(unittest.TestCase):
         cls.scratch = cls.root / ".claude/scratch/evidence.md"
         cls.scratch.parent.mkdir(parents=True)
         cls.scratch.write_text(cls.RULE_TEXT + "\n", encoding="utf-8")
-        cls.plan = cls.root / ".claude/plans/lane.md"
-        cls.plan.parent.mkdir(parents=True)
-        cls.plan.write_text("# Lane plan\n", encoding="utf-8")
 
     @classmethod
     def tearDownClass(cls):
@@ -173,12 +164,6 @@ class NestedRootLane(unittest.TestCase):
             [{"id": "F1", "evidence": [{"file": ".claude/scratch/evidence.md", "quote": self.RULE_TEXT}]}],
             root=self.lane)
         self.assertEqual(result["verdicts"]["F1"]["verdict"], "VERIFIED", result["verdicts"]["F1"])
-
-    def test_a_lane_finds_a_plan_at_its_own_depth_in_the_main_checkout(self):
-        import lens_briefs
-        self.assertEqual([Path(h).resolve() for h in _checkout_root.main_homes(
-            str(self.lane), review_snapshot.layout)], [self.lane.resolve(), self.root.resolve()])
-        lens_briefs._refuse_bad_spec({"sessionAudit": {"plan": ".claude/plans/lane.md"}}, self.lane)
 
     def test_a_spill_path_a_lane_lacks_is_read_from_the_main_checkouts_nested_root(self):
         import dispatch_result
@@ -313,14 +298,6 @@ class DefaultRoot(unittest.TestCase):
             self.assertIn("1 consumer file(s) scanned", out.getvalue())
         self.in_each_layout(check)
 
-    def test_the_reach_census_defaults_to_the_roots_transcript_folder(self):
-        import re
-        self.in_each_layout(lambda root: self.assertEqual(
-            reach_census.default_project(), re.sub(r"[^A-Za-z0-9]", "-", str(root))))
-
-    def test_escape_log_resolves_against_the_root(self):
-        self.in_each_layout(lambda root: self.assertEqual(Path(escape_log.claude_dir()).resolve(), root / ".claude"))
-
     def test_the_review_ledger_cli_reads_the_roots_ledger(self):
         os.environ.pop("HARNESS_REVIEW_LEDGER", None)
 
@@ -331,13 +308,6 @@ class DefaultRoot(unittest.TestCase):
 
     def test_main_check_names_the_harness_root_as_its_repo(self):
         self.in_each_layout(lambda root: self.assertEqual(Path(main_check.repo_root(None)).resolve(), root))
-
-    def test_rule_retirement_reads_the_roots_ledger(self):
-        os.environ.pop("HARNESS_REVIEW_LEDGER", None)
-
-        def check(root):
-            self.assertEqual(rule_retirement._load_ledger({})["rows"][0]["subject"], "s")
-        self.in_each_layout(check)
 
     def test_the_task_record_store_sits_in_the_root(self):
         os.environ.pop("HARNESS_TASK_RECORD_DIR", None)
@@ -371,8 +341,8 @@ class NestedRootDeletion(unittest.TestCase):
         self.assertNotIn("template/", out)
 
 
-# A tool or script reaches the cwd only for a reason named here, at the number of sites the reason covers, so a new
-# default-root read in a listed file still fails. Every other cwd read is a default root, which is
+# A tool or script reaches the cwd only for a reason named here, at no more sites than the reason covers, so a new
+# default-root read in a listed file still fails and a removed one passes. Every other cwd read is a default root, which is
 # `CLAUDE_PROJECT_DIR` or `_checkout_root.harness_root()` (a shell's cwd drifts into subdirectories).
 CWD_READS = {
     "scripts/lib/launch_settings.py": (1, "a child named no workdir runs in the launch cwd, so that project's own settings say whether it already registers the floor and amendment hooks"),
@@ -380,14 +350,12 @@ CWD_READS = {
     "tools/index_commit.py": (1, "git index plumbing: its paths are relative to the git toplevel"),
     "tools/baseline_identity.py": (1, "git runs a pre-push hook at the pushing repository's top level, so the cwd is the repository whose push it judges"),
     "tools/dispatch_size.py": (1, "the base for relative paths a caller wrote in a dispatch spec"),
-    "tools/floor_replay.py": (1, "a `_git_run.run` read made with no cwd runs git in the process's cwd, so the index substitution resolves its target from there"),
-    "tools/dispatch_take.py": (1, "the process cwd is the fact a retirement check judges"),
+    "tools/job_call.py": (1, "a job named no workdir runs in the launch cwd"),
     "tools/machine_slots.py": (1, "records the holder's own cwd as a fact in its lane note"),
     "tools/orchestration_metrics.py": (2, "a diagnostic prints the cwd it searched; the session-store match is a separate use"),
-    "tools/sidecar_fanout.py": (5, "the cwd a launched job and its relative inputs resolve against"),
+    "tools/sidecar_fanout.py": (4, "the cwd a launched job and its relative inputs resolve against"),
     "tools/vault_sync.py": (1, "git runs the pre-commit hook from the worktree top, so the cwd is that top with no "
                                "rev-parse spawn"),
-    "scripts/_read_recorder/sitecustomize.py": (2, "records the cwd a child process ran in"),
 }
 CWD_PATTERN = re.compile(r"os\.getcwd\(\)|\bPath\.cwd\(\)|pathlib\.Path\.cwd\(\)|default=['\"]\.['\"]")
 
@@ -401,7 +369,7 @@ class NoCwdRootDefault(unittest.TestCase):
                 rel = path.relative_to(claude).as_posix()
                 lines = [str(n) for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
                          if CWD_PATTERN.search(line) and not line.lstrip().startswith("#")]
-                if len(lines) != CWD_READS.get(rel, (0, ""))[0]:
+                if len(lines) > CWD_READS.get(rel, (0, ""))[0]:
                     found[rel] = lines
         self.assertEqual(found, {}, "a default root is harness_root(); a real cwd use goes in CWD_READS with its reason")
 

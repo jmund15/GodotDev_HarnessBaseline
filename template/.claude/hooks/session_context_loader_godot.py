@@ -10,7 +10,7 @@ is reported by the loader as a `step_modules` status and never blocks session st
 
 Hooks the loader calls, in session order:
   early_setup(root, cloud)                                 cloud toolchain install and docs cache
-  setup(root, source, worktree, cloud, submodule_ready)    .runsettings, import cache, dotnet build
+  setup(root, source, worktree, cloud, submodule_ready)    .runsettings, import cache
   persist_env(root, cloud)                                 CLAUDE_ENV_FILE exports on cloud
   env_lines(root, cloud)                                   the GODOT_BIN line
   context_lines(root, recent_commits)                      the Jmodot commits block
@@ -28,11 +28,6 @@ import sys
 import time
 from pathlib import Path
 
-import _file_lock
-from _git_run import run as git_run
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-import machine_slots  # noqa: E402
 
 
 def godot_project(root: Path) -> bool:
@@ -93,7 +88,7 @@ def adopt_cloud_dotnet() -> str:
     return ""
 
 # Update on every Godot engine upgrade — both platform fallback paths use this.
-GODOT_VERSION = "4.7.1-stable"
+GODOT_VERSION = "4.8-stable"
 
 
 def get_godot_bin() -> str:
@@ -183,14 +178,14 @@ def godot_docs_cache_issue(root: Path) -> str | None:
         return None
 
 
-# Each of the import and build steps gets this long; the loader's hook registration allows 600 s in all.
+# The import step gets this long; the loader's hook registration allows 600 s in all.
 STEP_TIMEOUT_S = 120
 # A second session start waits this long for the first import, then reports it rather than start another engine.
 IMPORT_LOCK_WAIT_S = 5
 
 
 def _outran(step: str) -> str:
-    """A step past its timeout has no verdict: a cold cloud import or build is slow, not broken."""
+    """A step past its timeout has no verdict: a cold cloud import is slow, not broken."""
     return f"UNKNOWN: {step} did not finish in {STEP_TIMEOUT_S} s; run it in the background and read its result"
 
 
@@ -198,196 +193,42 @@ def _imported_present(imported_dir: Path) -> bool:
     return imported_dir.exists() and any(imported_dir.iterdir())
 
 
-def _import_lock_path(root: Path) -> Path:
-    """The lock one session start holds while it imports this checkout. It lives outside `.godot` so a resave can
-    never touch it, and its holder's open handle is the liveness proof, so a crashed import blocks no later start."""
-    return root / ".claude" / ".cache" / "import_cache.lock"
-
-
 def setup_import_cache(root: Path) -> str:
-    """Report cache presence; regenerate only when absent, without hiding failed imports. One import per
-    checkout: a lock (whose holder's open handle the OS closes on exit, so a crash leaves it free) makes a second
-    session start report the running import instead of starting a second engine over the same files."""
-    imported_dir = root / ".godot" / "imported"
+    """Import a checkout that has no import cache, through `scripts/engine_import.py`, whose lock and stamp every
+    engine and test launch shares. A present cache is not revalidated here: the next launch does that."""
     try:
-        if _imported_present(imported_dir):
+        if _imported_present(root / ".godot" / "imported"):
             return "PRESENT (not revalidated)"
         godot_bin = get_godot_bin()
         if not godot_bin:
             return "SKIPPED (godot binary not found)"
-        lock = _file_lock.acquire(str(_import_lock_path(root)), IMPORT_LOCK_WAIT_S,
-                                  "session start %d importing" % os.getpid())
-        if lock is None:
-            # A held lock means another start is importing; a lock that could not be created at all falls back to
-            # today's unlocked import rather than never regenerating the cache.
-            if _import_lock_path(root).exists():
-                return "IN PROGRESS (another session start is importing this checkout)"
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+        import engine_import
+        import engine_userdata
         try:
-            if _imported_present(imported_dir):
-                return "PRESENT (imported by another session start)"
-            from runpy import run_path
-            resolve = run_path(str(Path(__file__).resolve().parents[1] / 'scripts/engine_userdata.py'))['isolation']
-            values = resolve(root)
-            result = subprocess.run(
-                [godot_bin, "--headless", "--path", str(root), "--import", "--quit"],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=STEP_TIMEOUT_S,
-                cwd=str(root), env=dict(os.environ, **values), stdin=subprocess.DEVNULL
-            )
-            if result.returncode != 0:
-                return f"FAILED: import exit {result.returncode} (partial resources are not success; USERDIR={values['USERDIR']})"
-            if _imported_present(imported_dir):
-                return f"FIXED (regenerated; USERDIR={values['USERDIR']})"
-            return f"FAILED: import returned success but produced no imported resources (USERDIR={values['USERDIR']})"
-        finally:
-            _file_lock.release(lock)
+            engine_userdata.require_project_engine(root, godot_bin)
+        except ValueError as refusal:
+            return f"SKIPPED ({refusal})"
+        values = engine_userdata.isolation(root)
+
+        # The engine directly, not the shell wrapper: the timeout then ends the import itself.
+        def engine(repo, _log):
+            return subprocess.run(
+                [godot_bin, "--headless", "--path", str(repo), "--import", "--quit"],
+                capture_output=True, timeout=STEP_TIMEOUT_S, cwd=str(repo), env=dict(os.environ, **values),
+                stdin=subprocess.DEVNULL).returncode
+
+        outcome, _, detail = engine_import.ensure(root, engine=engine, wait_s=IMPORT_LOCK_WAIT_S).partition(" ")
+        detail = detail.removeprefix("reason=")
+        if outcome == "IMPORT=RAN":
+            return f"FIXED (regenerated; USERDIR={values['USERDIR']})"
+        if outcome == "IMPORT=FAILED":
+            return f"FAILED: {detail} (USERDIR={values['USERDIR']})"
+        return {"IMPORT=BUSY": "IN PROGRESS", "IMPORT=CURRENT": "PRESENT"}.get(outcome, "SKIPPED") + (f" ({detail})" if detail else "")
     except subprocess.TimeoutExpired:
         return _outran("import")
     except Exception as error:
         return f"UNKNOWN: import cache check failed ({error})"
-
-
-# Re-entry reports prior verification without spawning another build. A recent,
-# clean, same-HEAD cache may also avoid a startup build, but never claims current health.
-BUILD_VERIFY_TTL_SECONDS = 30 * 60
-
-
-def _git_head(root: Path) -> str:
-    try:
-        result = git_run(["rev-parse", "HEAD"], cwd=str(root), timeout=5)
-        return result.text.strip() if result.returncode == 0 else ""
-    except Exception:
-        return ""
-
-
-def _tree_dirty(root: Path) -> bool | None:
-    """Whether the checkout has uncommitted changes, or None when it cannot be inspected."""
-    try:
-        result = git_run(["status", "--porcelain"], cwd=str(root), timeout=15, optional_locks=False)
-        return bool(result.stdout.strip()) if result.returncode == 0 else None
-    except Exception:
-        return None
-
-
-def _build_cache_path(root: Path) -> Path:
-    return root / ".claude" / ".cache" / "build_verify.json"
-
-
-def cached_build_result(root: Path) -> str | None:
-    """Return the cached OK result if fresh and HEAD-matched, else None."""
-    try:
-        cache = json.loads(_build_cache_path(root).read_text(encoding="utf-8"))
-        if not cache.get("result", "").startswith("OK"):
-            return None
-        age = time.time() - float(cache.get("ts", 0))
-        if not 0 <= age <= BUILD_VERIFY_TTL_SECONDS:
-            return None
-        head = _git_head(root)
-        if not head or cache.get("head") != head:
-            return None
-        if cache.get("clean") is not True or _tree_dirty(root) is not False:
-            return None
-        return cache["result"]
-    except Exception:
-        return None
-
-
-def store_build_result(root: Path, result: str) -> None:
-    try:
-        from _hook_state import write_json_atomic
-        path = _build_cache_path(root)
-        write_json_atomic(str(path), {
-            "ts": time.time(), "head": _git_head(root), "result": result,
-            "clean": _tree_dirty(root) is False,
-        })
-    except Exception:
-        pass
-
-
-# Re-entry does not establish unchanged build inputs; retained results are labelled PREVIOUS.
-NO_BUILD_SOURCES = ("resume", "compact")
-
-
-def stored_build_result(root: Path, source: str) -> str:
-    """The last stored verify, tagged with its age and whether HEAD moved since; never builds."""
-    try:
-        cache = json.loads(_build_cache_path(root).read_text(encoding="utf-8"))
-        result = str(cache.get("result") or "")
-        if result:
-            age_min = int((time.time() - float(cache.get("ts", 0))) / 60)
-            moved = "" if cache.get("head") == _git_head(root) else ", HEAD moved since"
-            return f"PREVIOUS: {result} [last verify {age_min}m ago{moved}; {source} skips the build]"
-    except Exception:
-        pass
-    return f"SKIPPED ({source}: no stored verify)"
-
-
-def build_status(root: Path, source: str, submodule_ready: bool, verify=None) -> str:
-    """Build verdict for this SessionStart: no build when the submodule is not ready or the
-    source is a re-entry; a fresh same-HEAD OK verify is served from cache
-    (BUILD_VERIFY_TTL_SECONDS); otherwise dotnet runs and the result is stored. A build skipped for want of
-    a machine lane is reported and not stored, so it never replaces the last verify."""
-    if not submodule_ready:
-        return "SKIPPED (submodule not ready)"
-    if source in NO_BUILD_SOURCES:
-        return stored_build_result(root, source)
-    cached = cached_build_result(root)
-    if cached:
-        return f"PREVIOUS: {cached} [cached <{BUILD_VERIFY_TTL_SECONDS // 60}m; not a current build]"
-    result = (verify or verify_build)(root)
-    if not result.startswith("SKIPPED"):
-        store_build_result(root, result)
-    return result
-
-
-def verify_build(root: Path) -> str:
-    """Run dotnet build under one machine lane and report success/failure. The build never waits for a lane:
-    a session start queued behind a held pool would stall for as long as the hold, and a build run beside a
-    whole-machine hold loads the run that hold protects, so a pool with no free lane skips the build."""
-    try:
-        held = machine_slots.take(deadline=time.time())
-    except machine_slots.SlotStoreError as e:
-        return f"SKIPPED (machine slots unavailable: {e})"
-    if held is None:
-        holders = "; ".join(dict.fromkeys(f"pid {h['pid']} {h['label'] or h['command']}".rstrip()
-                                          for h in machine_slots.lane_holders()))
-        return "SKIPPED (no machine slot free" + (f", held by {holders}" if holders else "") + "; the build did not wait)"
-    try:
-        return _dotnet_build(root)
-    finally:
-        machine_slots.release_all(held)
-
-
-def _dotnet_build(root: Path) -> str:
-    try:
-        result = subprocess.run(
-            ["dotnet", "build", "--nologo", "-v", "q"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=STEP_TIMEOUT_S, cwd=str(root),
-            stdin=subprocess.DEVNULL,
-        )
-        # Parse error/warning counts from last lines
-        output = result.stdout + result.stderr
-        errors = 0
-        warnings = 0
-        for line in output.splitlines():
-            line_stripped = line.strip()
-            if "Error(s)" in line_stripped:
-                try:
-                    errors = int(line_stripped.split()[0])
-                except (ValueError, IndexError):
-                    pass
-            if "Warning(s)" in line_stripped:
-                try:
-                    warnings = int(line_stripped.split()[0])
-                except (ValueError, IndexError):
-                    pass
-
-        if result.returncode == 0 and errors == 0:
-            return f"OK ({warnings} warnings)" if warnings else "OK"
-        return f"FAILED ({errors} errors, {warnings} warnings)"
-    except subprocess.TimeoutExpired:
-        return _outran("build")
-    except Exception as e:
-        return f"FAILED: {e}"
 
 
 def get_jmodot_commits(root: Path, recent_commits, count: int = 3) -> list[str]:
@@ -399,7 +240,7 @@ def get_jmodot_commits(root: Path, recent_commits, count: int = 3) -> list[str]:
 
 
 # cloud-setup.sh measured 29-32 s; the ceiling leaves the rest of the 600 s SessionStart budget
-# to submodule init, import and build.
+# to submodule init and import.
 CLOUD_SETUP_TIMEOUT_S = 300
 DOCS_CACHE_TIMEOUT_S = 60
 
@@ -509,7 +350,6 @@ def setup(root: Path, source: str, worktree: bool, cloud: bool, submodule_ready:
         results["runsettings"] = setup_runsettings(root)
     results["import_cache"] = (
         setup_import_cache(root) if submodule_ready else "SKIPPED (submodule not ready)")
-    results["build"] = build_status(root, source, submodule_ready)
     return results
 
 

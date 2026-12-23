@@ -92,7 +92,7 @@ def plant(home, *, ledger=None, key=FAKE_KEY, env_file=True, cache=None, plan=PL
 
 def run(env, url, *argv):
     result = subprocess.run([sys.executable, str(SCRIPT), *argv], capture_output=True, text=True,
-                            encoding="utf-8", errors="replace", timeout=60,
+                            encoding="utf-8", errors="replace",
                             env=dict(env, ANTHROPIC_CONSOLE_COST_REPORT_URL=url))
     return result
 
@@ -304,7 +304,7 @@ def main():
         case("the scan finds a planted reference (the instrument is live)",
              str(planted) in scan_for_audit_file([str(planted)]), str(planted))
         tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True,
-                                 encoding="utf-8", errors="replace", timeout=120)
+                                 encoding="utf-8", errors="replace")
         files = [str(ROOT / line) for line in tracked.stdout.splitlines() if line.strip()]
         # The script this slice adds is untracked until the dispatcher commits it, so the scan
         # covers it explicitly; every OTHER path it covers is tracked.
