@@ -25,7 +25,6 @@ Residual gap: an editor resave that drops a whole scripted section together with
 
 Modes:
     tres_script_strip_guard.py              # scan staged (git diff --cached); exit 1 on strip
-    tres_script_strip_guard.py --range A..B # scan a commit range (CI / PR review); exit 1 on strip
     judge(cwd, git_env)                     # git's commit-msg hook (`pre_bash_dispatch.COMMIT_JUDGES`)
     tres_script_strip_guard.py --worktree   # scan working tree vs HEAD; report, exit 0
     tres_script_strip_guard.py --worktree --repair-inplace  # restore stripped bindings IN PLACE
@@ -91,14 +90,9 @@ WHOLE_FILE = 1000000
 _GIT_ENV = None
 
 
-def diff_lines(range_arg, worktree=False, context=0):
+def diff_lines(worktree=False, context=0):
     cmd = ["git", "diff", "-U%d" % context, "--no-color"]
-    if worktree:
-        cmd += ["HEAD"]
-    elif range_arg:
-        cmd += [range_arg]
-    else:
-        cmd += ["--cached"]
+    cmd += ["HEAD"] if worktree else ["--cached"]
     cmd += ["--", "*.tres"]
     # quotepath off: a non-ASCII path stays readable, so a finding names a path the repair can open.
     return _git_run.run(cmd[1:], env=_GIT_ENV, prefix=("-c", "core.quotepath=off")).text.splitlines()
@@ -194,16 +188,16 @@ def stripped_sections(diff):
     return stripped
 
 
-def find_strips(range_arg, worktree=False):
+def find_strips(worktree=False):
     """Return [(path, removed, added, sections)] for files that lost a script binding.
 
     `sections` names the headers that kept their place and lost `script`; it is empty for a file whose
     removed lines could not be attributed, which keeps the net count of removed over added lines."""
-    changed = file_diffs(diff_lines(range_arg, worktree))
+    changed = file_diffs(diff_lines(worktree))
     suspects = {path: diff for path, diff in changed.items() if diff.removed}
     if not suspects:
         return []
-    whole = file_diffs(diff_lines(range_arg, worktree, WHOLE_FILE))
+    whole = file_diffs(diff_lines(worktree, WHOLE_FILE))
     findings = []
     for path, diff in suspects.items():
         stripped = stripped_sections(whole[path]) if path in whole else None
@@ -254,10 +248,10 @@ def report(findings):
     sys.stderr.write(bounded_report(lead, rows, scratch_list()))
 
 
-def standalone(range_arg):
+def standalone():
     if os.environ.get("HARNESS_ALLOW_TRES_SCRIPT_REMOVAL"):
         return 0
-    findings = find_strips(range_arg)
+    findings = find_strips()
     if not findings:
         return 0
     report(findings)
@@ -271,7 +265,7 @@ def judge(cwd, git_env=None):
         return None
     global _GIT_ENV
     _GIT_ENV = git_environ(git_env)
-    findings = find_strips(None)
+    findings = find_strips()
     if not findings:
         return None
     reason = (
@@ -288,7 +282,7 @@ def worktree_scan(repair=False):
 
     Always exits 0 -- a SessionStart hook must inform, not block.
     """
-    findings = find_strips(None, worktree=True)
+    findings = find_strips(worktree=True)
     if not findings:
         return 0
     header = (
@@ -463,8 +457,7 @@ def main():
             return 0
     if "--worktree" in args:
         return worktree_scan(repair="--repair-inplace" in args)
-    range_arg = args[1] if len(args) > 1 and args[0] == "--range" else None
-    return standalone(range_arg)
+    return standalone()
 
 
 if __name__ == "__main__":

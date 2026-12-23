@@ -8,7 +8,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-STUB = '''param([string] $Repo, [string] $Only, [switch] $IgnoreEditor, [switch] $RetryOnly)
+STUB = '''param([string] $Repo, [string] $Only, [switch] $IgnoreEditor, [switch] $RetryOnly, [string] $LogicFilter,
+      [string] $LogicLabel, [int] $TimeoutMs, [switch] $NoIntegration)
 Write-Output "STUB only=$Only retry=$($RetryOnly.IsPresent)"
 exit 0
 '''
@@ -22,6 +23,12 @@ FAILING = 'def main():\n    print("REFCOUNT_GUARD_FINDING")\n    return 1\n'
 def generic_guard_files():
     text = (ROOT / '.claude/scripts/StaticGuards.ps1').read_text(encoding='utf-8')
     return re.findall(r"=\s*'(\w+\.py)'", text)
+
+
+def plant_diagnostics(repo, results):
+    target = repo / '.godot/mono/temp/obj/Debug/doc_diagnostics.sarif'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({'runs': [{'results': results}]}), encoding='utf-8')
 
 
 class VerifyStaticGuardsTests(unittest.TestCase):
@@ -41,6 +48,11 @@ class VerifyStaticGuardsTests(unittest.TestCase):
         (self.tmp / 'Tests/Logic').mkdir(parents=True)
         (self.tmp / 'Tests/Integration/Prototypes').mkdir(parents=True)
 
+        for part in ('scripts/doc_defects.py', 'tools/cli_usage.py'):
+            (self.tmp / '.claude' / part).parent.mkdir(exist_ok=True)
+            shutil.copy(ROOT / '.claude' / part, self.tmp / '.claude' / part)
+        plant_diagnostics(self.tmp, [])
+
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -56,7 +68,7 @@ class VerifyStaticGuardsTests(unittest.TestCase):
         run = self.run_verify()
         out = run.stdout + run.stderr
         self.assertEqual(run.returncode, 0, out)
-        self.assertIn('GUARDS nullstrip=OK', out)
+        self.assertIn('GUARDS tool_cascade=OK', out)
         self.assertIn('refcount_free=OK', out)
         self.assertIn('STUB only=Prototypes retry=False', out)
 
@@ -91,6 +103,26 @@ class VerifyStaticGuardsTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, out)
         self.assertNotIn('domain_map', out)
         self.assertIn('STUB only=Prototypes retry=False', out)
+
+    def test_a_doc_comment_defect_reds_a_green_run_by_name(self):
+        plant_diagnostics(self.tmp, [{'ruleId': 'CS1734', 'level': 'warning', 'message': {'text': 'planted'},
+                                      'locations': [{'physicalLocation': {
+                                          'artifactLocation': {'uri': (self.tmp / 'Planted.cs').resolve().as_uri()},
+                                          'region': {'startLine': 2, 'startColumn': 3}}}]}])
+        run = self.run_verify()
+        out = run.stdout + run.stderr
+        self.assertEqual(run.returncode, 1, out)
+        self.assertIn('STUB only=Prototypes', out)
+        self.assertIn('FAILED_TEST=DocComment:Planted.cs:CS1734', out)
+        self.assertIn('VERIFY=FAIL', out)
+
+    def test_doc_comments_no_compile_reported_block_a_green_run(self):
+        shutil.rmtree(self.tmp / '.godot')
+        run = self.run_verify()
+        out = run.stdout + run.stderr
+        self.assertEqual(run.returncode, 4, out)
+        self.assertIn('DOCS=UNREAD', out)
+        self.assertIn('VERIFY=BLOCKED', out)
 
     def test_retry_only_continues_a_run_whose_guards_already_passed(self):
         (self.tmp / '.claude/hooks/refcounted_free_guard.py').write_text(FAILING, encoding='utf-8', newline='\n')

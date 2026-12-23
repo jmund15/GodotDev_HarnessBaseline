@@ -16,6 +16,9 @@
 
   Budget: the batcher has no whole-run budget; a batch's own hang cap is the only time bound.
 
+  Held run: with a `*.pin.ps1` beside the scripts the batcher holds its checkout, builds and imports once, runs the
+  recompile pass alone, then the units side by side as held children.
+
   Unmeasured segments: a segment with no manifest entry gets a batch of its own, never packed beside another segment, and
   its batch's hang cap is the cost ceiling (also for its HANG retry); a fully measured batch keeps 60 s + 3x its expected
   seconds, floored at 120 s.
@@ -139,14 +142,6 @@ $restoreMatch = [regex]::Match($ibSrc, '(?s)function Restore-PriorGreens \{.*?
 ?
 ')
 $cases += @{ label = 'retry-only: Restore-PriorGreens is extractable from IntegrationBatches.ps1'; ok = $restoreMatch.Success }
-$cases += @{ label = 'retry-only: the runner derives its digest through TreeDigest.ps1 Get-TreeDigest (no -TreeDigest parameter) and Save-BatchState records it'
-             ok = ($src -match 'Get-TreeDigest -Repo \$repo' -and $src -notmatch '\[string\] \$TreeDigest' -and
-                   $src -match [regex]::Escape('Restore-PriorGreens -Plan $plan -StatePath $statePath -TreeDigest $runDigest') -and $ibSrc -match '(?m)^\s+treeDigest\s+= \$TreeDigest') }
-$cases += @{ label = 'retry-only: the runner derives the gate execution identity and passes it to the restore and the state write'
-             ok = ($src -match 'Get-GateIdentity' -and
-                   $src -match [regex]::Escape('Restore-PriorGreens -Plan $plan -StatePath $statePath -TreeDigest $runDigest -GateIdentity $runIdentity') -and
-                   $src -match [regex]::Escape('Save-BatchState -StatePath $statePath -Plan $plan -TargetBatchSec $TargetBatchSec -TreeDigest $runDigest -GateIdentity $runIdentity') -and
-                   $ibSrc -match '(?m)^\s+gateIdentity\s+= \$GateIdentity') }
 function Invoke-Restore {
     param([string] $StateJson, [string] $Digest, [string] $Identity = 'g1')
     $tag = [System.Guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -302,15 +297,11 @@ $cases += @{ label = 'contract: the batcher prints TRX_DIR=<runsRoot> through th
              ok = ($ibSrc -match [regex]::Escape('$lines.Add("TRX_DIR=$RunsRoot")') -and $src -match '-RunsRoot \$runsRoot') }
 $cases += @{ label = 'contract: a standalone batcher mints a verify- run id and runs retention only for a run dir it minted'
              ok = ($src -match [regex]::Escape("'verify-{0}'") -and $src -match 'Remove-OldRunDirs' -and $src -match 'PSBoundParameters\.ContainsKey\(''RunId''\)') }
-$cases += @{ label = 'contract: every batch and retry runs through Invoke-RunPool at width 1 under -ResultsRoot $runsRoot, launched by Start-SuiteChild'
-             ok = (([regex]::Matches($src, 'Invoke-RunPool -Units @\(\$u\) -ResultsRoot \$runsRoot -MaxParallel 1 -Launch \$launch')).Count -eq 1 -and
-                   $src -match 'Invoke-BatchUnit \$unitByLabel\[\$p\.label\]' -and $src -match 'Invoke-BatchUnit \$u\b' -and
-                   $src -match '\$launch = \{ param\(\$x\) Start-SuiteChild -Unit \$x -ResultsRoot \$runsRoot( -Verbosity \$Verbosity)? \}' -and $src -notmatch '& pwsh -NoProfile -File \$wrapper') }
 $gateSrc = Get-Content (Join-Path $here '..\scripts\regression_gate.ps1') -Raw
 # The gate's pool children run under this one dir (behaviour: test_regression_gate_held.ps1 G1); the gate no longer invokes the batcher.
 $cases += @{ label = 'gate: mints gate-<runId>, passes every pool child that dir as -ResultsRoot, and prints TRX_DIR'
              ok = ($gateSrc -match 'New-RunDir -RunsRoot \$runsParent -RunId "gate-\$runId"' -and $gateSrc -match '\$gpRunDir = \$script:RunDir' -and
-                   $gateSrc -match 'Start-SuiteChild -Unit \$u -ResultsRoot \$gpRunDir -Held' -and $gateSrc -match 'TRX_DIR=' -and $gateSrc -notmatch 'run_integration_batched\.ps1''') }
+                   $gateSrc -match 'Invoke-HeldPool -Units \$Units -ResultsRoot \$gpRunDir' -and $gateSrc -match 'TRX_DIR=' -and $gateSrc -notmatch 'run_integration_batched\.ps1''') }
 $cases += @{ label = 'gate: joins each FAILED_TEST with its FAILED_MSG in the detail'; ok = ($gateSrc -match 'FAILED_MSG=') }
 
 
@@ -608,6 +599,7 @@ try {
     # code. The stub below then replaces run_test_suite.ps1.
     . (Join-Path $here '_gate_fixture.ps1')
     Copy-GateCodeSet -From (Join-Path $here '..') -To (Join-Path $sb 'repo\.claude')
+    Get-ChildItem -LiteralPath $sbScripts -Filter '*.pin.ps1' | Remove-Item -Force
     foreach ($seg in 'Alpha', 'Beta', 'Gamma', 'Delta') { New-Item -ItemType Directory -Force -Path (Join-Path $sb "repo\Tests\Integration\$seg") | Out-Null }
     # Target 60 s: Alpha 50 -> B1, Beta 40 -> B2, Gamma 30 -> B3, Delta 20 joins B2 (60). Plan order B1, B2, B3 is not
     # longest-first (B2 is the longest), so a width-1 run in plan order shows the batcher kept its order.
@@ -653,7 +645,7 @@ exit 0
                  ok = ($order -eq 'Integration_B1,Integration_B2,Integration_B3,Integration_B2_retry') }
     $cases += @{ label = "A6 e2e: the retried unit ends GREEN in the state file ($stateRows)"
                  ok = ($stateRows -eq 'Integration_B1:GREEN,Integration_B2:GREEN,Integration_B3:GREEN') }
-    $cases += @{ label = 'A6 e2e: a standalone run takes no held checkout and passes no --no-build; every child gets -IgnoreEditor and -ResultsRoot'
+    $cases += @{ label = 'A6 e2e: without a pin beside the scripts no child is held; every child gets -IgnoreEditor and -ResultsRoot'
                  ok = ($callLines.Count -eq 4 -and -not ($callLines | Where-Object { $_ -match 'HeldCheckout|RecompilePass|NoBuild|no-build' }) -and
                        -not ($callLines | Where-Object { ($_ -split '\|')[1] -notmatch 'IgnoreEditor' -or ($_ -split '\|')[1] -notmatch 'ResultsRoot' })) }
     $cases += @{ label = 'A6 e2e: every child writes under TestResults/runs/verify-<timestamp>/ and the batcher prints that TRX_DIR'
@@ -661,10 +653,235 @@ exit 0
     $roTail = ($roOut -split "`n" | Select-Object -Last 4) -join ' / '
     $cases += @{ label = "F14 standalone -RetryOnly on the unchanged tree keeps every prior green and launches nothing (exit=$roCode launched=$roCalls; $roTail)"
                  ok = ($roCode -eq 0 -and $roCalls -eq 0 -and $roOut -notmatch 'RETRY_ONLY_IGNORED' -and $roOut -match 'TOTAL passed=8 failed=0' -and $roOut -match 'COMPLETENESS=OK') }
-    $cases += @{ label = 'A6 standalone: the batcher source takes no held checkout and derives no --no-build'
-                 ok = ($src -notmatch 'Enter-HeldCheckout|-Held\b|--no-build|GDUNIT4_SKIP_RECOMPILE') }
 } finally {
     Remove-Item -Recurse -Force $sb -ErrorAction SilentlyContinue
+}
+# --- the held run: the shipped batcher in a checkout with a pin beside its scripts, a fake dotnet, a stub importer and a stub
+# run_test_suite.ps1 whose behaviour per label each scenario plants. Each scenario has its own checkout and TEMP, so they run
+# side by side. -----------------------------------------------------------------------------------------------------------
+$hb = Join-Path ([System.IO.Path]::GetTempPath()) ("ribhb_" + [System.Guid]::NewGuid().ToString('N').Substring(0, 8))
+try {
+    $tpl = Join-Path $hb 'template'
+    $tplRepo = Join-Path $tpl 'repo'
+    $tplScripts = Join-Path $tplRepo '.claude\scripts'
+    $hbBin = Join-Path $hb 'bin'
+    New-Item -ItemType Directory -Force -Path $tplScripts, $hbBin | Out-Null
+    . (Join-Path $here '_gate_fixture.ps1')
+    Copy-GateCodeSet -From (Join-Path $here '..') -To (Join-Path $tplRepo '.claude')
+    Get-ChildItem -LiteralPath $tplScripts -Filter '*.pin.ps1' | Remove-Item -Force
+    Set-Content -Path (Join-Path $tplScripts 'proof.pin.ps1') -Encoding utf8 -Value @'
+function Test-GdUnitRecompileSkipSupport { param([string] $Repo) -not (Test-Path -LiteralPath (Join-Path $Repo '..\plan\pin_unsupported')) }
+function Get-GateTargetPinRequirement { 'the proof pin' }
+'@
+    foreach ($seg in 'Alpha', 'Beta') { New-Item -ItemType Directory -Force -Path (Join-Path $tplRepo "Tests\Integration\$seg") | Out-Null }
+    New-Item -ItemType Directory -Force -Path (Join-Path $tplRepo 'Tests\Logic') | Out-Null
+    # Alpha 50 s and Beta 40 s at target 60: two batches.
+    Set-Content -Path (Join-Path $tplRepo 'Tests\integration_batch_durations.json') -Encoding utf8 -Value '{"schema_version":3,"units":{"Alpha":{"seconds":50,"tests":2},"Beta":{"seconds":40,"tests":2}},"batch_wall":{}}'
+    Set-Content -Path (Join-Path $tplRepo 'Tests\regression_baseline.json') -Encoding utf8 -Value '{"suites":{"Integration":{"passed":4,"duration_sec":90}},"silent_skip_sentinels":{"Integration_min":1}}'
+    Set-Content -Path (Join-Path $tplRepo 'Tests\tracked.txt') -Encoding utf8 -Value 'as committed'
+    Set-Content -Path (Join-Path $tplRepo '.runsettings') -Encoding utf8 -Value '<RunSettings />'
+    Set-Content -Path (Join-Path $tplRepo '.gitignore') -Encoding utf8 -Value ".godot/`n.claude/`nTestResults/`n.runsettings"
+    Set-Content -Path (Join-Path $hbBin 'dotnet.ps1') -Encoding utf8 -Value @'
+$plan = Join-Path (Split-Path $args[1]) 'plan'
+Add-Content -LiteralPath (Join-Path $plan 'builds.log') -Value ($args -join ' ')
+if (Test-Path -LiteralPath (Join-Path $plan 'build_fails')) { 'planted : error CS0103: planted'; exit 1 }
+exit 0
+'@
+    # The import writes a sidecar beside a new asset, as the engine does.
+    Set-Content -Path (Join-Path $tplScripts 'engine_import.py') -Encoding utf8 -Value @'
+import pathlib, sys
+root = pathlib.Path(__file__).resolve().parents[3]
+plan = root / 'plan'
+with open(plan / 'imports.log', 'a', encoding='utf-8') as log:
+    log.write(' '.join(sys.argv[1:]) + '\n')
+if (plan / 'import_fails').exists():
+    print('IMPORT=FAILED exit=7 reason=planted')
+    sys.exit(1)
+if (plan / 'sidecar').exists():
+    (root / 'repo' / 'Tests' / 'planted.png.import').write_text('[remap]\n', encoding='utf-8')
+print('IMPORT=CURRENT')
+'@
+    # A label's planted behaviour is the file mode_<label> in the plan folder; none means a green run of two tests a segment
+    # (three for a filter that names none). 'meet:<label>' waits for that label's child to be running. Each call is its
+    # own file, named by its time, because children run side by side.
+    Set-Content -Path (Join-Path $tplScripts 'run_test_suite.ps1') -Encoding utf8 -Value @'
+param([string] $Filter, [string] $Label, [int] $TimeoutMs, [string] $ResultsRoot, [switch] $IgnoreEditor, [switch] $HeldCheckout,
+      [switch] $RecompilePass, [string] $Repo, [string] $Verbosity, [string] $RunMode, [long] $LockWaitMs)
+$plan = Join-Path $PSScriptRoot '..\..\..\plan'
+Set-Content -LiteralPath (Join-Path $plan "call_$([DateTime]::UtcNow.Ticks)_$Label") -Value "$Label|held=$([int]$HeldCheckout.IsPresent)|pass=$([int]$RecompilePass.IsPresent)"
+$mode = if (Test-Path -LiteralPath (Join-Path $plan "mode_$Label")) { (Get-Content -LiteralPath (Join-Path $plan "mode_$Label") -Raw).Trim() } else { 'green' }
+if ($mode -like 'meet:*') {
+    Set-Content -LiteralPath (Join-Path $plan "up_$Label") -Value x
+    $other = Join-Path $plan "up_$($mode.Substring(5))"
+    $until = (Get-Date).AddSeconds(90)
+    while (-not (Test-Path -LiteralPath $other) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 200 }
+    $mode = if (Test-Path -LiteralPath $other) { 'green' } else { 'red' }
+}
+if ($mode -eq 'hang') { Write-Output "STATUS=HANG  label=$Label"; exit 124 }
+if ($mode -eq 'locked') { Write-Output "STATUS=LOCK_TIMEOUT  label=$Label  lock=runtime-slots"; exit 125 }
+if ($mode -eq 'edit') { Set-Content -LiteralPath (Join-Path $Repo 'Tests\tracked.txt') -Value 'a peer edit' }
+$segs = @([regex]::Matches($Filter, '(?<!!~)Tests\.Integration\.(\w+)\.') | ForEach-Object { $_.Groups[1].Value })
+$n = if ($mode -eq 'zero') { 0 } elseif ($segs.Count) { 2 * $segs.Count } else { 3 }
+$dir = Join-Path $ResultsRoot $Label; New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$trx = Join-Path $dir "$Label.trx"
+Set-Content -LiteralPath $trx -Encoding utf8 -Value '<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results /></TestRun>'
+if ($mode -eq 'silent') { Write-Output 'WARN=SILENT_SKIP_SIGNATURE  signature=planted' }
+$failed = if ($mode -eq 'red') { 1 } else { 0 }
+Write-Output "TRX=$trx"; Write-Output "STATUS=DONE  label=$Label  exit=$failed  elapsed=0.2s  attempts=1"
+Write-Output "Passed!  - Failed:     $failed, Passed:     $n, Skipped:     0, Total:     $n"
+if ($failed) { Write-Output 'FAILED_TEST=Planted.Red' }
+exit $failed
+'@
+    foreach ($g in @(, @('init', '-q')) + @(, @('add', '-A')) + @(, @('commit', '-q', '-m', 'fixture'))) {
+        & git -C $tplRepo -c user.name=proof -c user.email=proof@example.invalid @g 2>$null | Out-Null
+    }
+    $hbPwsh = & { . (Join-Path $here '..\scripts\GodotProcess.ps1'); Get-PwshStart }
+
+    function New-Sandbox {
+        param([string] $Name)
+        $d = Join-Path $hb $Name
+        Copy-Item -LiteralPath $tpl -Destination $d -Recurse -Force
+        New-Item -ItemType Directory -Force -Path (Join-Path $d 'plan'), (Join-Path $d 'tmp') | Out-Null
+        $d
+    }
+    # A stamp the real writer's own snapshot matches.
+    function Set-Stamp {
+        param([string] $Sandbox)
+        $repo = Join-Path $Sandbox 'repo'
+        $scripts = Join-Path $repo '.claude\scripts'
+        New-Item -ItemType Directory -Force -Path (Join-Path $repo '.godot') | Out-Null
+        $cmd = ". '$scripts\GodotProcess.ps1'; . '$scripts\RuntimeSlots.ps1'; `$s = Get-RecompileSnapshot -Repo '$repo'; " +
+            "Write-SlotRecord -RecordDir '$repo\.godot' -Name 'gdunit4-recompiled' -Record ([ordered]@{ schema = 1; checkout = [IO.Path]::GetFullPath('$repo').TrimEnd('\','/'); completedUtc = (Get-Date).ToUniversalTime().ToString('o'); snapshot = `$s })"
+        $null = & pwsh -NoProfile -Command $cmd 2>&1
+    }
+    # Starts the sandbox's batcher over a fresh plant: $Modes is label -> behaviour, $Flags are plan files that only need to
+    # exist. Receive-Batcher returns what it did.
+    function Start-Batcher {
+        param([string] $Sandbox, [hashtable] $Modes = @{}, [string[]] $Flags = @(), [string[]] $BatcherArgs = @())
+        $plan = Join-Path $Sandbox 'plan'
+        Get-ChildItem -LiteralPath $plan | Remove-Item -Force
+        foreach ($k in $Modes.Keys) { Set-Content -LiteralPath (Join-Path $plan "mode_$k") -Value $Modes[$k] }
+        foreach ($f in $Flags) { Set-Content -LiteralPath (Join-Path $plan $f) -Value x }
+        $repo = Join-Path $Sandbox 'repo'
+        $psi = [System.Diagnostics.ProcessStartInfo]::new($hbPwsh.FilePath)
+        foreach ($a in @($hbPwsh.Lead) + @('-NoProfile', '-File', (Join-Path $repo '.claude\scripts\run_integration_batched.ps1'), '-Repo', $repo, '-IgnoreEditor') + $BatcherArgs) {
+            if ($a) { [void] $psi.ArgumentList.Add($a) }
+        }
+        $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $psi.Environment['TEMP'] = Join-Path $Sandbox 'tmp'
+        $psi.Environment['TMP'] = Join-Path $Sandbox 'tmp'
+        $psi.Environment['PATH'] = $hbBin + [IO.Path]::PathSeparator + $env:PATH
+        $psi.Environment['HARNESS_SLOT_BUDGET'] = '1'
+        [void] $psi.Environment.Remove('GODOT_BIN')
+        $p = [System.Diagnostics.Process]::Start($psi)
+        [pscustomobject]@{ proc = $p; sandbox = $Sandbox; out = $p.StandardOutput.ReadToEndAsync(); err = $p.StandardError.ReadToEndAsync() }
+    }
+    function Receive-Batcher {
+        param($Run)
+        $Run.proc.WaitForExit()
+        $plan = Join-Path $Run.sandbox 'plan'
+        $out = ($Run.out.Result + "`n" + $Run.err.Result) -replace "`r", ''
+        $read = { param($f) if (Test-Path (Join-Path $plan $f)) { @(Get-Content (Join-Path $plan $f)) } else { @() } }
+        [pscustomobject]@{ out = $out; code = $Run.proc.ExitCode; builds = @(& $read 'builds.log'); imports = @(& $read 'imports.log')
+                           calls = @(Get-ChildItem -LiteralPath $plan -Filter 'call_*' | Sort-Object Name | ForEach-Object { (Get-Content -LiteralPath $_.FullName -Raw).Trim() })
+                           state = Test-Path (Join-Path $Run.sandbox 'repo\.claude\scratch\test_runs\integration_batches.json')
+                           stamp = Test-Path (Join-Path $Run.sandbox 'repo\.godot\gdunit4-recompiled.json')
+                           tail = ((($out.TrimEnd() -split "`n") | Select-Object -Last 8) -join ' / ') }
+    }
+    $logic = @('-LogicFilter', 'FullyQualifiedName~Tests.Logic.Alpha', '-LogicLabel', 'verify-logic')
+
+    # name -> how its first run is planted. 'stamped' plants a current recompile stamp first.
+    $scenarios = [ordered]@{
+        pool     = @{ Modes = @{ Integration_B1 = 'meet:Integration_B2'; Integration_B2 = 'meet:Integration_B1' }; Flags = @('sidecar'); BatcherArgs = $logic }
+        hang     = @{ stamped = $true; Modes = @{ 'verify-logic' = 'hang'; 'verify-logic_retry' = 'hang' }; BatcherArgs = $logic }
+        locked   = @{ stamped = $true; Modes = @{ 'verify-logic' = 'locked' }; BatcherArgs = $logic }
+        kept     = @{ stamped = $true }
+        moved    = @{ stamped = $true }
+        edit     = @{ stamped = $true; Modes = @{ Integration_B1 = 'edit' } }
+        nomatch  = @{ stamped = $true; BatcherArgs = @('-Only', 'Nothing') + $logic }
+        silent   = @{ Modes = @{ Sanity = 'silent' } }
+        zero     = @{ Modes = @{ Sanity = 'zero' } }
+        red      = @{ Modes = @{ Sanity = 'red' } }
+        nobuild  = @{ Flags = @('build_fails') }
+        noimport = @{ Flags = @('import_fails') }
+        sole     = @{ BatcherArgs = @('-NoIntegration') + $logic }
+        oldpin   = @{ Flags = @('pin_unsupported') }
+    }
+    $jobs = if ($env:HARNESS_CASE_JOBS -match '^\d+$' -and [int] $env:HARNESS_CASE_JOBS -gt 0) { [int] $env:HARNESS_CASE_JOBS } else { 4 }
+    $live = [System.Collections.Generic.List[object]]::new()
+    $got = @{}
+    $sandboxes = @{}
+    foreach ($name in $scenarios.Keys) {
+        while (@($live | Where-Object { -not $_.run.proc.HasExited }).Count -ge $jobs) { Start-Sleep -Milliseconds 200 }
+        $s = $scenarios[$name]
+        $sandboxes[$name] = New-Sandbox $name
+        if ($s['stamped']) { Set-Stamp $sandboxes[$name] }
+        $plant = @{ Sandbox = $sandboxes[$name] }
+        foreach ($k in 'Modes', 'Flags', 'BatcherArgs') { if ($s[$k]) { $plant[$k] = $s[$k] } }
+        $live.Add([pscustomobject]@{ name = $name; run = (Start-Batcher @plant) })
+    }
+    foreach ($l in $live) { $got[$l.name] = Receive-Batcher $l.run }
+    # Second runs over a sandbox whose first run saved its greens.
+    $again = @{}
+    Set-Content -Path (Join-Path $sandboxes['moved'] 'repo\Tests\tracked.txt') -Encoding utf8 -Value 'edited since'
+    $second = foreach ($name in 'kept', 'moved') {
+        # The green run rewrote the manifest, which would re-bin the plan.
+        Copy-Item -LiteralPath (Join-Path $tplRepo 'Tests\integration_batch_durations.json') -Destination (Join-Path $sandboxes[$name] 'repo\Tests') -Force
+        [pscustomobject]@{ name = $name; run = (Start-Batcher -Sandbox $sandboxes[$name] -BatcherArgs '-RetryOnly') }
+    }
+    foreach ($l in $second) { $again[$l.name] = Receive-Batcher $l.run }
+
+    $h = $got.pool
+    $cases += @{ label = "held: one build and one import for the whole run, the import's own new sidecar allowed (exit=$($h.code); $($h.tail))"
+                 ok = ($h.code -eq 0 -and $h.builds.Count -eq 1 -and $h.imports.Count -eq 1 -and $h.imports[0] -match '--no-build' -and $h.imports[0] -match '--require-import') }
+    $rest = @($h.calls | Select-Object -Skip 1)
+    $cases += @{ label = "held: Sanity runs alone first as the recompile pass; every later unit is a held child and none is a second pass ($($h.calls -join ' '))"
+                 ok = ($h.calls.Count -eq 4 -and $h.calls[0] -eq 'Sanity|held=1|pass=1' -and @($rest | Where-Object { $_ -notmatch '\|held=1\|pass=0$' }).Count -eq 0 -and
+                       @($rest | Where-Object { $_ -like 'verify-logic|*' }).Count -eq 1) }
+    $cases += @{ label = 'held: two units run at once (each waits for the other to be up), and the Logic result has its own line'
+                 ok = ($h.out -match '(?m)^BATCH 1/2 label=Integration_B1 status=GREEN' -and $h.out -match '(?m)^BATCH 2/2 label=Integration_B2 status=GREEN' -and
+                       $h.out -match '(?m)^LOGIC status=GREEN passed=3 failed=0' -and $h.out -match '(?m)^STATUS=DONE') }
+    $h = $got.hang
+    $cases += @{ label = "held: a current recompile stamp runs no Sanity and no pass ($($h.calls -join ' '))"
+                 ok = ($h.calls.Count -ge 3 -and @($h.calls | Where-Object { $_ -notmatch '\|held=1\|pass=0$' -or $_ -like 'Sanity*' }).Count -eq 0) }
+    $cases += @{ label = "held: a Logic HANG retries once in a held pool and exits 124 over green batches (exit=$($h.code); $($h.tail))"
+                 ok = ($h.code -eq 124 -and @($h.calls | Where-Object { $_ -eq 'verify-logic_retry|held=1|pass=0' }).Count -eq 1 -and $h.out -match '(?m)^LOGIC status=HANG' -and $h.out -match '(?m)^STATUS=HANG') }
+    $h = $got.locked
+    $cases += @{ label = "held: a Logic LOCKED exits 5 over green batches (exit=$($h.code))"; ok = ($h.code -eq 5 -and $h.out -match '(?m)^LOGIC status=LOCKED') }
+    $h = $again.kept
+    $cases += @{ label = "held: -RetryOnly on the unchanged tree launches nothing (exit=$($h.code) launched=$($h.calls.Count); $($h.tail))"
+                 ok = ($got.kept.code -eq 0 -and $h.code -eq 0 -and $h.calls.Count -eq 0 -and $h.out -notmatch 'RETRY_ONLY_IGNORED') }
+    $h = $again.moved
+    $cases += @{ label = "held: -RetryOnly on a changed tree keeps no prior green (launched=$($h.calls.Count); $($h.tail))"
+                 ok = ($got.moved.code -eq 0 -and $h.out -match 'RETRY_ONLY_IGNORED reason=digest-mismatch' -and $h.calls.Count -gt 0) }
+    $h = $got.edit
+    $cases += @{ label = "held: a tracked file edited during the pool fails the run and saves no green (exit=$($h.code); $($h.tail))"
+                 ok = ($h.code -eq 1 -and $h.out -match '(?m)^STATUS=FAIL reason=tree-changed' -and $h.out -match 'TREE_DELTA .*tracked\.txt' -and -not $h.state) }
+    $h = $got.nomatch
+    $cases += @{ label = "held: -Only that matches no segment still runs the Logic unit, then exits 4 (exit=$($h.code); $($h.calls -join ' '))"
+                 ok = ($h.code -eq 4 -and @($h.calls | Where-Object { $_ -like 'verify-logic|*' }).Count -eq 1 -and @($h.calls | Where-Object { $_ -like 'Integration*' }).Count -eq 0) }
+    foreach ($bad in 'silent', 'zero') {
+        $h = $got[$bad]
+        $cases += @{ label = "held: a recompile pass that is $bad stamps nothing and launches no further unit (exit=$($h.code); $($h.calls -join ' '))"
+                     ok = ($h.code -eq 1 -and $h.out -match '(?m)^STATUS=FAIL reason=no-recompile-evidence' -and $h.calls.Count -eq 1 -and -not $h.stamp) }
+    }
+    $h = $got.red
+    $cases += @{ label = "held: a red Sanity ends the run and names the failure (exit=$($h.code))"
+                 ok = ($h.code -eq 1 -and $h.out -match '(?m)^STATUS=FAIL reason=sanity-red' -and $h.out -match '(?m)^FAILED_TEST=Planted\.Red' -and $h.calls.Count -eq 1) }
+    $h = $got.nobuild
+    $cases += @{ label = "held: a failed build names its error and launches nothing (exit=$($h.code))"
+                 ok = ($h.code -eq 1 -and $h.out -match '(?m)^STATUS=FAIL reason=build' -and $h.out -match 'error CS0103' -and $h.calls.Count -eq 0 -and $h.imports.Count -eq 0) }
+    $h = $got.noimport
+    $cases += @{ label = "held: a failed import launches nothing (exit=$($h.code))"
+                 ok = ($h.code -eq 1 -and $h.out -match '(?m)^STATUS=FAIL reason=import' -and $h.calls.Count -eq 0) }
+    $h = $got.sole
+    $cases += @{ label = "held: the only unit is the recompile pass itself and runs once (exit=$($h.code); $($h.calls -join ' '))"
+                 ok = ($h.code -eq 0 -and ($h.calls -join ',') -eq 'verify-logic|held=1|pass=1' -and $h.out -match '(?m)^LOGIC status=GREEN') }
+    $h = $got.oldpin
+    $cases += @{ label = "held: a target whose pin cannot skip the recompile is refused naming the pin (exit=$($h.code))"
+                 ok = ($h.code -eq 4 -and $h.out -match 'STATUS=BLOCKED .*the proof pin' -and $h.calls.Count -eq 0 -and $h.builds.Count -eq 0) }
+} finally {
+    Remove-Item -Recurse -Force $hb -ErrorAction SilentlyContinue
 }
 $cases += @{ label = 'A6 docs: the batcher header and SYNOPSIS no longer call batches serial'
              ok = ($src -notmatch '(?i)batches (are|stay) serial|serial (duration-balanced )?batches') }

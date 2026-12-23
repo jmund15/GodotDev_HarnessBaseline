@@ -81,14 +81,6 @@ class FailedRetry(unittest.TestCase):
         rows = [r for r in om.collect(self.session) if r["label"] == LABEL]
         self.assertEqual([r["agent_id"] for r in rows], ["ac11a8499168f476d"])
 
-    def test_manifest_seed_sees_one_row(self):
-        seed = os.path.join(self.root, "seed.json")
-        with open(seed, "w", encoding="utf-8") as handle:
-            json.dump({"schemaVersion": 1, "jobs": [{"label": LABEL}]}, handle)
-        manifest = om.write_manifest(seed, os.path.join(self.root, "manifest.json"), session=self.session)
-        self.assertEqual([j.get("label") for j in manifest["jobs"]], [LABEL])
-        self.assertEqual(manifest["jobs"][0].get("status"), "completed", manifest["jobs"][0])
-
     def test_a_label_whose_only_attempt_failed_stays_one_failed_dispatch(self):
         self.drop_retry()
         rows = [r for r in om.collect(self.session) if r["label"] == LABEL]

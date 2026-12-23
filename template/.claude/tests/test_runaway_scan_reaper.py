@@ -293,7 +293,7 @@ def main():
         with open(scratch, "w", encoding="utf-8") as fh:
             fh.write("x\n")
         dispatchers = (
-            ("pre_bash_dispatch.py", {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+            ("pre_bash.py", {"hook_event_name": "PreToolUse", "tool_name": "Bash",
                                       "tool_input": {"command": "git status --short | head -1"}}),
             ("post_read_dispatch.py", {"hook_event_name": "PostToolUse", "tool_name": "Read",
                                        "tool_input": {"file_path": scratch}, "tool_response": {}}),

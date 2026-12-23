@@ -295,6 +295,43 @@ if ((Resolve-Cold @{} 240000 $true) -ne 240000) { throw 'a held child gets no al
     c = subprocess.run(['pwsh', '-NoProfile', '-Command', cold], env=cold_env, capture_output=True, text=True)
     check('a cold checkout default cap carries the recompile allowance; explicit and held caps do not',
           c.returncode == 0 and 'COLD=PASS' in c.stdout, c.stdout + c.stderr)
+    # The wrapper's import step, with `python3` planted as the importer: which answers still reach the test run.
+    imports = r'''
+$ErrorActionPreference='Stop'
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:PROOF_SUITE,[ref]$null,[ref]$null)
+$step=$ast.Find({param($a) $a -is [System.Management.Automation.Language.IfStatementAst] -and
+    $a.Extent.Text -match 'engine_import\.py'},$true)
+function python3 { "$args" | Add-Content (Join-Path $env:PROOF_ROOT 'import.args'); $env:PROOF_LINE
+    $global:LASTEXITCODE = [int]$env:PROOF_EXIT }
+$repo=$env:PROOF_ROOT; $logDir=$env:PROOF_ROOT; $scripts=$env:PROOF_ROOT; $enginePath=''; $Label='planted'
+$NoGodotRuntime=$false; $HeldCheckout=$false; $IgnoreEditor=[bool]$env:PROOF_IGNORE
+. ([scriptblock]::Create($step.Extent.Text.Replace('$PSScriptRoot','$scripts')))
+'TESTS_RUN'
+'''
+
+    def import_step(name, line, code, ignore=False):
+        root = target / ('import_' + name)
+        root.mkdir()
+        run_env = dict(os.environ, PROOF_SUITE=str(SUITE), PROOF_ROOT=str(root), PROOF_LINE=line, PROOF_EXIT=str(code),
+                       PROOF_IGNORE='1' if ignore else '')
+        done = subprocess.run(['pwsh', '-NoProfile', '-Command', imports], env=run_env, capture_output=True, text=True)
+        argv = (root / 'import.args').read_text().split() if (root / 'import.args').exists() else []
+        return done, argv
+
+    done, argv = import_step('ran', 'IMPORT=RAN ms=5', 0)
+    check('the suite imports with its time limits and requires the import',
+          done.returncode == 0 and 'TESTS_RUN' in done.stdout and '--require-import' in argv and
+          argv[argv.index('--timeout') + 1:][:1] == ['360'] and argv[argv.index('--wait') + 1:][:1] == ['360'] and
+          '--ignore-editor' not in argv, done.stdout + done.stderr + str(argv))
+    done, argv = import_step('ignore', 'IMPORT=CURRENT', 0, ignore=True)
+    check('-IgnoreEditor reaches the import', '--ignore-editor' in argv, done.stdout + done.stderr + str(argv))
+    done, _ = import_step('build', 'IMPORT=BUILD_FAILED reason=x', 1)
+    check('a failed build still runs dotnet test, which reports the compile errors',
+          done.returncode == 0 and 'TESTS_RUN' in done.stdout, done.stdout + done.stderr)
+    for name, line in (('editor', 'IMPORT=LIVE_EDITOR'), ('timeout', 'IMPORT=TIMEOUT reason=x')):
+        done, _ = import_step(name, line, 1)
+        check(f'{line.split()[0]} runs no test', done.returncode == 126 and 'TESTS_RUN' not in done.stdout and
+              'STATUS=IMPORT_FAILED' in done.stdout, done.stdout + done.stderr)
     suite = SUITE.read_text()
     # The one-shot whole-cap wait and the retry loop's RETRY=HANG/STATUS=HANG markers are exercised above; no
     # behavior distinguishes the retired wrapper wording, so the loop's anchor text stays a pin.

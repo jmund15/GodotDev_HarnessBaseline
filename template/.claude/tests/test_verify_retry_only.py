@@ -8,10 +8,17 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-STUB = '''param([string] $Repo, [string] $Only, [switch] $IgnoreEditor, [switch] $RetryOnly)
+STUB = '''param([string] $Repo, [string] $Only, [switch] $IgnoreEditor, [switch] $RetryOnly, [string] $LogicFilter,
+      [string] $LogicLabel, [int] $TimeoutMs, [switch] $NoIntegration)
 Write-Output "STUB only=$Only retry=$($RetryOnly.IsPresent)"
 exit 0
 '''
+
+
+def plant_diagnostics(repo, results):
+    target = repo / '.godot/mono/temp/obj/Debug/doc_diagnostics.sarif'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({'runs': [{'results': results}]}), encoding='utf-8')
 
 
 class VerifyRetryOnlyTests(unittest.TestCase):
@@ -35,6 +42,11 @@ class VerifyRetryOnlyTests(unittest.TestCase):
             (self.tmp / '.claude/hooks' / name).write_text('def main():\n    return 0\n', encoding='utf-8', newline='\n')
         (scripts / 'run_integration_batched.ps1').write_text(STUB, encoding='utf-8', newline='\n')
 
+        for part in ('scripts/doc_defects.py', 'tools/cli_usage.py'):
+            (self.tmp / '.claude' / part).parent.mkdir(exist_ok=True)
+            shutil.copy(ROOT / '.claude' / part, self.tmp / '.claude' / part)
+        plant_diagnostics(self.tmp, [])
+
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -46,6 +58,25 @@ class VerifyRetryOnlyTests(unittest.TestCase):
     def test_retry_only_is_forwarded(self):
         run = self.run_verify('-RetryOnly')
         self.assertIn('STUB only=Prototypes retry=True', run.stdout, run.stdout + run.stderr)
+
+    def test_a_scope_run_is_one_batch_runner_call_for_both_tiers(self):
+        """Two calls would take the checkout twice and build twice."""
+        scripts = self.tmp / '.claude/scripts'
+        (scripts / 'gate_domain_map.json').write_text(json.dumps({
+            'schema_version': 1, 'domains': {'Prototypes': {'logic_partition': 'Prototypes',
+                                                           'integration_segments': ['Tests/Integration/Prototypes']}},
+            'merges': {}, 'excluded_namespaces': {}}), encoding='utf-8', newline='\n')
+        (self.tmp / 'Tests/Logic/Prototypes').mkdir()
+        (scripts / 'run_integration_batched.ps1').write_text(
+            STUB.replace('Write-Output "STUB', 'Write-Output "STUB logic=$LogicFilter label=$LogicLabel none=$($NoIntegration.IsPresent)'),
+            encoding='utf-8', newline='\n')
+        (scripts / 'run_test_suite.ps1').write_text('Write-Output "SUITE CALL"\nexit 0\n', encoding='utf-8', newline='\n')
+        command = ['pwsh', '-NoProfile', '-File', str(scripts / 'verify.ps1'), '-Repo', str(self.tmp), '-Scope', 'Prototypes']
+        for extra, only, none in (([], 'Prototypes', 'False'), (['-LogicOnly'], '', 'True')):
+            out = subprocess.run(command + extra, capture_output=True, text=True).stdout
+            calls = [line for line in out.splitlines() if line.startswith('STUB') or line == 'SUITE CALL']
+            self.assertEqual(calls, [f'STUB logic=(FullyQualifiedName~Tests.Logic.Prototypes) label=verify-Prototypes '
+                                     f'none={none} only={only} retry=False'], out)
 
     def test_plain_run_does_not_retry(self):
         run = self.run_verify()

@@ -44,8 +44,7 @@ EXIT 0 every job has its `<label>.md` (`check`: every block present and every ro
 under a deadline and stops at the first failure, so later checks print NOT-RUN, lists changed paths (`git status`
 over `writeSet` and the deliverable's `changedPaths:` line, flagging paths outside `writeSet`, and a gitignored
 file written after the run start), prints the diff, prints `AMEND UNREAD <path>` when the brief's amend file exists,
-no job holds a `hooks/amend_delivery.py` receipt for its current text and the stream holds no successful Read of it (`amend_unread`), and writes `<label>.seed.json` and `<label>.manifest.json`
-beside the deliverable. It prints facts only. A brief with no `task` block, or no brief at all, gets every fact but no
+no job holds a `hooks/amend_delivery.py` receipt for its current text and the stream holds no successful Read of it (`amend_unread`). It prints facts only. A brief with no `task` block, or no brief at all, gets every fact but no
 check and a `NO TASK BLOCK` line naming which (with no brief, no amendment is looked for either), and a `changedPaths:` line that is not a JSON list gets a `WARNING` line and no changed paths from it.
 EXIT 0 every check passed; 1 a check failed, timed out, or was HELD (the brief was written after the run started, so no
 check ran), or the job named no check (`NO TASK BLOCK`) or an unreadable `changedPaths:` line; 2 refused, with nothing run
@@ -713,8 +712,7 @@ def _workflow_origin(root, run, label, brief):
     return {"out_dir": Path(spill) if Path(spill).is_absolute() else REPO / spill,
             "value": journal.get(label), "start_s": start_ms / 1000,
             "brief": _brief_path(root, brief or seed_jobs[0].get("promptPath")),
-            "seed_jobs": seed_jobs,
-            "session": run.parent.parent.parent, "record_dir": None, "run": run}
+            "run": run}
 
 
 def _inventory_job(out_dir, label):
@@ -775,8 +773,7 @@ def _sidecar_origin(root, source, label, brief):
     return {"out_dir": out_dir, "value": final_message_of(stdout_path), "start_s": pid.stat().st_mtime,
             "record": record_path, "stdout": stdout_path,
             "brief": _brief_path(root, brief),
-            "seed_jobs": [{"label": label, "model": record.get("requestedModel"), "effort": record.get("effort")}],
-            "session": None, "record_dir": record_path.parent, "run": None,
+            "run": None,
             "claims_path": Path(str(record_path) + ".claims.json"),
             "workdir": Path(workdir) if workdir else None, "startHead": job.get("startHead")}
 
@@ -799,24 +796,6 @@ def _read_task(brief_file):
         if why:
             raise Refused(f"check {command!r} is floor-guarded ({why}); run it in the parent's own Bash call")
     return task
-
-
-def _write_manifest(label, origin):
-    """Write `<label>.seed.json` and `<label>.manifest.json` beside the deliverable. Returns (manifest path,
-    None) or (None, refusal reason). A rating is the parent's; the manifest only joins evidence."""
-    import orchestration_metrics as om
-    stem = _UNSAFE.sub("_", str(label))
-    out_dir = origin["out_dir"]
-    seed_path, manifest_path = out_dir / f"{stem}.seed.json", out_dir / f"{stem}.manifest.json"
-    seed = om.seed_from_jobs(origin["seed_jobs"])
-    with open(seed_path, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(seed, fh, indent=2)
-    try:
-        om.write_manifest(str(seed_path), str(manifest_path), session=origin["session"],
-                          sidecar_record_dir=origin["record_dir"])
-    except (OSError, ValueError, om.ManifestError) as exc:
-        return None, str(exc)
-    return manifest_path, None
 
 
 def _sidecar_claims_verdict(path):
@@ -1008,8 +987,6 @@ def _judge(root, label, origin, check_timeout, result):
         diff += _git(work, "diff", "--no-index", "--", "/dev/null", path)
     if diff:
         result["diff"] = diff[:DIFF_CHARS]
-    manifest, refused = _write_manifest(label, origin)
-    result.update(manifest=manifest.as_posix() if manifest else None, manifest_refused=refused)
     if brief and brief.stat().st_mtime > origin["start_s"]:
         result["checks"] = [{"n": n, "verdict": "HELD", "command": c, "tail": ""}
                             for n, c in enumerate(commands, 1)]
@@ -1052,10 +1029,10 @@ def _consume(source, label, root, check_timeout, brief, result):
 
 def consume(source, label, root, check_timeout, brief=None):
     """Consume one label of a Workflow run. Returns {digest, deliverable, checks, changed, commit_messages,
-    diff, manifest, refused}: `commit_messages` rows are {path, exists} for each `commitMessage:` line of the report; `refused` names why nothing ran; `checks` rows are {n, verdict, command, tail}; `no_task` names why
+    diff, refused}: `commit_messages` rows are {path, exists} for each `commitMessage:` line of the report; `refused` names why nothing ran; `checks` rows are {n, verdict, command, tail}; `no_task` names why
     no check ran when there is no task block to read (no brief, or a brief without one), else None."""
-    result = {"digest": "", "deliverable": None, "checks": [], "changed": [], "diff": "", "manifest": None,
-              "manifest_refused": None, "refused": None, "no_task": None, "returned_unreadable": None,
+    result = {"digest": "", "deliverable": None, "checks": [], "changed": [], "diff": "",
+              "refused": None, "no_task": None, "returned_unreadable": None,
               "commit_messages": [], "claims": [], "claims_clean": True}
     try:
         return _consume(source, label, Path(root), check_timeout, brief, result)
@@ -1103,7 +1080,6 @@ def main_consume(argv):
         print(f"COMMIT_MESSAGE {row['path']}" + ("" if row["exists"] else " missing"))
     print("DIFF")
     print(res["diff"])
-    print(f"MANIFEST {res['manifest']}" if res["manifest"] else f"MANIFEST refused: {res['manifest_refused']}")
     unjudged = res["no_task"] or res["returned_unreadable"] or not res["claims_clean"]
     return 1 if unjudged or any(row["verdict"] in ("FAIL", "TIMEOUT", "HELD", "UNCHECKED") for row in res["checks"]) else 0
 

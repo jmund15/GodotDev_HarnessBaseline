@@ -29,40 +29,44 @@ def main():
     def check(label, cond, detail=""):
         print("%-4s %s" % ("ok" if cond else "FAIL", label))
         if not cond:
-            failures.append(label + (": " + detail[:200] if detail else ""))
+            failures.append(label + (": " + str(detail)[:200] if detail else ""))
 
     root = Path(tempfile.mkdtemp(prefix="scg_"))
-    # A step that outruns its timeout is UNKNOWN, never FAILED: a cold cloud import is slow, not broken.
-    def hung(*_args, **_kwargs):
-        raise subprocess.TimeoutExpired("step", scg.STEP_TIMEOUT_S)
 
-    # The import itself is `scripts/engine_import.py`'s, whose own proof covers its lock and its stamp.
+    # The import itself is `scripts/engine_import.py`'s, whose own proof covers its lock, its stamp and its time limit:
+    # here the engine's process is planted, answering with an exit code or None for a run past its time.
     def project():
         made = Path(tempfile.mkdtemp(prefix="scg_import_"))
         (made / "project.godot").write_text("", encoding="utf-8")
         return made
 
     def import_with(import_root, run):
-        with patch.object(scg, "get_godot_bin", lambda: "godot"), patch.object(scg.subprocess, "run", run), \
-                patch("engine_import.import_key", lambda _repo: "key"), \
+        with patch.object(scg, "get_godot_bin", lambda: "godot"), patch("engine_import._run", run), \
+                patch("engine_import._scan", lambda _repo: ("key", {})), \
+                patch.dict(os.environ, {"HARNESS_LIVE_EDITOR_CHECKOUTS": ""}), \
                 patch("engine_userdata.require_project_engine", lambda *_a: None), \
                 patch("engine_userdata.isolation", lambda _r: {"USERDIR": "x"}):
             return scg.setup_import_cache(import_root)
 
-    def planted_import(argv, **_kwargs):
+    def planted_import(argv, repo, *_args, **_kwargs):
         ran.append(argv)
-        dest = Path(argv[argv.index("--path") + 1]) / ".godot" / "imported"
+        dest = Path(repo) / ".godot" / "imported"
         dest.mkdir(parents=True, exist_ok=True)
         (dest / "planted.ctex").write_text("x", encoding="utf-8")
-        return subprocess.CompletedProcess(argv, 0)
+        return 0
 
-    out = import_with(project(), hung)
+    out = import_with(project(), lambda *_a, **_k: None)
     check("import timeout reads UNKNOWN and names the next step",
           out.startswith("UNKNOWN: import did not finish in %d s" % scg.STEP_TIMEOUT_S) and "background" in out, out)
     ran, fresh = [], project()
     first, second = import_with(fresh, planted_import), import_with(fresh, planted_import)
     check("a checkout with no cache is imported once", first.startswith("FIXED") and second.startswith("PRESENT") and len(ran) == 1,
           (first, second, ran))
+    ran, unbuilt = [], project()
+    (unbuilt / "Game.csproj").write_text('<Project Sdk="Godot.NET.Sdk/4.8.0">', encoding="utf-8")
+    out = import_with(unbuilt, planted_import)
+    check("a C# project with no assembly starts neither a build nor the engine at session start",
+          out.startswith("SKIPPED (C# not built") and ran == [], (out, ran))
 
     pinned_root = project()
     (pinned_root / "Game.csproj").write_text('<Project Sdk="Godot.NET.Sdk/4.8.0">', encoding="utf-8")

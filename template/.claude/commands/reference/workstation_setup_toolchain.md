@@ -42,9 +42,9 @@ major. Apply only while no Godot process is live:
 - In both `<GodotInstall>/GodotSharp/Api/{Debug,Release}/GodotPlugins.runtimeconfig.json`, set
   `tfm`/`framework.version` to the csproj TargetFramework and `rollForward` to `LatestMinor`.
   Back up each original as `*.orig`. An existing `*.orig` beside a matching file means done.
-- Verify the loaded runtime, not green tests:
-  `COREHOST_TRACE=1 COREHOST_TRACEFILE=<path> bash .claude/scripts/godot_bin.sh --headless --quit`,
-  then `grep "Chose FX version" <path>` names the TargetFramework major.
+- Verify the loaded runtime, not green tests. Import first (`pwsh -NoProfile -File .claude/scripts/engine_run.ps1 --headless --path . --quit`), then trace the boot alone:
+  `COREHOST_TRACE=1 COREHOST_TRACEFILE=<path> bash .claude/scripts/godot_bin.sh --headless --quit`.
+  `grep "Chose FX version" <path>` names the TargetFramework major. A traced `engine_run.ps1` boot could add an import's `dotnet build` to the same file.
 
 ## T4 — csharp-ls + LSP wiring
 

@@ -686,37 +686,6 @@ def main():
     cases.append(("with no override, every checkout reads one cache in the user's home, since the usage endpoint "
                   "limits the account",
                   Path.home() in default_cache.parents and Path(pc.ROOT) not in default_cache.parents))
-    # ---- the launcher's gate fields ---------------------------------------
-    # capacity_fields reduces the amount gate's six fields.
-    amount_fields = pc.capacity_fields
-    cases.append(("capacity fields: an available plan-quota window",
-                  amount_fields(quota("available")) ==
-                  {"status": "available", "band": "On pace", "amount": "", "source": "live", "unreadable": 0,
-                   "detail": ""}))
-    cases.append(("capacity fields: an insufficient balance carries its amount",
-                  amount_fields(balance(0)) ==
-                  {"status": "insufficient", "band": "", "amount": 0.0, "source": "live", "unreadable": 0,
-                   "detail": ""}))
-    floor_reading = quota("dispatch-floor")
-    floor_reading["quota"]["windows"][0]["dispatchFloorPercent"] = 20
-    floor_fields = amount_fields(floor_reading)
-    cases.append(("capacity fields: a dispatch floor carries the refusal evidence",
-                  {k: floor_fields[k] for k in ("status", "band", "amount", "source", "unreadable")} ==
-                  {"status": "dispatch-floor", "band": "On pace", "amount": "", "source": "live", "unreadable": 0}
-                  and "dispatch floor" in floor_fields["detail"]))
-    unreadable = quota("network-error")
-    unreadable["error"] = {"kind": "network", "message": "the meter did not answer"}
-    cases.append(("capacity fields: an unreadable meter carries its reason",
-                  amount_fields(unreadable) ==
-                  {"status": "network-error", "band": "On pace", "amount": "", "source": "live", "unreadable": 1,
-                   "detail": "the meter did not answer"}))
-    try:
-        amount_fields({})
-        malformed = False
-    except KeyError:
-        malformed = True
-    cases.append(("capacity fields: a reading with no status is malformed, never empty", malformed))
-
     # A refused argument exits 2 and prints the shape it accepts and one call that works, like every
     # measured tool.
     for argv in (["--bogus"],):

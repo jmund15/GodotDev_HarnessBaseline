@@ -8,9 +8,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import review_result
+import review_snapshot
 
 # Every git here names a temp repository (`init <path>`, the fixture's `cwd`), so the process starts in an empty temp
 # folder: no git command runs with this checkout as its directory.
@@ -64,6 +66,15 @@ class SubmoduleBlobMapTests(unittest.TestCase):
         problems = self.problems({"lib": self.gitlink})
         self.assertEqual(len(problems), 1)
         self.assertIn("gitlink", problems[0])
+
+    def test_a_longer_map_asks_git_no_more_questions(self):
+        def questions(names):
+            for name in names:
+                (self.repo / name).write_text("app\n", encoding="utf-8")
+            with mock.patch.object(review_snapshot, "_call", wraps=review_snapshot._call) as call:
+                self.assertEqual(self.problems({name: self.app_blob for name in names}), [])
+            return call.call_count
+        self.assertEqual(questions([f"f{i}.cs" for i in range(6)]), questions(["f0.cs"]))
 
 
 if __name__ == "__main__":

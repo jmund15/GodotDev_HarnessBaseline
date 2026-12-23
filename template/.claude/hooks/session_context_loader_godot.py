@@ -218,22 +218,21 @@ def setup_import_cache(root: Path) -> str:
             return f"SKIPPED ({refusal})"
         values = engine_userdata.isolation(root)
 
-        # The engine directly, not the shell wrapper: the timeout then ends the import itself.
-        def engine(repo, _log):
-            return subprocess.run(
-                [godot_bin, "--headless", "--path", str(repo), "--import", "--quit"],
-                capture_output=True, timeout=STEP_TIMEOUT_S, cwd=str(repo), env=dict(os.environ, **values),
-                stdin=subprocess.DEVNULL).returncode
-
-        outcome, _, detail = engine_import.ensure(root, engine=engine, wait_s=IMPORT_LOCK_WAIT_S).partition(" ")
+        # No build here: session start must not compile under an editor or past its step time.
+        outcome, _, detail = engine_import.ensure(root, engine_bin=godot_bin, wait_s=IMPORT_LOCK_WAIT_S,
+                                                  timeout_s=STEP_TIMEOUT_S, build=False).partition(" ")
         detail = detail.removeprefix("reason=")
         if outcome == "IMPORT=RAN":
             return f"FIXED (regenerated; USERDIR={values['USERDIR']})"
         if outcome == "IMPORT=FAILED":
             return f"FAILED: {detail} (USERDIR={values['USERDIR']})"
+        if outcome == "IMPORT=TIMEOUT":
+            return _outran("import")
+        if outcome == "IMPORT=NOT_BUILT":
+            return "SKIPPED (C# not built; the first launch imports)"
+        if outcome == "IMPORT=LIVE_EDITOR":
+            return "SKIPPED (an editor owns the cache)"
         return {"IMPORT=BUSY": "IN PROGRESS", "IMPORT=CURRENT": "PRESENT"}.get(outcome, "SKIPPED") + (f" ({detail})" if detail else "")
-    except subprocess.TimeoutExpired:
-        return _outran("import")
     except Exception as error:
         return f"UNKNOWN: import cache check failed ({error})"
 
@@ -366,7 +365,7 @@ def persist_env(root: Path, cloud: bool) -> None:
 
 
 def env_lines(root: Path, cloud: bool) -> list[str]:
-    """Silent when the engine resolves: CLAUDE.godot.md has the session run it through godot_bin.sh."""
+    """Silent when the engine resolves: CLAUDE.godot.md has the session run it through engine_run.ps1."""
     if not godot_project(root):
         return []
     if get_godot_bin():

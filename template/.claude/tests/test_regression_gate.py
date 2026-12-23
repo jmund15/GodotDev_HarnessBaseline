@@ -22,9 +22,13 @@ $gate = [System.Management.Automation.Language.Parser]::ParseFile('{tool}', [ref
 $fn = @($gate.FindAll({{ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-GatePool' }}, $true))
 if ($fn.Count -ne 1) {{ 'NO-POOL-FUNCTION'; exit 3 }}
 . ([scriptblock]::Create($fn[0].Extent.Text))
+$pool = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path '{tool}') 'RunPool.ps1'), [ref]$null, [ref]$null)
+$held = @($pool.FindAll({{ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-HeldPool' }}, $true))
+if ($held.Count -ne 1) {{ 'NO-HELD-POOL-FUNCTION'; exit 3 }}
+. ([scriptblock]::Create($held[0].Extent.Text))
 function Emit {{ param([string] $Text) }}
 function Get-RunPoolWidth {{ [pscustomobject]@{{ Count = 1; Source = 'proof' }} }}
-function Invoke-RunDirReap {{ param([string] $Site) }}
+function Get-RunDirGodot {{ param([string] $RunDir) }}
 function Assert-UnitsAdmitted {{ param($Results) }}
 function Invoke-RunPool {{
     param($Units, $ResultsRoot, $Launch, $OnPoll)

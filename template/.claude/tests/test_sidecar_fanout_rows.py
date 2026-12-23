@@ -658,6 +658,19 @@ def each_capped_free_route_in_the_live_registry_takes_a_job_while_a_slot_is_open
     return not wrong, "; ".join(wrong)
 
 
+@case
+def a_row_that_charges_per_token_runs_on_the_same_models_plan_while_one_has_room():
+    data = live("anthropic")
+    readings = {"go": reading("go", 1.1, "Surplus"), "anthropic": reading("anthropic", 0.8)}
+    one = plan(readings, sf.with_plan_rows(job(alias="flash", effort="max"), data), data)[0]
+    many = plan(readings, sf.with_plan_rows(job(rows={"flash": "max", "sonnet": "high"}), data), data)[0]
+    kept = [job(alias="flash", effort="max", plan="deepseek"), job(alias="flash", effort="max", pick="owner"),
+            job(alias="sonnet", effort="high")]
+    return (argv_plan(one) == "go" and flag(one, "-m") == "go-deepseek-flash" and flag(one, "-e") == "max"
+            and argv_plan(many) == "go"
+            and [sf.with_plan_rows(j, data) for j in kept] == kept), str((one, many))[:600]
+
+
 failed = []
 for name, fn in CASES:
     try:

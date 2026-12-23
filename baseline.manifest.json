@@ -2,6 +2,11 @@
   "version": 2,
   "files": [
     {
+      "path": ".claude/.gitattributes",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/CLAUDE.coding.md",
       "layer": "coding",
       "sync": "auto"
@@ -2567,6 +2572,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/scripts/doc_defects.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/scripts/doc_diff_check.py",
       "layer": "pure",
       "sync": "auto"
@@ -2578,6 +2588,11 @@
     },
     {
       "path": ".claude/scripts/engine_import.py",
+      "layer": "godot",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/scripts/engine_run.ps1",
       "layer": "godot",
       "sync": "auto"
     },
@@ -4732,6 +4747,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_doc_defects.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_doc_diff_check.py",
       "layer": "pure",
       "sync": "auto"
@@ -4798,6 +4818,11 @@
     },
     {
       "path": ".claude/tests/test_engine_import.py",
+      "layer": "godot",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_engine_run.py",
       "layer": "godot",
       "sync": "auto"
     },
@@ -6078,7 +6103,7 @@
     },
     {
       "path": ".claude/tests/test_semantic_search_csharp_hook.mjs",
-      "layer": "coding",
+      "layer": "pure",
       "sync": "auto"
     },
     {
@@ -7428,7 +7453,7 @@
     },
     {
       "path": ".claude/tools/semantic_search_csharp_hook.mjs",
-      "layer": "coding",
+      "layer": "pure",
       "sync": "auto"
     },
     {

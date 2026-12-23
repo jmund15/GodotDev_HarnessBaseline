@@ -2,7 +2,7 @@
 """Re-runnable proof for hooks/pre_bash_dispatch.py — the single PreToolUse entry for the
 Bash/PowerShell/Monitor family.
 
-Parity, not re-derivation: for each payload the twelve sub-hooks run in process through
+Parity, not re-derivation: for each payload the sub-hooks run in process through
 `_hook_call`, the dispatcher runs in process over those same real sub-hooks, and one spawned
 dispatcher run checks the process boundary per entry; the dispatcher's verdict must equal the
 native aggregation of the sub-hook results (any block ⇒ blocked; else deny > ask > allow; every
@@ -29,7 +29,8 @@ import _hook_call
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOKS_DIR = os.path.normpath(os.path.join(HERE, "..", "hooks"))
 REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
-DISPATCH = os.path.join(HOOKS_DIR, "pre_bash_dispatch.py")
+DISPATCH = os.path.join(HOOKS_DIR, "pre_bash_dispatch.py")  # git's commit-msg entry
+ENTRY = os.path.join(HOOKS_DIR, "pre_bash.py")  # the registered PreToolUse entry
 
 sys.path.insert(0, HOOKS_DIR)
 import pre_bash_dispatch  # noqa: E402
@@ -89,7 +90,7 @@ def aggregate_verdicts(verdicts):
 
 
 def standalone_verdict(payload_text, env):
-    """Native aggregation over the twelve sub-hooks called in process through `_hook_call`."""
+    """Native aggregation over the sub-hooks called in process through `_hook_call`."""
     verdicts = []
     for hook in SUB_HOOKS:
         code, _out, _err, out = _hook_call.call(os.path.join(HOOKS_DIR, hook[0]), payload_text, env=env, argv=hook[1])
@@ -99,13 +100,13 @@ def standalone_verdict(payload_text, env):
 
 def dispatcher_verdict_in_process(payload_text, env):
     """The dispatcher run in process through `_hook_call` over the same real sub-hooks."""
-    code, _stdout, _err, out = _hook_call.call(DISPATCH, payload_text, env=env)
+    code, _stdout, _err, out = _hook_call.call(ENTRY, payload_text, env=env)
     blocked = code == 2 or out.get("permissionDecision") == "deny"
     return blocked, out.get("permissionDecision"), out.get("additionalContext") or ""
 
 
 def dispatcher_verdict(payload_text, env):
-    p = run([sys.executable, DISPATCH], payload_text, env)
+    p = run([sys.executable, ENTRY], payload_text, env)
     out = hso(p)
     blocked = p.returncode == 2 or out.get("permissionDecision") == "deny"
     return blocked, out.get("permissionDecision"), out.get("additionalContext") or "", p
@@ -268,17 +269,13 @@ def test_bootstrap_import_faults_fail_closed(tmp_path, name):
         f"        if name == {name!r}:\n"
         "            raise ImportError('planted bootstrap fault: ' + name)\n"
         "sys.meta_path.insert(0, Broken())\n"
-        f"runpy.run_path({DISPATCH!r}, run_name='__main__')\n")
-    for tool in ('Bash', 'PowerShell', 'Read'):
+        f"runpy.run_path({ENTRY!r}, run_name='__main__')\n")
+    for tool in ('Bash', 'PowerShell'):
         proc = run([sys.executable, '-c', script], payload(tool, 'git status --short'),
                    dict(os.environ, HARNESS_HOOK_STATE_DIR=str(tmp_path / 'state')))
-        assert proc.returncode == (0 if tool == 'Read' else 2), (name, tool, proc.stderr)
-        assert proc.stdout == '' and 'Traceback' not in proc.stderr
-        if tool == 'Read':
-            assert proc.stderr == ''
-        else:
-            assert 'BLOCKED' in proc.stderr and name in proc.stderr
-            assert 'ImportError: planted bootstrap fault' in proc.stderr
+        blocked, reason = said(proc)
+        assert blocked and 'Traceback' not in proc.stderr, (name, tool, proc.stderr)
+        assert 'ImportError: planted bootstrap fault: ' + name in reason
 
 
 def test_actual_advisory_import_fault_cannot_hide_floor(tmp_path):
@@ -289,11 +286,12 @@ def test_actual_advisory_import_fault_cannot_hide_floor(tmp_path):
         "        if name in ('bash_length_guard', 'dangerous_shell_guard'):\n"
         "            raise RuntimeError('planted import fault: ' + name)\n"
         "sys.meta_path.insert(0, Broken())\n"
-        f"runpy.run_path({DISPATCH!r}, run_name='__main__')\n")
+        f"runpy.run_path({ENTRY!r}, run_name='__main__')\n")
     env = dict(os.environ, HARNESS_HOOK_STATE_DIR=str(tmp_path / 'state'))
     proc = run([sys.executable, '-c', script], payload('Bash', 'rm -rf peer'), env)
-    assert proc.returncode == 2, proc.stderr
-    assert 'dangerous_shell_guard' in proc.stderr and 'planted import fault' in proc.stderr
+    blocked, reason = said(proc)
+    assert blocked, proc.stderr
+    assert 'dangerous_shell_guard' in reason and 'planted import fault' in reason
     assert 'Traceback' not in proc.stderr
 
 
@@ -318,7 +316,7 @@ def test_each_actual_advisory_import_fault_preserves_git_floor(tmp_path):
             f"        if name == {name!r}:\n"
             "            raise RuntimeError('planted advisory import fault')\n"
             "sys.meta_path.insert(0, Broken())\n"
-            f"runpy.run_path({DISPATCH!r}, run_name='__main__')\n")
+            f"runpy.run_path({ENTRY!r}, run_name='__main__')\n")
         proc = run([sys.executable, '-c', script], payload('Bash', 'git checkout -- file', str(tmp_path)),
                    dict(os.environ, HARNESS_HOOK_STATE_DIR=str(tmp_path / name), **guard_temp), cwd=str(tmp_path))
         blocked, reason = said(proc)
@@ -371,7 +369,7 @@ def pure_dispatch(root, command, tmp_path, transcript=None):
     if transcript:
         data['transcript_path'] = transcript
     env = dict(os.environ, HARNESS_HOOK_STATE_DIR=str(tmp_path / 'state'), CLAUDE_PROJECT_DIR=str(root))
-    return run([sys.executable, str(root / '.claude' / 'hooks' / 'pre_bash_dispatch.py')], json.dumps(data), env,
+    return run([sys.executable, str(root / '.claude' / 'hooks' / 'pre_bash.py')], json.dumps(data), env,
                cwd=str(root))
 
 
@@ -398,8 +396,9 @@ def test_pure_profile_destructive_import_fault_denies(tmp_path):
         proc = pure_dispatch(root, 'rm -rf peer', tmp_path)
     finally:
         guard.write_bytes(original)
-    assert proc.returncode == 2 and 'dangerous_shell_guard' in proc.stderr and 'planted' in proc.stderr, proc.stderr
-    assert 'destructive-command check' in proc.stderr, proc.stderr
+    blocked, reason = said(proc)
+    assert blocked and 'dangerous_shell_guard' in reason and 'planted' in reason, (proc.stdout, proc.stderr)
+    assert 'destructive-command check' in reason, reason
 
 
 def test_pure_profile_allows_non_destructive_and_owned_cleanup(tmp_path):
@@ -456,7 +455,7 @@ def test_shared_must_allow_cases(tmp_path):
 
         def one(job):
             label, data, cwd = job
-            proc = run([sys.executable, DISPATCH], json.dumps(data),
+            proc = run([sys.executable, ENTRY], json.dumps(data),
                        dict(os.environ, HARNESS_HOOK_STATE_DIR=str(tmp_path / 'state')), cwd=cwd)
             assert proc.returncode == 0, (label, proc.stderr)
             assert hso(proc).get('permissionDecision') != 'deny', (label, proc.stdout)
@@ -521,19 +520,21 @@ def main():
             "            raise ImportError('planted floor import failure')\n"
             "sys.meta_path.insert(0, Planted())\n"
             "sys.argv = [%r]\n"
-            "runpy.run_path(%r, run_name='__main__')\n" % (guard, DISPATCH, DISPATCH))
+            "runpy.run_path(%r, run_name='__main__')\n" % (guard, ENTRY, ENTRY))
         for label, command, should_block in rows:
             proc = run([sys.executable, "-c", break_floor], payload("Bash", command, floor_repo), env, cwd=floor_repo)
             check("a %s import failure %s: %s" % (
                       guard, "denies" if should_block else "does not block", label),
-                  (proc.returncode == 2) == should_block and (not should_block or guard in proc.stderr),
+                  (hso(proc).get("permissionDecision") == "deny") == should_block
+                  and (not should_block or guard in hso(proc).get("permissionDecisionReason", "")),
                   "exit %s: %s" % (proc.returncode, proc.stderr[-400:]))
     # Commits are judged once, by git's commit-msg hook, so this guard's fault refuses the commit there.
     message = os.path.join(floor_repo, ".git", "COMMIT_EDITMSG")
     with open(message, "w", newline="\n") as fh:
         fh.write("x\n")
-    at_commit = break_floor.replace("sys.argv = [%r]" % DISPATCH,
-                                    "sys.argv = [%r, '--commit-msg', %r]" % (DISPATCH, message))
+    at_commit = break_floor.replace("sys.argv = [%r]" % ENTRY,
+                                    "sys.argv = [%r, '--commit-msg', %r]" % (DISPATCH, message)
+                                    ).replace("run_path(%r" % ENTRY, "run_path(%r" % DISPATCH)
     proc = run([sys.executable, "-c", at_commit], "", env, cwd=floor_repo)
     check("a baseline_classification_guard import failure denies: a commit",
           proc.returncode == 1 and "baseline_classification_guard" in proc.stderr,
@@ -683,10 +684,9 @@ def main():
     check("rm -rf is blocked through the dispatcher (a deny naming its target)", d_blocked and "~" in said, said)
     check("a block carries only the guard's own text", "guard's purpose" not in said, said[-300:])
 
-    p = run([sys.executable, DISPATCH], "not json", env)
-    check("malformed payload exits 0 silent", p.returncode == 0 and not p.stdout.strip(), p.stderr)
-    p = run([sys.executable, DISPATCH], payload("Read", ""), env)
-    check("non-matching tool_name exits 0 silent", p.returncode == 0 and not p.stdout.strip(), p.stderr)
+    p = run([sys.executable, DISPATCH], payload("Bash", "ls"), env)
+    check("a settings row that names the commit entry refuses the call and names the right one",
+          p.returncode == 2 and "pre_bash.py" in p.stderr, p.stderr)
 
     if failures:
         print("\nFAILED:\n  " + "\n  ".join(failures))

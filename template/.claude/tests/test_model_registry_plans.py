@@ -318,7 +318,7 @@ def main():
               and on["SC_TRANSPORT_STATE"] == "available" and bare["SC_TRANSPORT_STATE"] == "available"
               and on["SC_COST_MODEL"] == "plan-quota")
         return ok, repr((off, on, bare))
-    case("launch-fields --plan reports the paying plan's own status", launch_facts_plan)
+    case("launch_facts with a plan reports the paying plan's own status", launch_facts_plan)
 
     def launch_facts_foreign_plan():
         row = exec_row(live())["id"]
@@ -327,7 +327,7 @@ def main():
         except mr.RegistryError as exc:
             return "codex" in str(exc), str(exc)
         return False, "no error"
-    case("launch-fields --plan refuses a plan that does not pay for the row", launch_facts_foreign_plan)
+    case("launch_facts refuses a plan that does not pay for the row", launch_facts_foreign_plan)
 
     def login_facts_two_logins():
         d = forced()

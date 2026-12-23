@@ -22,7 +22,6 @@ denials). Both shapes are diff-scoped -- they catch the NEXT strip, never commit
 
 Modes:
     tres_nullstrip_guard.py              # scan staged (git diff --cached); exit 1 on strip
-    tres_nullstrip_guard.py --range A..B # scan a commit range (CI / PR review); exit 1 on strip
     tres_nullstrip_guard.py --worktree   # working tree vs HEAD (uncommitted authoring); report, exit 0
     judge(cwd, git_env)                  # git's commit-msg hook (`pre_bash_dispatch.COMMIT_JUDGES`)
 
@@ -162,19 +161,14 @@ def canon_tres(value: str):
     return UNKNOWN
 
 
-def diff_lines(range_arg, worktree=False):
+def diff_lines(worktree=False):
     cmd = ["git", "diff", "-U0", "--no-color"]
-    if worktree:
-        cmd += ["HEAD"]
-    elif range_arg:
-        cmd += [range_arg]
-    else:
-        cmd += ["--cached"]
+    cmd += ["HEAD"] if worktree else ["--cached"]
     cmd += ["--", "*.tres", "*.tscn"]
     return _git_run.run(cmd[1:], env=_GIT_ENV).text.splitlines()
 
 
-def scan_diff(range_arg, worktree=False):
+def scan_diff(worktree=False):
     """Return (added_nulls, vanished): added_nulls = [(path, field)] per added `Field = null`;
     vanished = [(path, field, old_value)] per removed `Field = value` whose file gains no
     `+Field = ...` line (the property is GONE, not changed)."""
@@ -183,7 +177,7 @@ def scan_diff(range_arg, worktree=False):
     readded = {}   # path -> {field}
     current = None
     removed_node = False
-    lines = diff_lines(range_arg, worktree)
+    lines = diff_lines(worktree)
     for index, line in enumerate(lines):
         line = line.rstrip("\r")
         if line.startswith(("@@", "diff --git", "+[", " [")):
@@ -280,9 +274,9 @@ def classify_vanished(vanished, idx):
     return lost, unverified
 
 
-def find_strips(range_arg, worktree=False):
+def find_strips(worktree=False):
     """Return (null_strips, lost, unverified)."""
-    added_nulls, vanished = scan_diff(range_arg, worktree)
+    added_nulls, vanished = scan_diff(worktree)
     if not added_nulls and not vanished:
         return [], [], []
     idx = export_index()
@@ -347,10 +341,10 @@ def report(null_strips, lost, unverified):
         sys.stderr.write(bounded_report(lead, rows, scratch_list()))
 
 
-def standalone(range_arg, worktree=False):
+def standalone(worktree=False):
     if os.environ.get("HARNESS_ALLOW_TRES_NULLSTRIP"):
         return 0
-    null_strips, lost, unverified = find_strips(range_arg, worktree)
+    null_strips, lost, unverified = find_strips(worktree)
     if not null_strips and not lost and not unverified:
         return 0
     report(null_strips, lost, unverified)
@@ -366,7 +360,7 @@ def judge(cwd, git_env=None):
         return None
     global _GIT_ENV
     _GIT_ENV = git_environ(git_env)
-    null_strips, lost, unverified = find_strips(None)
+    null_strips, lost, unverified = find_strips()
     if not null_strips and not lost:
         report([], [], unverified)
         return None
@@ -389,11 +383,7 @@ def main():
     repo = repo_arg(sys.argv)
     if repo:
         os.chdir(repo)
-    args = sys.argv[1:]
-    if "--worktree" in args:
-        return standalone(None, worktree=True)
-    range_arg = args[1] if len(args) > 1 and args[0] == "--range" else None
-    return standalone(range_arg)
+    return standalone(worktree="--worktree" in sys.argv[1:])
 
 
 if __name__ == "__main__":

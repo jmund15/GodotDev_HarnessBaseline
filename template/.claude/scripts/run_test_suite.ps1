@@ -65,12 +65,12 @@ param(
     # (godot_test.log), pipe suffix and APPDATA leaf (<worktreeId>-<Get-RunTag -Label>), and a failure listing that
     # reads that TRX. Prints TRX= and GODOT_LOG=. Absent: the fixed TestResults\ paths and the per-checkout isolation.
     [string] $ResultsRoot = '',
-    # A gate's held child (RunPool.ps1 Start-SuiteChild -Held). Requires -ResultsRoot and a checkout record whose live
+    # A held child of the gate or of verify's batcher (RunPool.ps1 Start-SuiteChild -Held). Requires -ResultsRoot and a checkout record whose live
     # holder is this run's ancestor and has stamped built (RuntimeSlots.ps1 Get-HeldCheckoutDenials); refused with
     # STATUS=HELD_REFUSED and exit 122 otherwise. Takes a runtime slot only (the holder has the checkout lock), derives
     # --no-build from built and GDUNIT4_SKIP_RECOMPILE=1 from recompiled, skips the checkout-wide reap and pipe drain,
     # and reaps only its own process tree, plus its run dir's Godot before a retry. Agents never pass it: the flag exists
-    # for the gate's pool.
+    # for those pools.
     [switch] $HeldCheckout,
     # The pool's single held child admitted before the checkout is stamped recompiled: the gate's Sanity run, which
     # performs the one GdUnit4 editor pass. Valid only with -HeldCheckout.
@@ -623,10 +623,13 @@ try {
         # The tests take the engine from .runsettings, so the import does too.
         $callerEngine = $env:GODOT_BIN
         if ($enginePath) { $env:GODOT_BIN = $enginePath }
-        $import = & python3 (Join-Path $PSScriptRoot 'engine_import.py') $repo --log (Join-Path $logDir 'import.log') 2>&1
+        $editorOk = @(if ($IgnoreEditor) { '--ignore-editor' })
+        $import = & python3 (Join-Path $PSScriptRoot 'engine_import.py') $repo --log (Join-Path $logDir 'import.log') `
+            --require-import --timeout 360 --wait 360 @editorOk 2>&1
         $importCode = $LASTEXITCODE
         $env:GODOT_BIN = $callerEngine
-        if ($importCode -ne 0) {
+        # A failed build goes on to `dotnet test`, which names each compile error.
+        if ($importCode -ne 0 -and "$import" -notlike 'IMPORT=BUILD_FAILED*') {
             Write-Output "STATUS=IMPORT_FAILED  label=$Label  $import  log=$(Join-Path $logDir 'import.log')"
             exit 126
         }
@@ -645,6 +648,7 @@ try {
     $env:GDUNIT4_PIPE_SUFFIX = $iso.PipeSuffix
     $env:GDUNIT4_SKIP_RECOMPILE = if ($skipRecompile) { '1' } else { $null }
     New-Item -ItemType Directory -Force -Path $iso.AppData | Out-Null
+    Add-DataCheckout -DataDir $iso.AppData -Repo $repo
     Write-Output "USERDIR=$($iso.AppData)"
     New-Item -ItemType Directory -Force -Path (Join-Path $repo 'TestResults') | Out-Null
     if ($ResultsRoot) {

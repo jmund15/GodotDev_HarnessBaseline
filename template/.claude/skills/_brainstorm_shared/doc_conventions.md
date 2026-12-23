@@ -6,12 +6,12 @@
 
 ## §5. Doc-path & frontmatter conventions (generic — both skills)
 
-**Path tiebreaker:** the project-versus-Jmodot rule is CLAUDE.md §3 *Obsidian (The Design Source)*. The destination table below is local detail.
+**Path tiebreaker:** the project's `CLAUDE.md` says which vault folder a topic goes to. The destination table below is local detail.
 
 | Topic shape | Destination |
 |---|---|
 | {{PROJECT_NAME}}-game-specific (content rules, project mechanics, game design) | `DevProjects/{{PROJECT_NAME}}/Claude/BrainstormingDesigns/YYYY-MM-DD-<topic>/` |
-| Jmodot-framework-general (framework design, reusable architecture, cross-game patterns) | `DevProjects/Jmodot/Claude/BrainstormingDesigns/YYYY-MM-DD-<topic>/` |
+| Framework-general, where the project builds on its own framework (framework design, reusable architecture, cross-project patterns) | `DevProjects/<framework>/Claude/BrainstormingDesigns/YYYY-MM-DD-<topic>/` |
 
 **Folder-per-topic convention (always-folder default):** Every brainstorm topic is a folder. Folder name: `YYYY-MM-DD-<kebab-case-topic>/` (date = topic inception). Promoting a flat file later costs more than starting with a folder.
 

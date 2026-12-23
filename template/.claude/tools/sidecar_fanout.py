@@ -511,7 +511,7 @@ def normalize_job(job, data=None, shared_context=None):
         legal = model_registry._LEGAL_INPUT_TYPES
         if not isinstance(needs, list) or not needs or any(n not in legal for n in needs):
             raise JobError(f"job {label}: `needs` must be a non-empty list of input types ({', '.join(legal)})")
-    # The launcher appends `[1m]` itself for a 1M-window row (`launch-fields --client anthropic`), so the
+    # The launcher appends `[1m]` itself for a 1M-window row (`launch_facts`, client `anthropic`), so the
     # bare row carries the long-context intent; the suffix would only fail the registry lookup.
     if "alias" in out:
         out["alias"] = _bare_model(out["alias"])
@@ -723,6 +723,34 @@ def listed_rows(job):
     if job.get("rows"):
         return list(job["rows"].items())
     return [(job.get("alias"), job.get("effort"))]
+
+
+def with_plan_rows(job, data):
+    """`job` listing, beside each row that charges per token, the same model's rows on plan and free routes at that
+    row's effort, so placement and not the name a job used decides who pays (`budget_posture.md` §Paying plans).
+    A job that names its `plan` and an owner's pick run as written."""
+    if not isinstance(job, dict) or job.get("plan") or job.get("pick") == "owner":
+        return job
+    costs = {name: cfg.get("costModel") for name, cfg in (data.get("transports") or {}).items()}
+    rows, cases = {}, dict(job.get("effortCases") or {})
+    for alias, effort in listed_rows(job):
+        rows[alias] = effort
+        try:
+            entry = model_registry.resolve(alias, data)
+        except Exception:
+            continue
+        if costs.get(entry["transport"]) != "marginal-usd":
+            continue
+        for other in data["models"]:
+            if (other.get("family") == entry.get("family") and other.get("lifecycle") == "current"
+                    and costs.get(other["transport"]) != "marginal-usd" and other.get("alias")):
+                rows.setdefault(other["alias"], effort)
+                if alias in cases:
+                    cases.setdefault(other["alias"], cases[alias])
+    if list(rows) == [alias for alias, _effort in listed_rows(job)]:
+        return job
+    kept = {k: v for k, v in job.items() if k not in ("alias", "effort")}
+    return {**kept, "rows": rows, **({"effortCases": cases} if cases else {})}
 
 
 def row_on_plan(job, plan, data):
@@ -4042,7 +4070,10 @@ def prepare(args, run):
         out_dir.mkdir(parents=True, exist_ok=True)
         _LAUNCH["out_dir"] = out_dir
         _LAUNCH["jobs"] = os.path.abspath(args.jobs)
-        jobs = _drop_unfit_rows([normalize_job(j, data, shared_context) for j in jobs], data)
+        jobs = [normalize_job(j, data, shared_context) for j in jobs]
+        if not (measured or args.compare):
+            jobs = [with_plan_rows(j, data) for j in jobs]
+        jobs = _drop_unfit_rows(jobs, data)
         collision = brief_collision(jobs, out_dir)
         if collision:
             raise JobError(collision)

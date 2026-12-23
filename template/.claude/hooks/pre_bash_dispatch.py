@@ -4,8 +4,8 @@
 Hook: PreToolUse dispatcher for the Bash/PowerShell/Monitor/TaskStop tool family, behind the floor entry.
 
 `hooks/pre_bash.py` is the registered entry: it imports this module and calls `decide_text`, and any fault here
-(a file that does not parse, an import that raises) denies the call there. Run as a script, this module keeps its
-v1 stdin/exit-code contract.
+(a file that does not parse, an import that raises) denies the call there. Run as a script, this module is git's
+commit-msg entry (`--commit-msg <file>`).
 
 One settings.json entry replacing twelve separate hook commands. Each sub-hook keeps its own
 `main()` and CLI contract (stdin JSON payload, stdout JSON / stderr + exit 2); this module runs
@@ -72,23 +72,13 @@ try:
     _bootstrap = '_inprocess_hook'
     from _inprocess_hook import hook_output, run_hook  # noqa: E402
 except Exception as exc:
-    if __name__ != "__main__":
+    if __name__ != "__main__" or sys.argv[1:2] != ["--commit-msg"]:
         raise  # imported by the floor entry (hooks/pre_bash.py), which denies on this fault
-    if sys.argv[1:2] == ["--commit-msg"]:  # git's commit-msg hook: a fault refuses the commit
-        sys.stderr.write('BLOCKED commit -- %s failed to import (%s: %s), so the commit-time checks cannot run. '
-                         'Repair hooks/%s.py, then commit again.\n' % (_bootstrap, type(exc).__name__, exc,
-                                                                        _bootstrap))
-        sys.exit(1)
-    try:
-        _payload = json.loads(sys.stdin.read())
-    except (json.JSONDecodeError, ValueError):
-        _payload = None
-    if isinstance(_payload, dict) and _payload.get('tool_name') in ('Bash', 'PowerShell'):
-        sys.stderr.write(
-            'BLOCKED shell call -- %s failed to import (%s: %s). Repair hooks/%s.py; '
-            'no shell call runs until it imports cleanly.\n' % (_bootstrap, type(exc).__name__, exc, _bootstrap))
-        sys.exit(2)
-    sys.exit(0)
+    # git's commit-msg hook: a fault refuses the commit
+    sys.stderr.write('BLOCKED commit -- %s failed to import (%s: %s), so the commit-time checks cannot run. '
+                     'Repair hooks/%s.py, then commit again.\n' % (_bootstrap, type(exc).__name__, exc,
+                                                                    _bootstrap))
+    sys.exit(1)
 
 
 try:
@@ -320,7 +310,7 @@ def _dispatch(raw_payload, hooks, ends):
         extra['updatedInput'] = updated
         if not routing_context:
             silent.append(("run_call_router", run_call_router))
-    contexts.extend(("run_call_router", line) for line in routing_context)  # a route's line states whose code the call runs even when no rewrite was needed
+    contexts.extend(("run_call_router", line) for line in routing_context)
     for module, argv_tail in hooks:
         before = _spent_mark()
         member_payload = raw_payload
@@ -532,23 +522,9 @@ def _deny_output(reason):
                                    "permissionDecisionReason": reason}}
 
 
-def main():
+if __name__ == "__main__":
     if sys.argv[1:2] == ["--commit-msg"]:
         sys.exit(_commit_msg_main(sys.argv[2:]))
-    raw = sys.stdin.read()
-    try:
-        payload = json.loads(raw)
-    except (json.JSONDecodeError, ValueError):
-        payload = None
-    if not isinstance(payload, dict):
-        sys.exit(0)
-    code, out, err = dispatch(raw)
-    if out:
-        sys.stdout.write(out)
-    if err:
-        sys.stderr.write(err + ("\n" if not err.endswith("\n") else ""))
-    sys.exit(code)
-
-
-if __name__ == "__main__":
-    main()
+    sys.stderr.write("BLOCKED: a Bash call's checks enter through .claude/hooks/pre_bash.py; this file runs only as "
+                     "`--commit-msg <file>`. Point the settings row at pre_bash.py.\n")
+    sys.exit(2)

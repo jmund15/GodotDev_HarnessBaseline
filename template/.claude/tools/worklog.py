@@ -589,6 +589,32 @@ def find_section(lines, title):
     return None
 
 
+SECTION_ORDER = ("## Active", "## Ledger", "## Future Scope", "## Linked Docs")
+
+
+def section_place(lines, title, cr):
+    """The index where a missing `title` section goes: before the first section that follows it in `SECTION_ORDER`,
+    else at the end of the document, one blank line below its last text."""
+    for later in SECTION_ORDER[SECTION_ORDER.index(title) + 1:]:
+        found = find_section(lines, later)
+        if found is not None:
+            return found[0]
+    if bare(lines[-1]):
+        lines[-1] += cr
+        lines.append("")
+    if len(lines) > 1 and bare(lines[-2]):
+        lines.insert(-1, cr)
+    return len(lines) - 1
+
+
+def ensure_section(lines, title, cr):
+    """`title`'s (start, end), the section added empty when the document lacks it, as a new project's does."""
+    if find_section(lines, title) is None:
+        at = section_place(lines, title, cr)
+        lines[at:at] = [title + cr] if at == len(lines) - 1 else [title + cr, cr]
+    return find_section(lines, title)
+
+
 def find_domain(lines, start, end, domain):
     target = "### " + domain
     for i in range(start + 1, end):
@@ -629,10 +655,7 @@ def active_plan(text, f):
     cr = "\r" if eol_of(text) == "\r\n" else ""
     lines = text.split("\n")
     tier = "Ledger" if f["when"] else "Active"
-    sec = find_section(lines, "## " + tier)
-    if sec is None:
-        raise ValueError("no ## %s section" % tier)
-    start, end = sec
+    start, end = ensure_section(lines, "## " + tier, cr)
     block = build_block(f, f["when"])
     h = find_domain(lines, start, end, f["domain"])
     if h is not None:
@@ -656,10 +679,7 @@ def future_plan(text, f):
     created = False
     sec = find_section(lines, "## Future Scope")
     if sec is None:
-        ld = find_section(lines, "## Linked Docs")
-        if ld is None:
-            raise ValueError("no ## Future Scope or ## Linked Docs section")
-        at = ld[0]
+        at = section_place(lines, "## Future Scope", cr)
         new = ["## Future Scope", "",
                "> [!example]- Future Scope (1 item)",
                "> <!-- Distant-horizon items (When: future). One-liner format only — excluded from `.claude/worklog-titles.md` mirror. -->",
@@ -709,16 +729,7 @@ def mirror_add(text, f):
         line += " [after: %s]" % f["when"][6:]
     cr = "\r" if eol_of(text) == "\r\n" else ""
     lines = text.split("\n")
-    start = None
-    for i, raw in enumerate(lines):
-        m = SUPERSECTION.match(bare(raw))
-        if m and m.group(1) == tier:
-            start = i
-    if start is None:
-        return text, line
-    end = start + 1
-    while end < len(lines) and not bare(lines[end]).startswith("## "):
-        end += 1
+    start, end = ensure_section(lines, "## " + tier, cr)
     h = find_domain(lines, start, end, f["domain"])
     if h is not None:
         lines.insert(h + 1, line + cr)

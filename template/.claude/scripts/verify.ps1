@@ -9,10 +9,13 @@
       gate     in the main check after the land; a session runs one locally
                only to reproduce a main-check red                        (regression_gate.ps1)
 
+  After its suites it fails on the doc-comment defects the gate fails on (doc_defects.py).
+
   `verify` expands one or more DOMAIN names into the Logic filter and Integration
   segments that domain owns, then runs them after the gate's static guards
-  (StaticGuards.ps1, ~15 s; skipped by -RetryOnly). It is deliberately not a gate: no
-  preflight, no build gate, no DOCS check, no baseline ratchet,
+  (StaticGuards.ps1, ~15 s; skipped by -RetryOnly). A scope run is one batch-runner call, which holds the
+  checkout, builds once and runs both tiers side by side. It is deliberately not a gate: no
+  preflight, no build gate, no baseline ratchet,
   no queue, no ledger, no reuse, no cadence marker. It prints counts and exits.
 
   A verify result NEVER backs a commit. That is the gate's job, and the reason this
@@ -287,28 +290,49 @@ function Invoke-Runner {
     return $LASTEXITCODE
 }
 
-if (-not $IntegrationOnly -and $logicFilter) {
-    $a = @('-Filter', $logicFilter, '-Label', "verify-$scopeLabel")
-    if ($PSBoundParameters.ContainsKey('TimeoutMs')) { $a += @('-TimeoutMs', "$TimeoutMs") }
-    if ($IgnoreEditor) { $a += '-IgnoreEditor' }
-    $rc = Invoke-Runner $suiteRunner $a "logic  $scopeLabel"
-    $ran++
-    if ($rc -ne 0) { $exitCode = $rc }
-}
+$runLogic = -not $IntegrationOnly -and $logicFilter
+$runIntegration = -not $LogicOnly -and $PSCmdlet.ParameterSetName -eq 'Scope' -and $onlySegs.Count -gt 0
 
-if (-not $LogicOnly -and $PSCmdlet.ParameterSetName -eq 'Scope' -and $onlySegs.Count -gt 0) {
-    # Comma-JOINED, deliberately: `pwsh -File` binds one literal per parameter, so passing the
+if ($PSCmdlet.ParameterSetName -eq 'Filter') {
+    if ($runLogic) {
+        $a = @('-Filter', $logicFilter, '-Label', "verify-$scopeLabel")
+        if ($PSBoundParameters.ContainsKey('TimeoutMs')) { $a += @('-TimeoutMs', "$TimeoutMs") }
+        if ($IgnoreEditor) { $a += '-IgnoreEditor' }
+        $rc = Invoke-Runner $suiteRunner $a "logic  $scopeLabel"
+        $ran++
+        if ($rc -ne 0) { $exitCode = $rc }
+    }
+} elseif ($runLogic -or $runIntegration) {
+    # One batch-runner call holds the checkout for both tiers: it builds once and runs them in one pool.
+    # The segments are comma-JOINED, deliberately: `pwsh -File` binds one literal per parameter, so passing the
     # domains as separate elements makes the second one bind positionally to the next parameter
     # (measured: `Movement` landed on -TargetBatchSec and hard-failed). The callee splits this
     # string back into domains — that split is what makes the filter resolve at all.
-    $a = @('-Only', ($onlySegs -join ','))
+    $a = @(if ($runIntegration) { '-Only'; $onlySegs -join ',' } else { '-NoIntegration' })
+    if ($runLogic) {
+        $a += @('-LogicFilter', $logicFilter, '-LogicLabel', "verify-$scopeLabel")
+        if ($PSBoundParameters.ContainsKey('TimeoutMs')) { $a += @('-TimeoutMs', "$TimeoutMs") }
+    }
     if ($IgnoreEditor) { $a += '-IgnoreEditor' }
     if ($RetryOnly) { $a += '-RetryOnly' }
-    $rc = Invoke-Runner $batchRunner $a "integration  $($onlySegs -join ',')"
-    $ran++
-    # 4 = the filter matched no segment. That is an unrunnable scope, not a failing test.
-    if ($rc -eq 4) { $blockedTiers += "integration ($($onlySegs -join ',')) matched no test segment" }
+    $tiers = @(if ($runLogic) { "logic $scopeLabel" }; if ($runIntegration) { "integration $($onlySegs -join ',')" })
+    $rc = Invoke-Runner $batchRunner $a ($tiers -join '; ')
+    $ran += $tiers.Count
+    # 4 = the batch runner refused part of the scope (no matching segment, or a target it cannot hold). That is an
+    # unrunnable scope, not a failing test.
+    if ($rc -eq 4) { $blockedTiers += "the batch runner refused $($tiers -join '; '): its STATUS=BLOCKED line says why" }
     elseif ($rc -ne 0) { $exitCode = $rc }
+}
+
+# The doc-comment defects the gate fails on, read from the compile the run above made (doc_defects.py owns the rule).
+# These exits come after a compile; a run that was refused or locked out made none to read.
+$docsUnread = $false
+if ($ran -gt 0 -and $blockedTiers.Count -eq 0 -and $exitCode -in 0, 1, 3, 124) {
+    Write-Output ''
+    & (Get-PythonCommand) (Join-Path $scripts 'doc_defects.py') $repo | ForEach-Object { Write-Output $_ }
+    $docExit = $LASTEXITCODE
+    if ($docExit -eq 1 -and $exitCode -eq 0) { $exitCode = 1 }
+    $docsUnread = $docExit -notin 0, 1
 }
 
 Write-Output ''
@@ -320,6 +344,10 @@ if ($ran -eq 0) {
 # went unverified, and reporting green over it is indistinguishable from having verified it.
 if ($blockedTiers.Count -gt 0) {
     Write-Output "VERIFY=BLOCKED scope=$scopeLabel reason=$($blockedTiers -join '; ')"
+    exit 4
+}
+if ($docsUnread -and $exitCode -eq 0) {
+    Write-Output "VERIFY=BLOCKED scope=$scopeLabel reason=doc comments unread: its DOCS= line says why"
     exit 4
 }
 Write-Output "VERIFY=$(if ($exitCode -eq 0) { 'PASS' } else { 'FAIL' }) scope=$scopeLabel tiers=$ran"

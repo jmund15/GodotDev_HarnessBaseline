@@ -86,3 +86,9 @@ def test_only_a_file_the_index_still_holds_is_judged(repo):
 
 def test_an_ordinary_commit_passes(repo):
     assert stage(repo, {"README.md": "more\n"}) == ""
+
+
+def test_a_registry_row_outside_the_commit_registers_nothing(repo):
+    stage(repo, {SCENE: "[gd_scene]\n"})
+    write(repo, {guard.REGISTRY_PATH: REGISTRY % "active"})
+    assert SCENE in (guard.judge(str(repo)) or "")

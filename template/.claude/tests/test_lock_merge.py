@@ -13,7 +13,7 @@ Cases:
   edited on the other is a conflict;
 - a side or base file holding a duplicated row key exits 1 and names the key;
 - the merged file has no repeated row key, keeps the rows both sides still hold or added, and drops the row one side deleted;
-- `.gitattributes` declares the lock driver, and a jsonl union merge keeps both appends;
+- the shipped `.claude/.gitattributes` declares the lock driver and LF, and a jsonl union merge keeps both appends;
 - index_commit writes the lock through the driver's serializer (`dump_lock`);
 - measurement policy (`--measurement`, the durations cache): one-sided unit edits both apply, a unit both
   sides changed takes the side with the newer `updated_at`, `updated_at` takes the max, a changed scalar
@@ -195,11 +195,10 @@ def case_merged_output_passes_guard_rules(tmp):
 
 
 def case_gitattributes_and_jsonl_union(tmp):
-    real = REPO / ".gitattributes"
-    # The repo-root .gitattributes is each consumer's own file and never ships in the baseline.
-    if real.is_file():
-        check("the real .gitattributes declares the lock driver",
-              LOCK_ATTR in real.read_text(encoding="utf-8").splitlines(), "missing %r" % LOCK_ATTR)
+    ruled = git(REPO, "check-attr", "merge", "eol", "--", ".claude/baseline.lock.json", ".claude/githooks/pre-commit").stdout
+    check("this checkout merges the lock by row and holds its shell hooks as LF",
+          ".claude/baseline.lock.json: merge: baseline-lock" in ruled
+          and ".claude/githooks/pre-commit: eol: lf" in ruled, ruled)
     repo = new_repo(tmp / "c7", lock_text(BASE_FILES))
     (repo / ".gitattributes").write_text(LOCK_ATTR + "\n.claude/rows.jsonl merge=union\n",
                                          encoding="utf-8", newline="\n")

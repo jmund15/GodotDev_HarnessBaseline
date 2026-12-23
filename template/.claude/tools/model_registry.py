@@ -41,11 +41,8 @@ CLI:
                                                     at most a quarter of its effective window
     model_registry.py rail-tier <model>             print detailed|condensed; detailed when unknown
     model_registry.py price <id> <fresh> <cache_read> <output> [cache_write] [cache_write_1h]   (list price at the current window)
-    model_registry.py price-window <model> [--fields]  billing window now (SC_PRICE_AT overrides), rates;
-                                                    --fields prints the gate's six facts as shell assignments
+    model_registry.py price-window <model>          billing window now (SC_PRICE_AT overrides), rates
     model_registry.py effort-values <model>         effort rungs the row may request; [] = undeclared
-    model_registry.py launch-fields <model> [--plan P]   [--effort E] [--long] [--client anthropic] [--seat P]
-                                                    every fact ONE launcher's gates read, as shell assignments;
     model_registry.py review-state <alias> <tier>   probation basis or none
 
 A retired command (see `_RETIRED`) exits 2 and names the command that replaced it.
@@ -60,7 +57,6 @@ from cli_usage import ShapeParser, refusal, usage
 import json
 import os
 import re
-import shlex
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -3329,44 +3325,8 @@ def launch_facts(model, plan=None, effort=None, long_context=False, client=None,
 
 
 def _one_line(text):
-    """Display text as one line. A fact block is one `NAME=value` assignment per line, so the reason or
-    error text a launcher shows is flattened where it is produced; the transport then carries every value
-    exactly as given, because a machine value's own spaces are the fact."""
+    """Display text as one line: a reason or error a launcher shows is flattened where it is produced."""
     return " ".join(str("" if text is None else text).split())
-
-
-def print_launch_facts(facts):
-    """The facts as shell assignments (`NAME='value'`) a launcher sources, one assignment per line so the
-    block reads as the one-line-per-fact protocol. Every launcher fact read prints through this, and the
-    block carries LF endings because a launcher sources it as a file: a CRLF would land in every value.
-
-    A value prints exactly, quotes and spaces included: rewriting it would hand the launcher a path or
-    id nobody named. Display text is normalised at its producer (`_one_line`), so a value that still
-    carries a newline is that producer's defect, and this writer refuses it rather than inventing bytes."""
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(newline="\n")
-    for name, value in facts.items():
-        text = "" if value is None else str(value)
-        if "\n" in text or "\r" in text:
-            raise RegistryError(f"launch fact {name} carries a newline; normalise display text at its producer")
-        print("%s=%s" % (name, shlex.quote(text)))
-
-
-def _cmd_launch_fields(argv):
-    ap = ShapeParser(prog="model_registry.py launch-fields", add_help=False)
-    ap.accepts = "<model> [--plan <plan>] [--effort <rung>] [--long] [--client anthropic] [--seat <plan>]"
-    ap.example = "model_registry.py launch-fields sonnet --effort high --client anthropic"
-    ap.add_argument("model")
-    ap.add_argument("--plan")
-    ap.add_argument("--effort")
-    ap.add_argument("--long", action="store_true")
-    ap.add_argument("--client", choices=("anthropic",))
-    ap.add_argument("--seat")
-    args = ap.parse_args(argv)
-    facts = launch_facts(args.model, plan=args.plan, effort=args.effort, long_context=args.long,
-                         client=args.client, seat=args.seat)
-    print_launch_facts(facts)
-    return 0
 
 
 def _cmd_set_status(argv):
@@ -3566,7 +3526,7 @@ def anthropic_window(entry, use_max=False, max_output=None, compact_override=Non
 
 def anthropic_window_from_env(entry, use_max=False):
     """`anthropic_window` for `entry`, with the two launcher caps read from the environment. One parse for
-    `launch-fields` and the `anthropic-window` CLI, so the two report the same window: an output cap binds
+    `launch_facts` and the `anthropic-window` CLI, so the two report the same window: an output cap binds
     only when it is a positive integer (`0` is unset), and a compact point that is not a positive integer
     raises for the caller that owns the refusal."""
     cap = os.environ.get("SIDECAR_MAX_OUTPUT_TOKENS", "")
@@ -3690,14 +3650,9 @@ def _cmd_rail_tier(argv):
 
 
 def _cmd_price_window(argv):
-    """The billing window a dispatch of <model> starts in now, and the rates it would pay.
-
-    `--fields` prints the gate's own six facts (window, multiplier, changes, hhmm, policy, out_rate) as the
-    shell assignments a launcher sources, so it reads its decision without a second interpreter.
-    """
-    fields = argv[1:] == ["--fields"]
-    if len(argv) != 1 and not fields:
-        print("usage: model_registry.py price-window <model> [--fields]", file=sys.stderr)
+    """The billing window a dispatch of <model> starts in now, and the rates it would pay."""
+    if len(argv) != 1:
+        print("usage: model_registry.py price-window <model>", file=sys.stderr)
         return 2
     data = load()
     entry = resolve(argv[0], data)
@@ -3706,11 +3661,6 @@ def _cmd_price_window(argv):
     rates = {k: price[k] * win["multiplier"]
              for k in ("cacheHitPer1M", "cacheMissPer1M", "outputPer1M") if k in price}
     policy = (entry.get("gate") or {}).get("peakPolicy", "allow")
-    if fields:
-        changes = win.get("changesAt") or ""
-        print_launch_facts({"window": win["window"], "multiplier": win["multiplier"], "changes": changes,
-                            "hhmm": changes[11:16], "policy": policy, "out_rate": rates.get("outputPer1M", "")})
-        return 0
     print(json.dumps(dict(win, model=entry["id"], peakPolicy=policy, rates=rates)))
     return 0
 
@@ -3789,10 +3739,7 @@ def _stage_ladder_receipt(text, tiers):
 _RETIRED = {
     "ladder-slice": "python3 .claude/tools/model_registry.py for-role <tier>... (it prints the ladder cut to "
                     "those tiers)",
-    "sidecar-fields": "python3 .claude/tools/model_registry.py launch-fields <model> [--plan <plan>]",
     "transport-status": "python3 .claude/tools/model_registry.py available",
-    "effort-avoid": "python3 .claude/tools/model_registry.py launch-fields <model> --effort <rung> "
-                    "(its SC_EFFORT_AVOIDED fact)",
 }
 
 
@@ -3810,7 +3757,6 @@ _COMMANDS = {
     "for-shape": _cmd_for_shape,
     "route-hint": _cmd_route_hint,
     "price": _cmd_price,
-    "launch-fields": _cmd_launch_fields,
     "transport-meta": _cmd_transport_meta,
     "set-status": _cmd_set_status,
     "available": _cmd_available,

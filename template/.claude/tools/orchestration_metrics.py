@@ -957,7 +957,7 @@ def _priced_row(session_dir, row):
 def unmarked_outcome(row):
     """What a row nobody rated reads as: `clean` (accepted, no remark) for a job that completed, else `unrated`
     (unknown: it produced nothing to accept)."""
-    return 'clean' if _manifest_status(row.get('state')) == 'completed' else 'unrated'
+    return 'clean' if _run_status(row.get('state')) == 'completed' else 'unrated'
 
 
 def _stamp(rows):
@@ -1168,7 +1168,7 @@ def _rate_row(session_dir, rows, archived, spec, ledger_rows=None):
     if old is not None:
         row = {k: v for k, v in old.items() if k not in RATING_FIELDS}
     else:
-        if _manifest_status(named.get('state')) not in ('completed', 'failed', 'no-record'):
+        if _run_status(named.get('state')) not in ('completed', 'failed', 'no-record'):
             return None, [], [f"REFUSED: {key} is {named.get('state') or 'unknown'}; rate it when it has ended."]
         row = _priced_row(session_dir, named)
     effort = spec['effort']
@@ -1667,10 +1667,6 @@ def collect_sidecar(ledger=SIDECAR_LEDGER, include_unlabeled=False, diagnostics=
     return rows
 
 
-class ManifestError(ValueError):
-    """A seed cannot be joined to exactly one evidence row per job."""
-
-
 def _pin_basis(value):
     """{'pick', 'spec'} a record's `pinBasis` names, or {} for an absent or non-enum value.
     The launcher refuses an illegal `-Y` before any spend, so a reader must not launder one into a row:
@@ -1685,7 +1681,7 @@ def _pin_basis(value):
 
 
 def _sidecar_record_row(path, record=None, diagnostics=None, claims=None, priced=True):
-    """One explicit -R record shaped for manifest and archive consumers. `claims` is `_task_claims()`
+    """One explicit -R record shaped for archive consumers. `claims` is `_task_claims()`
     when the caller reads many records."""
     rec = (record if isinstance(record, dict) else
            _read_json_object(path, diagnostics, 'sidecar-record'))
@@ -1735,26 +1731,6 @@ def _sidecar_record_row(path, record=None, diagnostics=None, claims=None, priced
         tools=_optional_number(rec.get('toolCalls')),
         secs=duration / 1000.0 if duration is not None else None,
         model_secs=model_ms / 1000.0 if model_ms is not None else None, **recorded)
-
-
-def collect_sidecar_records(record_dir, diagnostics=None):
-    """Read per-job `*.record.json` files without touching the spend ledger."""
-    rows = []
-    if not record_dir:
-        return rows
-    if not os.path.isdir(record_dir):
-        _input_diagnostic(diagnostics, 'sidecar-record-directory', record_dir, 'missing')
-        return rows
-    claims = _task_claims()
-    for base, _, names in os.walk(record_dir):
-        for name in sorted(names):
-            if not name.endswith('.record.json'):
-                continue
-            path = os.path.join(base, name)
-            row = _sidecar_record_row(path, diagnostics=diagnostics, claims=claims)
-            if row:
-                rows.append(row)
-    return rows
 
 
 def _iso_instant(value):
@@ -1914,172 +1890,13 @@ def collect_session_ai_worker(session, diagnostics=None):
     return rows
 
 
-MANIFEST_REQUEST_KEYS = ('role', 'model', 'effort', 'transport', 'currency', 'agentType', 'shape')
-
-
-def _manifest_requested(job):
-    if isinstance(job.get('requested'), dict):
-        return dict(job['requested'])
-    return {key: job.get(key) for key in MANIFEST_REQUEST_KEYS}
-
-
-def seed_from_jobs(jobs):
-    """The manifest seed for dispatched jobs: each job's requested fields, from a dispatch.js args object's
-    `jobs`, a sidecar jobs file, or a sidecar record's requested pin (`model`, `effort`)."""
-    rows = []
-    for job in jobs or []:
-        if isinstance(job, dict) and job.get('label'):
-            rows.append(dict({'label': job['label']}, **{key: job.get(key) for key in MANIFEST_REQUEST_KEYS}))
-    return {'schemaVersion': 1, 'jobs': rows}
-
-
-def _manifest_status(state):
+def _run_status(state):
     value = str(state or 'unknown').lower()
     if value in ('completed', 'done', 'succeeded', 'success'):
         return 'completed'
     if value.startswith('exit-') or value in ('failed', 'error', 'cancelled', 'canceled'):
         return 'failed'
     return value
-
-
-def _model_identity(value):
-    """The registry id an alias or id names; the bare token when the registry does not know it."""
-    bare = bare_model(value)
-    try:
-        return model_registry.resolve(bare)['id']
-    except model_registry.RegistryError:
-        row = model_registry.row_by_id(bare)
-        return row['id'] if row else bare
-
-
-def _route_identity(value):
-    try:
-        return model_registry.route_of(str(value))
-    except model_registry.RegistryError:
-        return str(value)
-
-
-def manifest_drift(requested, effective):
-    """[{field, requested, effective}] for `model`, `transport` and `currency` where the requested
-    value is set, the effective value is attested and they differ. Models compare as registry ids
-    and transports as routes, so an alias and its id, or a plan and its route, never drift. A
-    `mixed:a,b` served set drifts when any member differs.
-    `effort` is absent: the evidence attests only the requested rung."""
-    identity = {'model': _model_identity, 'transport': _route_identity, 'currency': str}
-    drift = []
-    for field, resolve_value in identity.items():
-        want, got = requested.get(field), effective.get(field)
-        if want in (None, '') or got in (None, '', '?'):
-            continue
-        served = str(got)[len('mixed:'):].split(',') if str(got).startswith('mixed:') else [got]
-        if any(resolve_value(want) != resolve_value(one) for one in served):
-            drift.append({'field': field, 'requested': want, 'effective': got})
-    return drift
-
-
-def build_manifest(seed, workflow_rows, sidecar_rows, verdicts=None):
-    """Join each seed label to exactly one Workflow or sidecar evidence row."""
-    if not isinstance(seed, dict) or not isinstance(seed.get('jobs'), list) or not seed['jobs']:
-        raise ManifestError('manifest seed needs a non-empty jobs array')
-    jobs = seed['jobs']
-    labels = [job.get('label') for job in jobs if isinstance(job, dict)]
-    if len(labels) != len(jobs) or any(not label for label in labels):
-        raise ManifestError('every manifest seed job needs a label')
-    duplicates = sorted({label for label in labels if labels.count(label) > 1})
-    if duplicates:
-        raise ManifestError('duplicate seed label(s): ' + ', '.join(duplicates))
-
-    evidence = []
-    for row in workflow_rows or []:
-        evidence.append(dict(row, source=row.get('source') or 'workflow'))
-    evidence.extend(dict(row, source='sidecar') for row in (sidecar_rows or []))
-    verdicts = verdicts or {}
-    out = []
-    for job in jobs:
-        label = job['label']
-        matches = [row for row in evidence if row.get('label') == label]
-        if len(matches) != 1:
-            raise ManifestError('%s evidence rows for label %s; expected exactly 1'
-                                % (len(matches), label))
-        row = matches[0]
-        source = row['source']
-        outcome = verdicts.get(f"{row.get('run')}:{label}")
-        outcome = norm_outcome(outcome) if outcome else None
-        if outcome not in OUTCOMES:
-            outcome = None
-        # A sidecar record's `model` is its attested servedModel; a Workflow row's `model` is the
-        # requested pin, so its served model comes from the transcript (None when unrecorded).
-        effective_model = row.get('model') if source == 'sidecar' else row.get('served_model')
-        if effective_model == '?':
-            effective_model = None
-        effective_transport = row.get('transport') if source == 'sidecar' else None
-        effective_currency = row.get('currency') if source == 'sidecar' else None
-        attestation = ('sidecar record attests served model, transport, and currency; '
-                       'effort is a requested coordinate' if source == 'sidecar'
-                       else 'Workflow transcript attests the served model when it records one; '
-                            'the record attests state; PINS effort is requested only')
-        requested = _manifest_requested(job)
-        effective = {
-            'model': effective_model,
-            'effort': None,
-            'transport': effective_transport,
-            'currency': effective_currency,
-        }
-        out.append({
-            'label': label,
-            'task_id': row.get('task_id'),
-            'requested': requested,
-            'effective': effective,
-            'drift': manifest_drift(requested, effective),
-            'status': _manifest_status(row.get('state')),
-            'usage': {
-                'inputTokens': _optional_number(row.get('inp')),
-                'outputTokens': _optional_number(row.get('out')),
-                'cacheReadTokens': _optional_number(row.get('cr')),
-                'cacheWriteTokens': _optional_number(row.get('cw')),
-                'turns': _optional_number(row.get('turns')),
-                'toolCalls': _optional_number(row.get('tools')),
-                'durationMs': (int(round(row['secs'] * 1000))
-                               if _optional_number(row.get('secs')) is not None else None),
-                'costUSD': row.get('cost_usd'),
-            },
-            'spillPath': job.get('spillPath'),
-            'outcome': outcome,
-            'evidence': {
-                'source': source,
-                'runId': row.get('run'),
-                'recordPath': row.get('record_path'),
-                'attestation': attestation,
-            },
-        })
-    statuses = [row['status'] for row in out]
-    status = ('completed' if all(value == 'completed' for value in statuses)
-              else 'failed' if all(value == 'failed' for value in statuses)
-              else 'partial')
-    return {
-        'schemaVersion': seed.get('schemaVersion') or 1,
-        'runKey': seed.get('runKey'),
-        'route': seed.get('route'),
-        'status': status,
-        'jobs': out,
-    }
-
-
-def write_manifest(seed_path, output_path, session=None, sidecar_record_dir=None):
-    """Build and write a manifest; never reads or appends the metrics archive."""
-    seed = _read_json_object(seed_path)
-    if seed is None:
-        raise ManifestError('manifest seed must be a JSON object')
-    diagnostics = []
-    workflow_rows = collect(session, diagnostics) if session else []
-    sidecar_rows = collect_sidecar_records(sidecar_record_dir, diagnostics)
-    outcomes = {f'{run}:{label}': row.get('outcome') for (run, label), row in archived_by_pair().items()}
-    manifest = build_manifest(seed, workflow_rows, sidecar_rows, outcomes)
-    if diagnostics:
-        manifest['status'] = 'partial'
-        manifest['diagnostics'] = diagnostics
-    _atomic_write_json(output_path, manifest)
-    return manifest
 
 
 def report_input_diagnostics(diagnostics):
@@ -2310,7 +2127,7 @@ def main():
 
     # `no-record` is `_bodyless_sidecar_row`'s state, built only for a run that already ended.
     nonterminal = [row for row in rows
-                   if _manifest_status(row.get('state')) not in ('completed', 'failed', 'no-record')]
+                   if _run_status(row.get('state')) not in ('completed', 'failed', 'no-record')]
     if nonterminal:
         w(f'\nREFUSED: {len(nonterminal)} agent record(s) are not terminal; '
           'invocation is not completion and partial usage cannot become archive evidence:')

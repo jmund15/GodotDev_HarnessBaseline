@@ -13,7 +13,7 @@
 - **C# navigation:** anchor the declaration, then use LSP; do not mix declarations and mentions with a bare identifier grep. For a C# identifier this overrides the coding layer's exact-name Grep line. Literal values, regex alternatives, comments, attributes and known unique anchors remain valid Grep uses. If LSP is unavailable, use the supported search fallback and name its coverage limit.
 
 ## Godot Conventions
-PascalCase for C# files/types/directories; snake_case for Godot assets. Invoke the engine as `bash .claude/scripts/godot_bin.sh <args>`, never `"$GODOT_BIN"`.
+PascalCase for C# files/types/directories; snake_case for Godot assets. Invoke the engine as `pwsh -NoProfile -File .claude/scripts/engine_run.ps1 <args>`, which imports the project first, never `"$GODOT_BIN"`.
 
 ## Godot Rationalizations to Refuse
 

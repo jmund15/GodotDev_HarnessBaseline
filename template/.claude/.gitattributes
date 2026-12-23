@@ -1,0 +1,3 @@
+# LF on every machine: a CRLF checkout breaks the shell hooks and changes the hashes the lock holds.
+* text=auto eol=lf
+baseline.lock.json merge=baseline-lock

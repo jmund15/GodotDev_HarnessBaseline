@@ -28,7 +28,7 @@ Record the three counts and note any pre-existing failures; **do NOT fix them he
 Search the `Tests/` directory for these categories, in priority order. Also run `python3 .claude/tools/test_profile.py <TRX_DIR> --top 20` on the Step-1 run (the gate prints `TRX_DIR=`). A slow case is a candidate: make it cheaper, or cut it if it earns no run.
 
 **Category A — Dead Weight (Safe to Remove)**
-- `DoSkip = true` tests without an active reason or linked issue
+- Skipped tests (`Skipped`, `[IgnoreUntil]`) without an active reason or linked issue
 - Tests for features confirmed removed (grep for missing types/methods)
 - Diagnostic-only tests that log data but assert nothing meaningful
 - Constant-mirroring tests that assert a field equals its default/constant value — these break on intentional changes and can never catch real bugs. Test behavioral consequences instead.

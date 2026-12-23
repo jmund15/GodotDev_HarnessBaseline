@@ -104,10 +104,11 @@ class HealthTests(unittest.TestCase):
     def test_empty_import_output_is_not_success(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True, stdin=subprocess.DEVNULL)
         (self.root / "project.godot").touch()
-        real = subprocess.run
+        sys.path.insert(0, str(Path(scg.__file__).resolve().parents[1] / "scripts"))
+        import engine_import
         with patch.object(scg, "get_godot_bin", return_value="fake-godot"), \
-                patch.object(subprocess, "run", side_effect=lambda argv, **kwargs: real(argv, **kwargs) if argv[0] == "git"
-                             else SimpleNamespace(returncode=0, stdout=b"", stderr=b"")):
+                patch.dict(os.environ, {"HARNESS_LIVE_EDITOR_CHECKOUTS": ""}), \
+                patch.object(engine_import, "_run", return_value=0):  # the engine exits 0 and writes nothing
             self.assertTrue(scg.setup_import_cache(self.root).startswith("FAILED"))
 
     def test_clean_initialization_is_verified(self):
