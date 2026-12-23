@@ -217,20 +217,22 @@ def _live(key, pattern):
     return match.group(0) if match else pattern
 
 
-DRIFT = {
-    "godot_script": {"cloud-setup.sh": (_live("cloud-setup.sh", r'GODOT_VERSION="[^"]*"'),
-                                        'GODOT_VERSION="0.0.0"')},
-    "godot_loader": {"session_context_loader_godot.py": (
-        _live("session_context_loader_godot.py", r'GODOT_VERSION = "[^"]*"'), 'GODOT_VERSION = "0.0.0-stable"')},
-    "dotnet": {"cloud-setup.sh": (_live("cloud-setup.sh", r'DOTNET_CHANNEL="[^"]*"'), 'DOTNET_CHANNEL="0.0"')},
-    "pwsh_script": {"cloud-setup.sh": (_live("cloud-setup.sh", r'POWERSHELL_VERSION="[^"]*"'),
-                                       'POWERSHELL_VERSION="0.0.0"')},
-    "mcp_script": {"cloud-setup.sh": (_live("cloud-setup.sh", r'GODOT_MCP_VERSION="[^"]*"'),
-                                      'GODOT_MCP_VERSION="0.0.0"')},
-    "mcp_json": {".mcp.json": (_live(".mcp.json", r'"godot-mcp-runtime@[^"]*"'), '"godot-mcp-runtime@0.0.0"')},
-    "extra_server": {".mcp.json": ('"godot": {', '"godot": {}, "extraServer": {')},
-    "unstored_fingerprint": {"cloud-setup.sh": ("set -u", "set -u\n# drifted\n")},
-}
+def drift_plants():
+    """Built after the seed skip, because an unfilled checkout holds no file to read a pin from."""
+    return {
+        "godot_script": {"cloud-setup.sh": (_live("cloud-setup.sh", r'GODOT_VERSION="[^"]*"'),
+                                            'GODOT_VERSION="0.0.0"')},
+        "godot_loader": {"session_context_loader_godot.py": (
+            _live("session_context_loader_godot.py", r'GODOT_VERSION = "[^"]*"'), 'GODOT_VERSION = "0.0.0-stable"')},
+        "dotnet": {"cloud-setup.sh": (_live("cloud-setup.sh", r'DOTNET_CHANNEL="[^"]*"'), 'DOTNET_CHANNEL="0.0"')},
+        "pwsh_script": {"cloud-setup.sh": (_live("cloud-setup.sh", r'POWERSHELL_VERSION="[^"]*"'),
+                                           'POWERSHELL_VERSION="0.0.0"')},
+        "mcp_script": {"cloud-setup.sh": (_live("cloud-setup.sh", r'GODOT_MCP_VERSION="[^"]*"'),
+                                          'GODOT_MCP_VERSION="0.0.0"')},
+        "mcp_json": {".mcp.json": (_live(".mcp.json", r'"godot-mcp-runtime@[^"]*"'), '"godot-mcp-runtime@0.0.0"')},
+        "extra_server": {".mcp.json": ('"godot": {', '"godot": {}, "extraServer": {')},
+        "unstored_fingerprint": {"cloud-setup.sh": ("set -u", "set -u\n# drifted\n")},
+    }
 
 
 def main():
@@ -238,6 +240,7 @@ def main():
         skip_proof(Path(__file__).name, "this checkout's project_stack.md is the unfilled adoption seed (never "
                    "synced), so it carries no pins for a setup surface to agree with")
     tmp = Path(tempfile.mkdtemp(prefix="parity_"))
+    drift = drift_plants()
 
     # An unplanted copy and a planted one run through the SAME function: green on the first, red on
     # the second. Only the planted value differs, so the arm proves the assertion binds it.
@@ -251,7 +254,7 @@ def main():
         case("green: " + label, lambda check=check: check(clean))
         for arm in arms:
             try:
-                planted = drift_root(tmp, DRIFT[arm])
+                planted = drift_root(tmp, drift[arm])
             except AssertionError as exc:
                 case("RED on planted drift (%s): %s" % (arm, label), lambda exc=exc: (False, str(exc)))
                 continue

@@ -19,9 +19,7 @@
   ],
   "paired_repos": [],
   "content_domains": [],
-  "content_scopes": [],
   "structure_exceptions": [],
   "pr_domains": [],
-  "content_nouns": [],
-  "proof_excluded": {}
+  "content_nouns": []
 }

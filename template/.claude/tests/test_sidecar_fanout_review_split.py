@@ -31,7 +31,8 @@ import sidecar_fanout as sf  # noqa: E402
 import review_ledger  # noqa: E402
 
 SESSION, OTHER = "anthropic", "anthropic-secondary"
-REPO = sf.MAIN_CHECKOUT.replace("\\", "/")
+REPO = str(sf.REPO).replace("\\", "/")
+sf.MAIN_CHECKOUT = str(sf.REPO)  # planted: this checkout is the session's own, wherever the proof runs
 SCRATCH = os.path.join(str(sf.REPO), ".claude", "scratch")
 os.makedirs(SCRATCH, exist_ok=True)
 ROOT = tempfile.mkdtemp(prefix="rsplit_", dir=SCRATCH)
