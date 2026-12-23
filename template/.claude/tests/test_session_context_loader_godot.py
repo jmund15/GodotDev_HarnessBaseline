@@ -284,6 +284,26 @@ def main():
             check("a torn manifest reads as absent, not an error", scg.cloud_install() == {})
             check("without a manifest the probe finds no dotnet root", scg.adopt_cloud_dotnet() == "")
 
+    # Two projects on one machine pin two engines: with GODOT_BIN unset, each finds the one its own stack file pins.
+    with tempfile.TemporaryDirectory(prefix="scg_pin_") as tmp:
+        home, stack = Path(tmp), Path(tmp) / ".claude" / "reference" / "project_stack.md"
+        stack.parent.mkdir(parents=True)
+        stack.write_text("- Godot engine: **9.1.2** stable mono\n", encoding="utf-8")
+        check("the engine pin is read from the stack file", scg.engine_pin(home) == ("9.1.2", "stable"), scg.engine_pin(home))
+        installed = home / "Game_Dev/Godot_Installs/Godot_v9.1.2-stable_mono_win64/Godot_v9.1.2-stable_mono_win64.exe"
+        installed.parent.mkdir(parents=True)
+        installed.write_text("", encoding="utf-8")
+        with patch.dict(os.environ), patch.object(scg, "CLOUD_INSTALL_DIRS", ()), \
+                patch.object(scg.Path, "home", staticmethod(lambda: home)), \
+                patch.object(scg.platform, "system", lambda: "Windows"):
+            os.environ.pop("GODOT_BIN", None)
+            with patch.object(scg, "engine_pin", lambda _root: ("9.1.2", "stable")):
+                check("the pinned engine is the fallback", scg.get_godot_bin() == str(installed), scg.get_godot_bin())
+            with patch.object(scg, "engine_pin", lambda _root: ("", "")):
+                check("a stack file with no pin finds no engine", scg.get_godot_bin() == "", scg.get_godot_bin())
+        stack.write_text("- Platform or framework: **<version>** (<edition>)\n", encoding="utf-8")
+        check("an unfilled stack file pins nothing", scg.engine_pin(home) == ("", ""))
+
     # CLAUDE_ENV_FILE lines must export: a sourced plain assignment never reaches child processes.
     with tempfile.TemporaryDirectory(prefix="scg_env_") as tmp:
         env_file = os.path.join(tmp, "env")

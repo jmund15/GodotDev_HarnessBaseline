@@ -738,6 +738,10 @@ class Queued(Planted):
         self.assertEqual(queued, (0, False), err)
         self.assertEqual(self.events().count("stalled"), 1, err)
 
+    def test_a_wait_for_a_lane_spends_none_of_the_jobs_time(self):
+        _, err, queued = self.queued_launch("-T", "2")
+        self.assertEqual(queued, (0, False), err)
+
     def test_a_queued_bench_arm_is_not_ended_and_one_that_hangs_after_its_wait_is(self):
         code, err, queued = self.queued_launch(env={"BENCH_ARM": "1"})
         self.assertEqual(queued, (0, False), err)

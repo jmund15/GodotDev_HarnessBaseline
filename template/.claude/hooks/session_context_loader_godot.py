@@ -87,8 +87,14 @@ def adopt_cloud_dotnet() -> str:
             return str(d)
     return ""
 
-# Update on every Godot engine upgrade — both platform fallback paths use this.
-GODOT_VERSION = "4.8-stable"
+def engine_pin(root: Path) -> tuple[str, str]:
+    """(version, release) of the engine `project_stack.md` pins, as ("4.8", "stable"); ("", "") when it names none."""
+    try:
+        stack = (root / ".claude" / "reference" / "project_stack.md").read_text(encoding="utf-8")
+    except OSError:
+        return "", ""
+    match = re.search(r"Godot engine:\s*\*\*(\d+\.\d+(?:\.\d+)?)\*\*\s*([A-Za-z]+)", stack)
+    return (match.group(1), match.group(2)) if match else ("", "")
 
 
 def get_godot_bin() -> str:
@@ -99,13 +105,16 @@ def get_godot_bin() -> str:
     recorded = cloud_install().get("godot_bin", "")
     if recorded and Path(recorded).exists():
         return recorded
-    # Platform-specific fallback locations
+    version, release = engine_pin(Path(__file__).resolve().parents[2])
+    if not version:
+        return ""
+    build = f"Godot_v{version}-{release}_mono"
     if platform.system() == "Linux":
-        leaf = f"Godot_v{GODOT_VERSION}_mono_linux_x86_64/Godot_v{GODOT_VERSION}_mono_linux.x86_64"
+        leaf = f"{build}_linux_x86_64/{build}_linux.x86_64"
         fallback = next((p for p in (Path("/opt/godot") / leaf, Path.home() / ".local/godot" / leaf) if p.exists()),
                         Path.home() / ".local/godot" / leaf)
     else:
-        fallback = Path.home() / f"Game_Dev/Godot_Installs/Godot_v{GODOT_VERSION}_mono_win64/Godot_v{GODOT_VERSION}_mono_win64.exe"
+        fallback = Path.home() / f"Game_Dev/Godot_Installs/{build}_win64/{build}_win64.exe"
     if fallback.exists():
         return str(fallback)
     return ""
@@ -150,11 +159,9 @@ def godot_docs_cache_issue(root: Path) -> str | None:
     advisory context, and no cache state is worth breaking session start.
     """
     try:
-        stack = (root / ".claude" / "reference" / "project_stack.md").read_text(encoding="utf-8")
-        match = re.search(r"Godot engine:\D*(\d+\.\d+(?:\.\d+)?)", stack)
-        if not match:
+        pin, _release = engine_pin(root)
+        if not pin:
             return None
-        pin = match.group(1)
 
         cache = root / ".claude" / "cache" / "godot-docs"
         stamp_path = cache / ".stamp"

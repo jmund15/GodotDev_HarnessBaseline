@@ -3169,9 +3169,12 @@ def print_status(out_dir):
         stream = out_dir / f"{label}.stream"
         if state in ("no-attempt", "pending", "running") and stream.is_file():
             live, live_detail = stream_check.stream_status(str(stream), now, stall_sec, limit)
-            if live == "stalled" and record is not None and machine_slots.job_wait_tag(
-                    job_state.Run(record).launch) in machine_slots.waiting_tags():
-                live, live_detail = "waiting-lane", "a process of the job waits for a machine lane"
+            if live == "stalled" and record is not None:
+                run = job_state.Run(record)
+                if machine_slots.job_wait_tag(run.launch) in machine_slots.waiting_tags():
+                    live, live_detail = "waiting-lane", "a process of the job waits for a machine lane"
+                elif state == "running" and not run.stalled:
+                    live, live_detail = "working", f"{live_detail}; its runner, which also reads its CPU, sees no stall"
             state, detail = live, f"{live_detail}  {detail}"
         if record is not None:
             try:

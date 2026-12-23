@@ -43,21 +43,25 @@ class TerminalStatusTests(unittest.TestCase):
         import sidecar_fanout as fanout
         with tempfile.TemporaryDirectory() as temp:
             record = Path(temp) / 'seat.record.json'
-            Path(str(record) + '.journal.jsonl').write_text(json.dumps(
-                {"event": "started", "launchId": "L-1", "pid": os.getpid(), "winpid": os.getpid()}) + "\n")
+            journal = Path(str(record) + '.journal.jsonl')
+            started = json.dumps(
+                {"event": "started", "launchId": "L-1", "pid": os.getpid(), "winpid": os.getpid()}) + "\n"
+            stalled = json.dumps({"event": "stalled", "idle": 900}) + "\n"
             stream = Path(temp) / 'seat.stream'
             stream.write_text('{"type": "assistant"}\n')
             os.utime(stream, (0, 0))
 
-            def state(waiting):
+            def state(waiting, rows):
+                journal.write_text(rows)
                 output = io.StringIO()
                 with mock.patch.object(machine_slots, 'waiting_tags', return_value=waiting), \
                         contextlib.redirect_stdout(output):
                     fanout.print_status(temp)
                 return output.getvalue().split()[1]
 
-            self.assertEqual(state({machine_slots.job_wait_tag('L-1')}), 'waiting-lane')
-            self.assertEqual(state(set()), 'stalled')
+            self.assertEqual(state({machine_slots.job_wait_tag('L-1')}, started + stalled), 'waiting-lane')
+            self.assertEqual(state(set(), started + stalled), 'stalled')
+            self.assertEqual(state(set(), started), 'working', 'the runner sees CPU work the stream does not show')
 
 
 if __name__ == '__main__':

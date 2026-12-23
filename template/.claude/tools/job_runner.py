@@ -438,10 +438,11 @@ class Watch:
         if code is not None and self.result_at is None:
             self.result_at, self.result_code = time.time(), code
         if (self.retries or limited) and not job.limit_seen:
-            job.limit_seen = True  # the session wakes at the first 429, while the run keeps retrying
+            job.limit_seen = True  # the session wakes at the first 429
             self.files.journal("usage-limit", transport=job.plan, retries=self.retries,
                                **({"resetsAt": job.limit_reset} if job.limit_reset else {}))
-            print("[sidecar] usage-limit retry on %s: recorded; the run keeps retrying" % job.plan, file=sys.stderr)
+            if not limited:
+                print("[sidecar] usage-limit retry on %s: recorded; the run keeps retrying" % job.plan, file=sys.stderr)
 
 
 class Busy:
@@ -509,6 +510,7 @@ def run_child(job, files, resume="", helpers=()):
         proc = subprocess.Popen(argv, stdin=brief, stdout=client.stdout(out), stderr=client.stderr(), cwd=job.run_cwd,
                                 env=env, start_new_session=os.name != "nt")
         job.child_started, began = True, time.time()
+        seen = began
         files.journal("child-started")  # past every check and the wait for room: the model is being called
         tree = hold_child(proc)
         follower = client.follow(job, proc, path)
@@ -520,6 +522,12 @@ def run_child(job, files, resume="", helpers=()):
                     proc.wait(timeout=left)
                     break
                 now = time.time()
+                # A job waiting for a machine lane is not hung and spends none of its own time: both clocks stand
+                # still until the wait ends.
+                queued = (stall or bound is not None) and queued_for_a_lane(tag)
+                if queued:
+                    began += now - seen
+                seen = now
                 if bound is not None and now - began >= bound:
                     code = TIMED_OUT
                     break
@@ -535,9 +543,7 @@ def run_child(job, files, resume="", helpers=()):
                 if job.limited:
                     print("[sidecar] usage-limit rejection in the stream — ending the child tree", file=sys.stderr)
                     break
-                # A job waiting for a machine lane has nothing to print and is not hung: its stall clock starts
-                # over when the wait ends.
-                if busy.working() or stall and queued_for_a_lane(tag):
+                if busy.working() or queued:
                     watch.work_at = now
                 idle = int(now - watch.work_at)
                 if watch.result_at and grace and now - watch.result_at >= grace:

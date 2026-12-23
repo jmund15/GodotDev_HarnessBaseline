@@ -1435,7 +1435,7 @@ if (-not $probe.ok) {
 Emit "ENGINE=OK ver=$sdk"
 if (Test-InteractiveSessionLocked) {
     Emit "SESSION=LOCKED"
-    Add-Detail "The console session is locked (LogonUI.exe is running). Advisory only: a lock blocks nothing, and only the windowed Render unit opens a window. Its frames are paced by the clock, not the display (Resolve-RunMode)."
+    Add-Detail "The console session is locked (LogonUI.exe is running). Advisory only: a lock blocks nothing, and only the windowed Render unit opens a window. It runs with V-Sync off, so the display does not stall it (Resolve-RunMode)."
 }
 
 # ---------------------------------------------------------------- static guards

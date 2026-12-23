@@ -282,7 +282,9 @@ def test_stdout_bytes_have_no_crlf() -> None:
     content = b"value = 'one'\n"
     with _fixture() as path:
         remote, commit, work = _baseline_one(path, rel, content)
-        manifest = {"version": 2, "files": [{"path": rel, "layer": "pure", "sync": "auto"}]}
+        built = ".claude/reference/memory_domains.md"
+        manifest = {"version": 2, "files": [{"path": path_, "layer": "pure", "sync": "auto"} for path_ in (rel, built)]}
+        _write(work / "template" / built, b"| shared |\n")
         _write(work / "baseline.manifest.json", (json.dumps(manifest, indent=2) + "\n").encode())
         _commit(work, "manifest")
         _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
@@ -295,11 +297,14 @@ def test_stdout_bytes_have_no_crlf() -> None:
         root2 = path / "init-consumer"
         _init_repo(root2)
         _write(root2 / rel, content)
+        _write(root2 / built, b"| shared |\n")
         token = "{{" + "PROJECT_NAME" + "}}"
         result = _run(root2, "init", "--baseline-dir", str(checkout), "--repo", remote.as_uri(),
                       "--ref", commit, "--sub", token + "=fixture")
         assert result.returncode == 0, _out(result)
         _assert_lf(root2 / ".claude" / "baseline.lock.json")
+        files = _load_lock(root2)["files"]
+        assert files[rel]["status"] == "tracked" and files[built]["status"] == "composed", files
 
 
 def test_materialize_is_retired() -> None:
@@ -931,6 +936,16 @@ def test_pull_apply_actions_are_a_table() -> None:
                                                    "inputs": [".claude/settings.base.json",
                                                               ".claude/settings.project.json"]}},
              report=dict(changed=[".claude/settings.base.json", ".claude/settings.project.json"])),
+        dict(label="an output each project builds from its own inputs is adopted as composed",
+             rows={".claude/reference/memory_domains.md": b"| shared |\n"},
+             manifest={".claude/reference/memory_domains.md": {"layer": "pure"}},
+             relpaths=[".claude/reference/memory_domains.md"],
+             files={".claude/reference/memory_domains.md": b"| shared |\n"},
+             lock_after={".claude/reference/memory_domains.md": {
+                 "status": "composed", "layer": "pure",
+                 "inputs": [".claude/reference/memory_domains.base.md",
+                            ".claude/skills/project_subsystems/adaptation.json"]}},
+             report=dict(changed=[".claude/reference/memory_domains.md"])),
         dict(label="a memory row is written without provenance keys",
              rows={".claude/auto-memory/feedback_pull.md":
                    (b"---\nname: r\nmetadata:\n  node_type: memory\n  originSessionId: s\n"
