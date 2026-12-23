@@ -475,7 +475,9 @@ def task_for_checks():
                   tr.task_for(None, session="ffffffff-0000") is None)
             check("task_for: an explicit id wins over the active record", tr.task_for("other") == "other")
             check("task_for: False opts out", tr.task_for(False) is None)
+            tr.set_fields("hsr", goal=[7, 9])
             text = tr.acceptance_text("hsr")
+            check("acceptance_text: names the owner messages that set the goal", "U7, U9" in text, text)
             check("acceptance_text: heads the section with the task id", "## Acceptance test (task hsr)" in text, text)
             check("acceptance_text: lists each requirement and exclusion",
                   "- Requirement (agent): ships the carry" in text and "- Exclusion (agent): no new guard" in text, text)

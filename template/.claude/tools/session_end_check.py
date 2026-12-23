@@ -5,8 +5,8 @@ A receipt is one status line per phase: its status, reason, the artifact it wrot
 Completion is author-recorded, never a semantic audit, and Read/Skill/tool-success observations alone never prove that
 a full phase finished. Default check is precommit; --stage final additionally checks commit, prints one line per
 shared-checkout artifact the session changed (index, lock rows, model registry, composed settings) with its check's
-result (`shared_artifact_lines`), each size past its recorded baseline (`size_readout`), then the open worklog items
-this session added (`worklog_session_lines`); the lines report and leave the exit code to the phases.
+result (`shared_artifact_lines`), each size past its recorded baseline (`size_readout`), how far the vault docs trail
+the code (`docs_readout`), then the open worklog items this session added (`worklog_session_lines`); the lines report and leave the exit code to the phases.
 --resume reports gaps without failing. --record stores one session-scoped receipt.
 Two direct facts, never hashes, read a completed receipt as stale: friction rows that appeared after `autolearn`
 recorded (`friction_rows_now` against the count the receipt stored), and a file the regression gate covers that
@@ -617,6 +617,15 @@ def size_readout(repo):
     return lines
 
 
+def docs_readout(repo):
+    """How far the vault docs trail the code (`doc_sync.py --line`): a readout, never a phase or a failure."""
+    tool = os.path.join(repo, '.claude', 'tools', 'doc_sync.py')
+    if not os.path.isfile(tool):
+        return []
+    done = subprocess.run([sys.executable, tool, '--line'], capture_output=True, text=True, encoding='utf-8', errors='replace')
+    return done.stdout.splitlines() or ['docs: unknown (doc_sync.py exited %d)' % done.returncode]
+
+
 def _owner_turn_holding(transcript, quote):
     """The id of the last owner turn of `transcript` whose text holds `quote`, or None."""
     import task_record
@@ -792,6 +801,7 @@ def main():
         print()
         print('\n'.join(shared_artifact_lines(a.repo, changed, why)))
         print('\n'.join(size_readout(a.repo)))
+        print('\n'.join(docs_readout(a.repo)))
         print('\n'.join(worklog_session_lines(sid, a.repo)))
 
     print()

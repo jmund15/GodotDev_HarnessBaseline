@@ -68,7 +68,7 @@ sources:                      # what the doc describes; folders where they fit
 ---
 ```
 
-`checked_at` and `sources` let the next update read only what changed. They replace a changelog.
+`checked_at` and `sources` let the next update read only what changed, and let [`/doc_sync`](../doc_sync.md) find stale pages and systems with no page. They replace a changelog. List only what this doc describes: a folder that also holds other subjects makes the doc look stale at every change to them, and hides that they have no page.
 
 ## 7. Update a doc
 1. **Find what changed.** Read only that, then check the claims it touches:
@@ -76,7 +76,7 @@ sources:                      # what the doc describes; folders where they fit
    git log --oneline <checked_at>..HEAD -- <sources>
    git -C <submodule> log --oneline $(git rev-parse <checked_at>:<submodule>)..HEAD -- <paths inside it>
    ```
-   If that commit is gone, use `--since=<updated>`. A doc with no `checked_at` gets every claim checked. Then check again that it still runs (§3), because a change outside `sources` can retire it. When nothing changed and the doc meets this standard, say so and leave it alone.
+   If that commit is gone, use `--since=<updated>`. A doc with no `checked_at` gets every claim checked. Then check again that it still runs (§3), because a change outside `sources` can retire it. When every claim still holds and the doc meets this standard, change only its `checked_at`.
 2. **Rewrite in place**, so the doc reads as if written today. Leave no changelog, strikethrough or "updated" note.
 3. **Bring an older doc up to this standard as you go.** Before you cut its text, carry over each reason, decision or trap that the source cannot show. That is the part nobody can recover.
 4. **Fewer docs may now do.** Move what still matters into the docs that stay, then ask the user before deleting the rest.
@@ -85,11 +85,7 @@ A retrospective is the exception: its past entries never change.
 
 ## 8. Check before you finish
 1. **Every claim is true.** Go through the doc sentence by sentence. For each one that says what happens, when, how much or why, open the code or data line that shows it, never the comment above it. Be hardest on "only", "every", "never" and "does nothing": look for the case that breaks each one, and say when the claim holds. A reason, a planned intent or a past event has no code line: check it against the record that states it (§3), and keep a reason while the code still behaves the way it says. Fix or cut what neither shows. A confident wrong sentence costs the reader more than a missing one. For a new doc or a rewrite, someone who did not write it then checks the facts again ([`doc_full.md`](../doc_full.md) §3).
-2. **Every file and folder it names exists.** This prints the names it cannot find. Fix each one, unless a retrospective entry names it as removed or never built, or it is not a repository file: a field such as `player.speed`, a name ending such as `_test.json`, a file the program writes, or an example you made up.
-   ```bash
-   grep -oE '`[^`]*([^`]\.[a-z_]+|[^`]/)`' "<doc>" | tr -d '`' | sed 's|^[a-z]*://||' | sort -u | while read -r p; do
-     git ls-files --recurse-submodules -- "$p" "*/$p" "*/$p*" | grep -q . || echo "missing: $p"; done
-   ```
+2. **Every link, file and folder it names exists.** `python3 .claude/tools/doc_sync.py --page "<doc>"` prints the ones it cannot find. Fix each, unless a retrospective entry names it as removed or never built, or it is not a repository file: a field such as `player.speed`, a name ending such as `_test.json`, a file the program writes, or an example you made up.
 3. **It answers the questions.** Reread it as the reader, and answer each question from the doc alone.
 4. **Nothing extra is left.** Cut each line that fails §4, or that another doc already says.
 5. **Readers can reach it.** Link a new doc from the page that lists its neighbors: its folder's `Quick Reference.md`, or a collection's `_Overview.md`. A new subject, or a guide for a whole domain, also gets its place in `Start Here.md` ([`doc_start_here_update.md`](../doc_start_here_update.md)).

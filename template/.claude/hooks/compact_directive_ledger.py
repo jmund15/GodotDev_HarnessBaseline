@@ -4,7 +4,8 @@
 The summarizer sees what followed each owner message; the SessionStart anchor preserves the
 verbatim words. This hook uses the anchor's owner filter and shaping, lists new or unstatused
 messages by U-ID and a bounded head, and refers to the preceding summary for IDs it already
-statused. Only an ID terminal in both newest summaries enters the compact settled list. A later
+statused. Only an ID terminal in both newest summaries enters the compact settled list, and never one the
+session's task record names as the goal: a summary marked a goal message done and the close then read it so. A later
 holds or unclear status reopens it. Missing or unreadable sections keep the full listing.
 
 Summary sections accept ATX, bold and numbered headings, with bulleted settled IDs and formatted
@@ -465,13 +466,17 @@ def _ledger(payload: dict) -> int:
         return 0
 
     listed_ids = {m["index"] for m in messages}
-    carry_ids = carried_forward_ids(summaries) & listed_ids
+    goal = [i for i in anchor.goal_ids(str(payload.get("session_id") or ""), anchor.project_dir(payload)) if i in listed_ids]
+    carry_ids = (carried_forward_ids(summaries) & listed_ids) - set(goal)
     known_ids = (directive_statuses(summaries[-1]).keys() & listed_ids) - carry_ids
     full_messages = [m for m in messages if m["index"] not in carry_ids | known_ids]
     known = (anchor._listed("Statused in preceding summary", [{"index": i} for i in sorted(known_ids)])
              + ". Keep their status lines; update them from later conversation." if known_ids else None)
     settled = settled_line(carry_ids) if carry_ids else None
-    carried = [line for line in (known, settled) if line]
+    goal_line = ("The goal: " + ", ".join(f"U{i}" for i in goal) + ". Each keeps a full line that names every part it asks for "
+                 "and that part's state, done only where the owner has its answer or result with its proof; none is settled "
+                 "while the session runs." if goal else None)
+    carried = [line for line in (goal_line, known, settled) if line]
 
     print(INSTRUCTIONS_CARRY_FORWARD)
     print("Owner messages (ID · sent · opening words):")

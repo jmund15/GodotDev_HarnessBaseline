@@ -9,17 +9,8 @@ Bring `Start Here.md` in line with the docs that exist. It takes no argument. `/
 
 ## 1. Compare
 1. List the docs folder. Sort it into subjects, domains and collections by [`documentation_structure.md`](agents/documentation_structure.md) §Telling folders apart.
-2. Read `Start Here.md`, then print the docs it does not link and the links that go nowhere:
-   ```bash
-   cd "<docs folder>"
-   find . -name '*.md' ! -path '*Archived*' ! -name 'Retrospective.md' ! -name 'Start Here.md' | sed 's|^\./||; s|\.md$||' | while read -r d; do
-     [ "${d##*/}" != _Overview ] && [ -f "$(dirname "$d")/_Overview.md" ] && continue
-     grep -qF "$d" "Start Here.md" || echo "no link: $d"; done
-   grep -oE '\[\[[^]|#\\]+' "Start Here.md" | cut -c3- | sort -u | while read -r l; do
-     find . -path "*/${l##*Documentation/}.md" | grep -q . || echo "goes nowhere: $l"; done
-   ```
-   It skips the pages inside a collection, because the collection's `_Overview.md` lists them. A link to a doc outside this folder prints as "goes nowhere"; check it by hand.
-3. Note any row under the wrong domain, and any description that no longer matches its doc.
+2. Read `Start Here.md`, then run `python3 .claude/tools/doc_sync.py`. Its last two lists are the links that go nowhere and the docs `Start Here.md` does not link. It leaves out the pages inside a collection, because the collection's `_Overview.md` lists them.
+3. Note any description that no longer matches its doc, and test each row against its domain's sentence by [`documentation_structure.md`](agents/documentation_structure.md) §Which domain it goes in.
 
 If nothing is wrong, and the page has the layout below, say it is up to date and stop.
 

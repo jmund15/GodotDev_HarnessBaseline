@@ -80,6 +80,8 @@ checked`) (empty: no refusal).
 table fails `get gate_cadence` (exit 1).
 `areas` is the ordered list of `[area, path prefix]` rows the census reads for size by area (`tools/mechanism_census.py`): a file
 takes the row whose prefix is longest among those that start its path, and a file no row matches counts as unassigned (empty: every file is unassigned).
+`documentation` says which vault folder documents which source, and what needs no page; `tools/doc_sync.py` owns its shape
+(empty: one folder, `Documentation` in the project's vault folder, for the whole project).
 `ungated_test_dirs` is {top-level `Tests/<X>/` directory: the rationale for leaving it out of the regression gate},
 read by `hooks/test_suite_gate_coverage_guard.py` (empty: every directory must be gated; an entry whose rationale is
 not a non-empty string is no exclusion).
@@ -151,6 +153,7 @@ DEFAULTS: dict = {
     "source_extensions": [],
     "symbol_stopwords": [],
     "doc_roots": [],
+    "documentation": {},
     "vault_project_dir": "DevProjects/{project}/Claude",
     "areas": [],
     "plugins": {},
@@ -207,6 +210,7 @@ _TYPES: dict = {
     "source_extensions": list,
     "symbol_stopwords": list,
     "doc_roots": list,
+    "documentation": dict,
     "vault_project_dir": str,
     "areas": list,
     "plugins": dict,
