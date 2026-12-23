@@ -360,6 +360,39 @@ def main():
         case("between equal forecast shares the plan with more room pays",
              max([secondary, twin], key=pb.pick_key)["transport"] == "twin",
              repr([pb.pick_key(r) for r in (secondary, twin)]))
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, USERPROFILE=home, HOME=home)
+            os.makedirs(os.path.join(home, ".claude"))
+            path = os.path.join(home, ".claude", "plan_first.json")
+            cli = lambda *args: subprocess.run([sys.executable, TOOL, "first", *args], capture_output=True, text=True,
+                                               encoding="utf-8", env=env)
+            refused = [cli("anthropic", "--until", "2020-01-01T00:00Z"), cli("anthropic", "--until", "2099-01-01"),
+                       cli("no-such-plan", "--until", "2099-06-01T00:00Z")]
+            case("first refuses a past end, an end with no zone and an unknown plan, and writes nothing",
+                 all(r.returncode == 2 for r in refused) and not os.path.exists(path), repr(refused))
+            set_it = cli("anthropic", "--until", "2099-06-01T00:00Z")
+            real, pb.plan_first_path = pb.plan_first_path, lambda: path
+            try:
+                case("the plan the owner wants first pays ahead of any forecast, while a free route stays ahead of other plans",
+                     set_it.returncode == 0 and max([primary, secondary], key=pb.pick_key)["transport"] == "anthropic"
+                     and pb.pick("executor", None, registry(["anthropic", "anthropic-secondary"]),
+                                 lambda t, d: reading(t, 95 if t == "anthropic" else 5, 0.5), NOW)["transport"] == "anthropic",
+                     set_it.stdout + set_it.stderr)
+                case("its plan line says so with the end, and no other plan's does",
+                     "wants jobs here first until 2099" in pb.plan_entry("anthropic", capacity_tight, NOW)
+                     and "first until" not in pb.plan_entry("anthropic-secondary", capacity_tight, NOW),
+                     pb.plan_entry("anthropic", capacity_tight, NOW))
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump({"plan": "anthropic", "until": NOW - 1}, fh)
+                case("past its end the order is the forecast's again", pb.plan_first(NOW) is None
+                     and max([dict(primary), secondary], key=lambda r: pb.pick_key(r, NOW))["transport"] == "anthropic-secondary")
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write("{not json")
+                case("an unreadable wish is no wish", pb.plan_first(NOW) is None)
+            finally:
+                pb.plan_first_path = real
+            cleared = cli("--clear")
+            case("--clear removes it", cleared.returncode == 0 and not os.path.exists(path), cleared.stderr)
         idle_row = {"transport": "antigravity", "room": 1.0,
                     "unusedAtReset": {"pct": 100.0, "basis": "idle", "daysLeft": 7.0}}
         case("an idle plan (all of its allowance forecast unused) outranks a plan forecast to waste less",
