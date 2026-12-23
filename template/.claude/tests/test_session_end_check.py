@@ -413,6 +413,19 @@ def main():
         rc, out = run_final()
         check("...and passes once the branch is pushed",
               rc == 0 and "[completed]" in line_with(out, "commit_push"), detail=out[-500:])
+        # A lane's branch tracks nothing: its commits are published once the remote's default branch holds them.
+        tracked = git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        git(repo, "remote", "set-head", "origin", tracked)
+        git(repo, "checkout", "-q", "--no-track", "-b", "scratch/lane")
+        rc, out = run_final()
+        check("a lane with no upstream passes once the default branch holds its commits",
+              rc == 0 and "[completed]" in line_with(out, "commit_push"), detail=out[-500:])
+        Path(repo, "lane.txt").write_text("1")
+        git(repo, "add", "lane.txt"); git(repo, "commit", "-q", "-m", "lane work")
+        rc, out = run_final()
+        check("...and fails while it holds a commit the default branch lacks",
+              rc == 1 and "[unpushed]" in line_with(out, "commit_push"), detail=out[-500:])
+        git(repo, "checkout", "-q", tracked)
         # A land replayed onto the upstream from a scratch worktree (the route when the local branch diverged)
         # carries the same patches under new shas: the local branch then holds no unpublished change.
         replay_bare, replay_repo, replay_peer = (os.path.join(tmp, n) for n in ("replay.git", "replay", "replay-peer"))
