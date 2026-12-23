@@ -162,9 +162,9 @@ def _cache_clone(root: Path) -> Path:
     return Path(common.stdout.strip()).parent / rel if common.returncode == 0 else Path(root) / rel
 
 
-def pinned_manifest(root: Path, lock: dict, fetch: bool = True) -> dict | None:
+def pinned_manifest(root: Path, lock: dict) -> dict | None:
     """The manifest at the lock's pinned baseline commit, read from the sync engine's cache clone. A pin the clone
-    lacks is fetched from the baseline remote first; `fetch=False` (a caller on a deadline) reads the clone only."""
+    lacks is fetched from the baseline remote first."""
     import subprocess
     clone = _cache_clone(root)
     sha = lock.get("synced_commit")
@@ -175,7 +175,7 @@ def pinned_manifest(root: Path, lock: dict, fetch: bool = True) -> dict | None:
                               capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL)
 
     shown = show()
-    if shown.returncode != 0 and fetch:
+    if shown.returncode != 0:
         try:
             subprocess.run(["git", "-C", str(clone), "fetch", "-q", "origin"], capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.TimeoutExpired):
