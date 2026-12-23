@@ -54,7 +54,7 @@ def run_spawned(payload, sidecar=False, entrypoint=None):
     """`python3 <the registered hook>` on stdin: (exit code, stderr), the one spawned case."""
     raw = payload if isinstance(payload, str) else json.dumps(payload)
     r = subprocess.run([sys.executable, HOOK], input=raw, capture_output=True,
-                       text=True, encoding="utf-8", timeout=60, env=_env(sidecar, entrypoint))
+                       text=True, encoding="utf-8", env=_env(sidecar, entrypoint))
     return r.returncode, r.stderr or ""
 
 

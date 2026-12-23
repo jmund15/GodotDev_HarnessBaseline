@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Executed J8 authority/recovery cases; no destructive cleanup or model calls. The two worktree-retirement cases
-(v23) are rows of `tests/floor/test_floor_retire.py`, beside the deletion rule they judge."""
+"""Executed J8 authority/recovery cases; no destructive cleanup or model calls."""
 import contextlib
 import io
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import time
@@ -36,46 +34,13 @@ class Conformance(unittest.TestCase):
             incomplete = " ".join(t for t in TRAILER.split() if not t.startswith(key + "="))
             self.assertIsNotNone(triage.parse_trailer(incomplete)[1])
 
-    def test_rv6_consumers(self):
-        import escape_log
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            skill = root / ".claude/skills/project_subsystems"
-            skill.mkdir(parents=True)
-            (skill / "adaptation.json").write_text(json.dumps({"sensitivity_tags": [{
-                "id": "hook", "paths": ["hook.py"], "sets": {"reach": "shared"}, "source": "fixture"}]}))
-            def git(*args):
-                return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
-            git("init", "-q")
-            git("config", "user.name", "proof")
-            git("config", "user.email", "proof@example.invalid")
-            (root / "seed").write_text("seed")
-            git("add", "seed")
-            git("commit", "-qm", "seed")
-            (root / "hook.py").write_text("x = 1")
-            git("add", "hook.py")
-            message = root / "message.txt"
-            message.write_text("fix: fixture\n\n" + TRAILER)
-            git("commit", "-qF", str(message))
-            sha = git("rev-parse", "HEAD")
-            with patch.object(escape_log, "_REPO", str(root)):
-                text = escape_log._triage_text(sha)
-            self.assertNotEqual(text, "unrecorded")
-            self.assertNotIn("reversibility", text)
-            recorded, error = triage.parse_trailer("Triage: %s" % text)
-            self.assertIsNone(error)
-            derived = triage.derive(triage.planned_changes(["hook.py"]), triage.load_tags(str(root / ".claude")))
-            raised = triage.raises(recorded, derived)
-            self.assertEqual(len(raised), 1)
-            self.assertIn("reach local -> shared", triage.describe(raised[0]))
-
     def test_v25_only_off_or_review_disarms(self):
         for text in ("/overnight", "/overnight   ",
                      "<command-message>overnight</command-message>\n<command-name>/overnight</command-name>"):
-            self.assertFalse(overnight.is_owner_prompt(text), text)
+            self.assertIsNone(overnight._owner_body(text), text)
         for text in ("/overnight a new goal", "/overnight\nnew goal",
                      "<command-message>overnight</command-message>\n<command-name>/overnight</command-name>\n<command-args>new goal</command-args>"):
-            self.assertTrue(overnight.is_owner_prompt(text), text)
+            self.assertIsNotNone(overnight._owner_body(text), text)
 
         def armed_after(text):
             with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "j8"}):
@@ -92,7 +57,7 @@ class Conformance(unittest.TestCase):
                      "<command-message>overnight</command-message>\n<command-name>/overnight</command-name>\n<command-args>off</command-args>",
                      "<command-name>/overnight_review</command-name>\n<command-args>notes</command-args>"):
             self.assertFalse(armed_after(text), text)
-        self.assertFalse(overnight.is_owner_prompt('<agent-message>/overnight new goal</agent-message>'))
+        self.assertIsNone(overnight._owner_body('<agent-message>/overnight new goal</agent-message>'))
 
     def test_rv4_default_independent(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "j8"}):
@@ -124,7 +89,7 @@ class Conformance(unittest.TestCase):
         state = {}
         def update(_path, mutate):
             return state, mutate(state)
-        commands = ["python3 .claude/tests/test_triage.py", "python3 .claude/tests/test_escape_log.py"]
+        commands = ["python3 .claude/tests/test_triage.py", "python3 .claude/tests/test_citers.py"]
         with patch.object(denial_coach, "update_json_locked", update), patch.object(denial_coach, "_overnight_armed", return_value=True):
             for command in commands:
                 denial_coach._record({"session_id": "j8", "tool_name": "Bash", "tool_input": {"command": command},

@@ -52,11 +52,6 @@ def normalize(path: str) -> str:
     return _canonicalize(str(path or "").replace("\\", "/"))
 
 
-def in_nested_checkout(path: str) -> bool:
-    """True when `path` lies inside a checkout nested under a `.claude/` root."""
-    return bool(_WORKTREE_RE.search(normalize(path)))
-
-
 def rebase(norm: str) -> str:
     """Drop the innermost checkout prefix: `.claude/worktrees/<checkout>/` or
     `.claude/.cache/<name>-worktrees/<checkout>/`."""

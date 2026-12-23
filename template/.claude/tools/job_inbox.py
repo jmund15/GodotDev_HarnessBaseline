@@ -3,7 +3,7 @@
 
 `SendMessage` cannot resume a running Workflow job (the project denies the Agent tool), and a sidecar child registers
 no inbox. This tool appends a stamped block to `.claude/scratch/inbox/<key>.md`; `hooks/job_inbox_deliver.py`
-(PostToolUse) injects the new bytes into the job's context on its next tool call. Prints the path written, then one
+injects the new bytes into the job's context after its next shell, read or edit call. Prints the path written, then one
 line naming how the key resolved.
 
 Key: an agent id (`a` and hex) is its own key. A label resolves, in order, to
@@ -79,20 +79,11 @@ def _stream_session(stream):
 
 
 def _sidecar_session(label, session_id):
-    import _hook_state
-    import watch_records
-    pending = _hook_state.read_json_salvage(_hook_state.state_path(session_id)).get("dispatch_table_pending") or []
-    entries = [e for e in pending if isinstance(e, dict) and e.get("record")
-               and any(isinstance(j, dict) and j.get("label") == label for j in e.get("jobs") or [])]
-    for entry in sorted(entries, key=lambda e: e.get("launched_at") or 0, reverse=True):
-        record = entry["record"]
-        try:
-            with open(record, encoding="utf-8") as fh:
-                sid = (json.load(fh) or {}).get("sessionId")
-        except (OSError, ValueError, AttributeError):
-            sid = None
-        stream = watch_records.record_stream(record)
-        sid = sid or (_stream_session(stream) if stream else None)
+    import job_state
+    for job in reversed(job_state.jobs(session_id)):
+        if job.kind != "process" or job.label != label:
+            continue
+        sid = (job_state.read_json(job.record) or {}).get("sessionId") or (_stream_session(job.stream) if job.stream else None)
         if sid:
             return str(sid)
     return None
@@ -130,7 +121,7 @@ def send(root, key, text):
 def _kind_line(kind, key):
     if kind == "label":
         return "resolved: label fallback %s; no hook delivers it, only a seat that reads this file" % key
-    return "resolved: %s job %s; delivered on its next tool call" % (kind, key)
+    return "resolved: %s job %s; delivered after its next shell, read or edit call" % (kind, key)
 
 
 def main(argv=None):

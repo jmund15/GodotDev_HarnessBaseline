@@ -26,8 +26,6 @@ import model_registry  # noqa: E402
 import _logins  # noqa: E402
 import adaptation  # noqa: E402
 import orchestration_metrics  # noqa: E402
-import extract_subagent_tools  # noqa: E402
-import wake_digest  # noqa: E402
 import review_ledger  # noqa: E402
 import reap  # noqa: E402
 import dispatch_table  # noqa: E402
@@ -205,10 +203,9 @@ class CrossLoginStores(Stores):
         patch = mock.patch('os.getcwd', return_value=str(self.worktree))
         patch.start()
         self.addCleanup(patch.stop)
-        for module in (extract_subagent_tools, reap):
-            patch = mock.patch.object(module, 'PROJECTS_ROOT', self.config / 'projects')
-            patch.start()
-            self.addCleanup(patch.stop)
+        patch = mock.patch.object(reap, 'PROJECTS_ROOT', self.config / 'projects')
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def test_every_checkout_sees_the_same_set_of_stores(self):
         stores = session_digest.project_dirs(str(self.worktree))
@@ -235,8 +232,6 @@ class CrossLoginStores(Stores):
             'pick_transcript': lambda: session_digest.pick_transcript(self.worktree_store, SESSION, None),
             'orchestration_metrics': lambda: (Path(orchestration_metrics.find_session_dir(SESSION) + '.jsonl')
                                               if orchestration_metrics.find_session_dir(SESSION) else None),
-            'extract_subagent_tools': lambda: extract_subagent_tools.find_session_jsonl(SESSION),
-            'wake_digest': lambda: wake_digest.transcript_path(SESSION),
             'reap': lambda: reap.session_transcript(SESSION),
             'dispatch_table': lambda: dispatch_table._transcript(SESSION),
             'session_end_prefix': lambda: session_end_check.transcript_for(SESSION[:8], str(self.worktree)),
@@ -313,7 +308,7 @@ class CrossLoginStores(Stores):
             "sys.modules['model_registry'] = None\n"
             f"sys.path.insert(0, {str(TOOLS)!r})\n"
             f"sys.path.insert(0, {str(TOOLS.parent / 'hooks')!r})\n"
-            "import _logins, session_digest, reap, peer_message_guard, extract_subagent_tools, wake_digest, "
+            "import _logins, session_digest, reap, peer_message_guard, "
             "guard_denials, transcript_usage, codify_prompt, job_inbox, approving_gates\n"
             f"wt = {str(self.worktree)!r}\n"
             f"sid = {SESSION!r}\n"
@@ -321,8 +316,6 @@ class CrossLoginStores(Stores):
             "  'logins': str(_logins.find_session_transcript(sid)),\n"
             "  'digest': str(session_digest.pick_transcript(session_digest.projects_dir(wt), sid, None, cwd=wt)),\n"
             "  'reap': str(reap.session_transcript(sid)),\n"
-            "  'wake': str(wake_digest.transcript_path(sid)),\n"
-            "  'extract': str(extract_subagent_tools.find_session_jsonl(sid)),\n"
             "}\n"
             "print(json.dumps(out))\n"
         )
@@ -350,7 +343,6 @@ class CrossLoginStores(Stores):
         foreign = self.foreign_store / SESSION / 'subagents' / 'agent-a12345678.jsonl'
         foreign.parent.mkdir(parents=True)
         foreign.write_text('{}\n', encoding='utf-8')
-        self.assertIsNone(extract_subagent_tools.find_subagent_jsonl('a12345678', SESSION))
         self.assertIsNone(peer_message_guard.subagent_idle_seconds(SESSION, 'a12345678'))
 
     def test_peer_age_uses_current_login_without_reading_the_foreign_copy(self):
@@ -369,12 +361,6 @@ class CrossLoginStores(Stores):
         path = self.transcript(self.foreign_store)
         path.write_text(json.dumps({'type': 'assistant', 'message': {'model': 'served-model'}}) + '\n', encoding='utf-8')
         self.assertEqual(review_ledger.served_model(), 'served-model')
-
-    def test_subagent_lookup_reaches_the_foreign_parent_store(self):
-        path = self.foreign_store / SESSION / 'subagents' / 'agent-child.jsonl'
-        path.parent.mkdir(parents=True)
-        path.write_text('{}\n', encoding='utf-8')
-        self.assertEqual(extract_subagent_tools.find_subagent_jsonl('child', SESSION), path)
 
 
     def plant(self, store, session=SESSION):
@@ -407,10 +393,8 @@ class CrossLoginStores(Stores):
 
         worktree = str(self.worktree)
         return {
-            'wake_digest': (lambda sid: path_if_file(wake_digest.transcript_path(sid)), False),
             'reap': (lambda sid: reap.session_transcript(sid), False),
             'dispatch_table': (lambda sid: dispatch_table._transcript(sid), False),
-            'extract_subagent_tools': (lambda sid: extract_subagent_tools.find_session_jsonl(sid), False),
             'peer_message_guard': (peer, False),
             'review_ledger': (served, False),
             'session_store': (lambda sid: path_if_file(
@@ -483,7 +467,6 @@ class CrossLoginStores(Stores):
                     child.parent.mkdir(parents=True)
                     child.write_text('{}\n', encoding='utf-8')
                 self.assertEqual(model_registry.find_session_transcript(session) is not None, expected)
-                self.assertEqual(extract_subagent_tools.find_subagent_jsonl(agent, session) is not None, expected)
                 self.assertEqual(peer_message_guard.subagent_idle_seconds(session, agent) is not None, expected)
 
     def test_a_pricing_lookup_still_raises_on_an_ambiguous_session(self):

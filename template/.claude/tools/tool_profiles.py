@@ -2,8 +2,8 @@
 """The one resolver of a dispatched job's tool profile, and the one walk of the MCP registrations.
 
 `guards/tool_profiles.json` is the sole defaults table: a job kind maps to its built-ins and its
-logical MCP server names. Every consumer reads it here — `scripts/lib/sidecar_common.sh` for all
-four launchers, `tools/sidecar_fanout.py` for forwarded deltas, `hooks/workflow_provider_guard.py`
+logical MCP server names. Every consumer reads it here — `tools/job_call.py` for every
+launcher, `tools/sidecar_fanout.py` for forwarded deltas, `hooks/workflow_provider_guard.py`
 for Workflow jobs — and none keeps a second copy of the defaults.
 
 Logical names (`semantic-search`, `ai-worker`, `godot`) are resolved to the keys the active user,
@@ -12,15 +12,14 @@ because that is what `--mcp-config` and a launcher's strict config must name. An
 server is an error, not a warning: a strict config that quietly drops a server runs the job on an
 inventory nobody chose.
 
-A sidecar's MCP schemas reach its model by the route's own delivery, so `resolve-kind --transport` applies the
-table's `transportMcp` policy for the transport's route: `defer` adds ToolSearch to the built-ins (the client
-loads a schema when the child asks for it), `allowlist` denies every tool of a server in `mcpServerTools` that
-the kind's `mcpTools` does not name (a proxied route keeps its schemas loaded until a probe shows a deferred tool
-callable there; a server the job names with `+mcp:` keeps all its tools), and `dropServers` leaves a server out of the
-default grant. With no transport, or a route the table names no policy for, the profile is the row's own.
+A job that needs a server its kind lacks names it (`+mcp:ai-worker`, which no kind holds by default). A sidecar's MCP
+schemas reach its model by the route's own delivery, so `resolve-kind --transport` applies the table's `transportMcp`
+policy for the transport's route: `defer` adds ToolSearch to the built-ins (the client loads a schema when the child
+asks for it), and `dropServers` names a server the route never grants, so a job that asks for it is refused. With no
+transport, or a route the table names no policy for, the profile is the row's own.
 
 A kind row's optional `plugin` names the plugin (`tools/adaptation.py` `plugins`) whose hook rows the kind's launch
-needs: `sidecar_common.sh` refuses that launch while the plugin is unreadable.
+needs: `scripts/lib/launch_settings.py` refuses that launch while the plugin is unreadable.
 
 A non-internal kind whose resolved built-ins lack Bash carries `gitInstructions: "off"`: it never commits or opens a
 PR, so the launcher switches the client's commit-and-PR instructions off for it. An internal kind never carries it, for
@@ -32,10 +31,7 @@ record archives as the run's role tier. An unknown tier refuses with the known l
 CLI:
   tool_profiles.py resolve-kind --kind K [--tools CSV] [--base-builtins CSV] [--config-dir D]
                            [--workdir W] [--tier T] [--transport T]
-                           [--field profile|builtins|mcpServers|spec|mcpConfig|packed]
-                           # `packed`: the profile, --tools, spec, --disallowedTools, gitInstructions and the strict MCP config, unit-separated, one read
-  tool_profiles.py kind-row --kind K [--fields F,F]   # disclosure (default)|cacheTtl, unit-separated
-  tool_profiles.py mcp-config <CSV or name list> [config-dir]   # --mcp-config's own builder
+                           [--field profile|builtins|mcpServers|spec|mcpConfig]
   tool_profiles.py table
   tool_profiles.py agents [--write] [--check] [--table P] [--agents-dir D]
 
@@ -93,8 +89,8 @@ def load_table(path=None):
     return table
 
 
-KIND_ROUTES = ("launcher", "fanout", "engine", "agent")
-TRANSPORT_MCP_MODES = ("defer", "allowlist")
+KIND_ROUTES = ("launcher", "fanout", "engine")
+TRANSPORT_MCP_MODES = (None, "defer")
 DEFER_TOOL = "ToolSearch"
 KIND_DISCLOSURES = ("bare", "pointer", "full")
 CACHE_TTLS = ("5m", "1h")  # a sidecar child's prompt-cache lifetime (`CLAUDE_CODE_PROMPT_CACHE_TTL`); a row's `cacheTtl` default is 5m
@@ -153,24 +149,7 @@ def _validate_kinds(kinds):
 
 
 def _validate_transport_mcp(table):
-    """`mcpServerTools` (a server's full tool list), each kind's `mcpTools` allowlist over it, and `transportMcp`."""
-    catalog = table.get("mcpServerTools", {})
-    if not (isinstance(catalog, dict) and all(isinstance(v, list) and v and all(isinstance(t, str) for t in v)
-                                              for v in catalog.values())):
-        raise ValueError("mcpServerTools must map a server name to its non-empty tool list")
-    for name, row in table["kinds"].items():
-        allow = row.get("mcpTools", {})
-        if not isinstance(allow, dict):
-            raise ValueError("kind %r: mcpTools must map a server name to its allowed tools" % name)
-        for server, tools in allow.items():
-            if server not in row["mcpServers"] or server not in catalog:
-                raise ValueError("kind %r: mcpTools names %r, which the kind does not hold or mcpServerTools does "
-                                 "not list" % (name, server))
-            named = isinstance(tools, list) and bool(tools) and all(isinstance(t, str) for t in tools)
-            unknown = sorted(set(tools) - set(catalog[server])) if named else []
-            if not named or unknown:
-                raise ValueError("kind %r: mcpTools.%s must be a non-empty list of tools of that server%s"
-                                 % (name, server, " (unknown: %s)" % ", ".join(unknown) if unknown else ""))
+    """`transportMcp`: each route's MCP policy."""
     policy = table.get("transportMcp", {})
     if not isinstance(policy, dict):
         raise ValueError("transportMcp must map a route to its policy")
@@ -178,8 +157,7 @@ def _validate_transport_mcp(table):
         drop = row.get("dropServers", []) if isinstance(row, dict) else None
         if not (isinstance(row, dict) and row.get("mcp") in TRANSPORT_MCP_MODES
                 and isinstance(drop, list) and all(isinstance(s, str) for s in drop)):
-            raise ValueError("transportMcp.%s needs mcp: %s and an optional dropServers list"
-                             % (route, "|".join(TRANSPORT_MCP_MODES)))
+            raise ValueError("transportMcp.%s takes mcp: defer and a dropServers list, both optional" % route)
 
 
 def _validate_variants(variants, kinds):
@@ -276,7 +254,7 @@ def tools_delta(raw):
 
 
 def signed_csv(add, remove):
-    """The `-t` a delta becomes on the command line: `+Bash,-mcp:ai-worker`."""
+    """The `-t` a delta becomes on the command line: `+Bash,-mcp:git`."""
     return ",".join(["+%s" % a for a in (add or [])] + ["-%s" % r for r in (remove or [])])
 
 
@@ -302,8 +280,8 @@ def _canonical(items, order):
 def _legacy_spec(csv):
     """(builtins, servers) for a legacy absolute CSV: the old `-t` grammar, unchanged.
 
-    Built-in names keep their written order and a rule specifier reduces to its tool, exactly as
-    `sc_builtin_tools` reduces it; `mcp__<server>` entries name a server.
+    Built-in names keep their written order and a rule specifier reduces to its tool, as
+    `--tools` takes it; `mcp__<server>` entries name a server.
     """
     builtins, servers = [], []
     for entry in split_csv(csv):
@@ -340,7 +318,7 @@ def project_config_dir(wd):
 def load_registrations(config_dir="", workdir="", plugin_root=None):
     """[(registered key, server config)] in precedence order: project > .mcp.json > user > plugin.
 
-    The one walk of the config scopes. `sc_mcp_config` and the resolver both read it, so a server
+    The one walk of the config scopes. A launch's `--mcp-config` and the resolver both read it, so a server
     name resolves the same way whether a launcher is building `--mcp-config` or validating a
     profile before spend.
     """
@@ -512,7 +490,7 @@ def resolve(kind, tools_csv="", add=(), remove=(), base_builtins=None,
 
 def transport_policy(transport, table=None):
     """The table's MCP policy for a sidecar transport's route: `{}` when no transport is named or the route has
-    none, `{"mcp": "defer"|"allowlist", "dropServers": [...]}` otherwise. A transport the registry does not know
+    none, `{"mcp": "defer", "dropServers": [...]}`, either key optional, otherwise. A transport the registry does not know
     raises, so a launcher on an unregistered one refuses rather than loading every schema."""
     if not transport:
         return {}
@@ -523,14 +501,6 @@ def transport_policy(transport, table=None):
                          % (transport, ", ".join(sorted(data.get("transports") or {}))))
     table = table or load_table()
     return (table.get("transportMcp") or {}).get(model_registry.route_of(transport, data)) or {}
-
-
-def _withheld_tools(servers, row, table):
-    """`mcp__<server>__<tool>` for every tool of a server the kind holds but its `mcpTools` allowlist omits."""
-    catalog = table.get("mcpServerTools") or {}
-    allow = row.get("mcpTools") or {}
-    return ["%s%s__%s" % (LEGACY_MCP_PREFIX, server, tool) for server in servers if server in allow
-            for tool in catalog.get(server, []) if tool not in allow[server]]
 
 
 def _resolve_row(kind, row, tools_csv, add, remove, base_builtins, candidates, table, registered, walk_mcp,
@@ -661,10 +631,6 @@ def _resolve_row(kind, row, tools_csv, add, remove, base_builtins, candidates, t
         "mcpRegistrations": mapping,
         "denyTools": list(row.get("denyTools") or []),
     }
-    if policy.get("mcp") == "allowlist":
-        # A server the job named with `+mcp:` is the dispatcher's own grant: its allowlist lifts for this job.
-        narrowed = [s for s in servers if s not in add_servers]
-        profile["denyTools"] += [t for t in _withheld_tools(narrowed, row, table) if t not in profile["denyTools"]]
     if deferred:
         profile["mcpDelivery"] = "deferred"
     if not row.get("internal") and "Bash" not in builtins:
@@ -683,7 +649,7 @@ def resolve_kind(kind, add=(), remove=(), *, route, table=None, base_builtins=No
                  registered=None, walk_mcp=True, tools_csv="", tier=None, transport=None):
     """The resolved profile of one job by its `kind` row: built-ins, MCP servers, disclosure, guard,
     agentType and tier. `tier` is the job's written tier: it replaces the row's, canonicalized
-    (`validation` folds onto `fanout`); an unknown one raises `model_registry.RegistryError`. `route` is the caller's route (launcher|fanout|engine|agent); an internal kind
+    (`validation` folds onto `fanout`); an unknown one raises `model_registry.RegistryError`. `route` is the caller's route (launcher|fanout|engine); an internal kind
     is open only to the routes its row lists. An unsigned `tools_csv` (the retired absolute `-t` list)
     and `base_builtins` are legal only on the internal `arm` kind, whose row carries its task's built-ins.
     `transport` is the sidecar's paying transport: its route's MCP policy applies (`transport_policy`)."""
@@ -699,7 +665,7 @@ def resolve_kind(kind, add=(), remove=(), *, route, table=None, base_builtins=No
     if kind != "arm":
         if parse_tools_csv(tools_csv)[0] == "legacy-replace":
             raise ValueError("-t %s is an absolute tool list, which a kind does not take: pass -G <kind> "
-                             "(%s) and a signed delta (-t +mcp:godot or -t -mcp:ai-worker)"
+                             "(%s) and a signed delta (-t +mcp:ai-worker or -t -mcp:git)"
                              % (tools_csv, ", ".join(public)))
         if base_builtins is not None and route == "launcher":
             raise ValueError("-B is the task row of -G arm, not a flag of -G %s" % kind)
@@ -792,7 +758,7 @@ def operations_refusal(profile, runs, writes, root=None):
         server, _sep, tool = entry[len(MCP_PREFIX):].partition("/")
         if server not in servers:
             gaps.append("it runs %s, which needs the `%s` MCP server" % (entry, server))
-            fixes.append("add `+mcp:%s` to `tools` or pick a kind that holds it" % server)
+            fixes.append("add `+mcp:%s` to `tools`" % server)
         elif tool and "%s%s__%s" % (LEGACY_MCP_PREFIX, server, tool) in denied:
             gaps.append("it runs %s, which kind %r denies" % (entry, profile.get("kind")))
             fixes.append("pick a kind that holds it")
@@ -849,7 +815,7 @@ def tool_spec(profile, keys):
 
     Keys are normalized (`plugin:semantic-search:semantic-search` ->
     `plugin_semantic-search_semantic-search`), which is both the form `--allowedTools` takes as a
-    server-level entry and the form `sc_mcp_config` resolves back to the registration.
+    server-level entry and the form `mcp_config_for` resolves back to the registration.
     """
     return ",".join(list(profile["builtins"]) + [LEGACY_MCP_PREFIX + norm(k) for k in keys])
 
@@ -1023,9 +989,7 @@ def sync_agents(write=False, check=False, table_path=None, agents_dir=None, cand
 
 # ------------------------------------------------------------------- CLI
 
-FIELDS = ("profile", "builtins", "mcpServers", "spec", "mcpConfig", "packed")
-FIELD_SEP = "\x1f"
-KIND_ROW_FIELDS = ("disclosure", "cacheTtl")  # what a launcher reads from its kind row
+FIELDS = ("profile", "builtins", "mcpServers", "spec", "mcpConfig")
 
 
 def _report(value, field, candidates):
@@ -1040,38 +1004,8 @@ def _report(value, field, candidates):
         print(spec)
     elif field == "mcpConfig":
         print(json.dumps(strict_mcp_config(keys, candidates), separators=(",", ":")))
-    elif field == "packed":
-        # The record's profile, the three strings the child's tool flags take (--tools,
-        # --allowedTools/--mcp-config's spec, --disallowedTools), the profile's gitInstructions
-        # (`off` or `-`, read by sc_scrub_env) and the strict MCP config the child's --mcp-config
-        # takes, from the profile the resolver just validated.
-        print(FIELD_SEP.join((json.dumps(profile, separators=(",", ":")), ",".join(profile["builtins"]),
-                              spec, ",".join(profile["denyTools"]), profile.get("gitInstructions") or "-",
-                              json.dumps(strict_mcp_config(keys, candidates), separators=(",", ":")))))
     else:
         raise ValueError("unknown field %r (legal: %s)" % (field, ", ".join(FIELDS)))
-
-
-def mcp_config_for(spec, config_dir="", workdir=""):
-    """`sc_mcp_config`'s mechanism: the strict config for the `mcp__` names in `spec`.
-
-    Unlike `resolve`, a name nothing defines is dropped with a warning on stderr rather than
-    raising: this is the low-level builder, and a caller that needs fail-closed validation gets
-    it from `resolve` before spend.
-    """
-    candidates = load_registrations(config_dir, workdir)
-    keys = []
-    for name in _legacy_spec(spec)[1]:
-        key = registered_key(name, candidates)
-        if key is None:
-            print("[sidecar] names MCP server %r, which no config defines; the child loads no "
-                  "such server" % name, file=sys.stderr)
-            continue
-        if key not in keys:
-            keys.append(key)
-    return strict_mcp_config(keys, candidates)
-
-
 
 
 RETIRED_FLAGS = ("resolve", "--brief", "--widen")
@@ -1102,13 +1036,6 @@ def main(argv=None):
     rk.add_argument("--config-dir", default="")
     rk.add_argument("--workdir", default="")
     rk.add_argument("--field", default="profile", choices=FIELDS)
-    kr = sub.add_parser("kind-row", help="a launcher kind's disclosure (empty for arm) or cacheTtl (default 5m), after the route check")
-    kr.add_argument("--kind", required=True)
-    kr.add_argument("--fields", default="disclosure",
-                    help="comma list of %s, unit-separated: the launcher's one read" % ",".join(KIND_ROW_FIELDS))
-    mcp = sub.add_parser("mcp-config")
-    mcp.add_argument("spec")
-    mcp.add_argument("config_dir", nargs="?", default="")
     sub.add_parser("table")
     ags = sub.add_parser("agents")
     ags.add_argument("--write", action="store_true")
@@ -1124,28 +1051,12 @@ def main(argv=None):
         if args.cmd == "agents":
             return sync_agents(write=args.write, check=args.check, table_path=args.table,
                                agents_dir=args.agents_dir)
-        if args.cmd == "kind-row":
-            table = load_table()
-            if args.kind not in (table.get("kinds") or {}) or "launcher" not in table["kinds"][args.kind]["routes"]:
-                resolve_kind(args.kind, route="launcher", table=table, walk_mcp=False)   # raises with the public kinds
-            names = args.fields.split(",")
-            unknown = [name for name in names if name not in KIND_ROW_FIELDS]
-            if unknown:
-                raise ValueError("unknown kind-row field %r (legal: %s)" % (unknown[0], ", ".join(KIND_ROW_FIELDS)))
-            row = table["kinds"][args.kind]
-            print(FIELD_SEP.join(row.get(name) or {"cacheTtl": CACHE_TTLS[0]}.get(name, "") for name in names))
-            return 0
         if args.cmd == "resolve-kind":
             base = split_csv(args.base_builtins) if args.base_builtins is not None else None
             candidates = load_registrations(args.config_dir, args.workdir)
             _report(resolve_kind(args.kind, route="launcher", tools_csv=args.tools, base_builtins=base,
                                  candidates=candidates, tier=args.tier or None,
                                  transport=args.transport or None), args.field, candidates)
-            return 0
-        if args.cmd == "mcp-config":
-            print(json.dumps(mcp_config_for(args.spec, args.config_dir,
-                                            os.environ.get("SC_WORKDIR", "")),
-                             separators=(",", ":")))
             return 0
     except Exception as exc:
         print("tool_profiles: %s" % exc, file=sys.stderr)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RED-first proof: a review panel (`sidecar_fanout.py --review`) is placed by the ladder like any fan-out, so a seat
+"""RED-first proof: a review panel (`review_panel.py`) is placed by the ladder like any fan-out, so a seat
 placed on the SESSION's plan runs native through the Workflow call the fan-out prints and the rest run as sidecars;
 `--review-close` then consolidates every seat, whichever transport ran it, through the one review tail.
 
@@ -12,7 +12,6 @@ seat's journal result and agent transcript). `_main` runs in-process; the stubbe
 Run: python3 .claude/tests/test_sidecar_fanout_review_split.py
 """
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -27,13 +26,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CLAUDE = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(CLAUDE, "tools"))
 sys.path.insert(0, os.path.join(CLAUDE, "hooks"))
-spec = importlib.util.spec_from_file_location("sf_review_split", os.path.join(CLAUDE, "tools", "sidecar_fanout.py"))
-sf = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(sf)
+import review_panel as panel  # noqa: E402
+import sidecar_fanout as sf  # noqa: E402
 import review_ledger  # noqa: E402
 
 SESSION, OTHER = "anthropic", "anthropic-secondary"
-REPO = str(sf.REPO).replace("\\", "/")
+REPO = sf.MAIN_CHECKOUT.replace("\\", "/")
 SCRATCH = os.path.join(str(sf.REPO), ".claude", "scratch")
 os.makedirs(SCRATCH, exist_ok=True)
 ROOT = tempfile.mkdtemp(prefix="rsplit_", dir=SCRATCH)
@@ -52,7 +50,6 @@ sf.launcher_fit_refusal = lambda *_a, **_k: None
 sf.doctrine_refusal = lambda *_a, **_k: None
 sf.duplicate_launches = lambda *_a, **_k: ""
 sf._dispatch_checks_module().native_width = lambda *_a, **_k: {"room": None, "live": [], "pressure": None, "note": None}
-sf._pid_alive = lambda pid: pid == 4242
 
 DRIVERS, LAST = [], []
 
@@ -139,7 +136,7 @@ def main_in_process(argv, env=None):
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-            code = sf._main(argv)
+            code = panel._main(argv)
     except SystemExit as exc:
         code = exc.code
     finally:
@@ -162,7 +159,7 @@ def write_jobs(seats):
 def launch(seats, *flags):
     jobs = write_jobs(seats)
     out = tempfile.mkdtemp(dir=ROOT, prefix="out_")
-    code, text = main_in_process([jobs, "--out-dir", out, "--review", *flags, "--detach"])
+    code, text = main_in_process([jobs, "--out-dir", out, *flags, "--detach"])
     return code, text, out, jobs
 
 
@@ -195,13 +192,14 @@ def case(name, fn):
 
 
 # ---- placement: a review panel splits like any fan-out ---------------------------------------------------------
-parser = sf.build_parser()
+parser = panel.build_parser()
 case("--review and its fold flags no longer keep the whole run a sidecar",
      lambda: all(sf.split_enabled(parser.parse_args(["j.json", *flags]))[0] for flags in (
-         ["--review"], ["--review", "--fold-alias", "a", "--fold-effort", "e", "--fold-subject", "r::m::f"])))
-case("--refold and --review-close place no seat",
-     lambda: all(not sf.split_enabled(parser.parse_args(["j.json", *flags]))[0] for flags in (
-         ["--out-dir", "x", "--refold"], ["--review-close"])))
+         [], ["--fold-alias", "a", "--fold-effort", "e", "--fold-subject", "r::m::f"])))
+out_c = tempfile.mkdtemp(dir=ROOT, prefix="noplace_")
+main_in_process([write_jobs([seat("c1")]), "--out-dir", out_c, "--review-close"])
+case("--review-close places no seat",
+     lambda: DRIVERS == [] and read(out_c, "native.args.json") is None and read(out_c, "sidecar.jobs.json") is None)
 
 code, text, out, jobs = launch([seat("native-a"), seat("side-b", plan=OTHER)])
 nat = read(out, "native.args.json")
@@ -213,17 +211,17 @@ case("the native seat carries the reviewer kind, its schema object and its conte
      lambda: nat["jobs"][0]["kind"] == "reviewer" and nat["jobs"][0]["schema"] == json.load(open(SCHEMA, encoding="utf-8"))
      and nat["jobs"][0]["contextPaths"] and "mandates" not in nat["jobs"][0])
 case("the sidecar driver runs the remainder with --review, and the panel is not consolidated yet",
-     lambda: len(DRIVERS) == 1 and DRIVERS[0][0].endswith("sidecar.jobs.json") and "--review" in DRIVERS[0][1]
+     lambda: len(DRIVERS) == 1 and DRIVERS[0][0].endswith("sidecar.jobs.json") and sf._LAUNCH["run"].tool.name == "review_panel.py"
      and read(out, "review.json") is None)
 then = next((l for l in text.splitlines() if "--review-close" in l), "")
 case("the fan-out prints the exact close call, with the original jobs file and one --workflow-dir slot",
-     lambda: "NATIVE 1 on %s: Workflow(" % SESSION in text and "sidecar_fanout.py" in then and "--workflow-dir" in then
+     lambda: "NATIVE 1 on %s: Workflow(" % SESSION in text and "review_panel.py" in then and "--workflow-dir" in then
      and os.path.basename(jobs) in then and "--review-close" in then and "--detach" not in then)
 case("the close call resolves from any cwd: the tool and the jobs file are absolute",
      lambda: os.path.isabs(shlex.split(then[then.index("python3"):])[1])
      and os.path.isabs(shlex.split(then[then.index("python3"):])[2]))
 case("the close call is a valid fan-out call",
-     lambda: sf.build_parser().parse_args(shlex.split(then[then.index("python3"):])[2:]
+     lambda: panel.build_parser().parse_args(shlex.split(then[then.index("python3"):])[2:]
                                           + ["--workflow-dir", "x"]).review_close)
 
 code, text, out, jobs = launch([seat("n1"), seat("n2")])
@@ -233,10 +231,10 @@ case("an all-native panel starts no driver and prints the close call",
 
 # ---- the remainder driver runs seats and leaves consolidation to --review-close ---------------------------------
 code, text, out, jobs = launch([seat("n3"), seat("s3", plan=OTHER)])
-claim = open(os.path.join(out, sf.REVIEW_CLAIM), encoding="utf-8").read()
+claim = open(os.path.join(out, panel.REVIEW_CLAIM), encoding="utf-8").read()
 sf.run_jobs = lambda planned, *a, **k: {label: {"exit": 0, "stdout": out_path, "record": None, "stream": None}
                                         for label, _argv, out_path in planned}
-code, text = main_in_process([os.path.join(out, "sidecar.jobs.json"), "--out-dir", out, "--review"],
+code, text = main_in_process([os.path.join(out, "sidecar.jobs.json"), "--out-dir", out],
                              env={"SIDECAR_REVIEW_CLAIM": claim})
 case("the remainder driver writes no review.json and names the close call",
      lambda: read(out, "review.json") is None and read(out, "post_check.json") is None and "--review-close" in text)
@@ -379,9 +377,9 @@ def live_panel(rows, returned_ok=False):
         with open(os.path.join(out_l, "s7.record.json"), "w", encoding="utf-8") as fh:
             json.dump({"exitCode": 1, "schemaValid": False}, fh)
     held = sf.run_jobs
-    sf.run_jobs = lambda planned, *a, **k: sf.seat_results([{"label": label} for label, _a, _o in planned], out_l)
+    sf.run_jobs = lambda planned, *a, **k: panel.seat_results([{"label": label} for label, _a, _o in planned], out_l)
     try:
-        code_l, text_l = main_in_process([jobs_l, "--out-dir", out_l, "--review"])
+        code_l, text_l = main_in_process([jobs_l, "--out-dir", out_l])
     finally:
         sf.run_jobs = held
     return code_l, text_l, read(out_l, "review.json") or {}
@@ -402,8 +400,10 @@ case("on the live --review run a seat whose return succeeded ignores its finding
 # a sidecar seat still running refuses the close
 out_r = tempfile.mkdtemp(dir=ROOT, prefix="running_")
 jobs_r = write_jobs([seat("s5", plan=OTHER)])
-with open(os.path.join(out_r, "s5.record.json.pid"), "w", encoding="utf-8") as fh:
-    fh.write("pid=4242\n")
+with open(os.path.join(out_r, "s5.record.json.journal.jsonl"), "w", encoding="utf-8") as fh:
+    fh.write(json.dumps({"event": "started", "pid": os.getpid(), "winpid": os.getpid()}) + "\n")
+with open(os.path.join(out_r, "s5.out.json"), "w", encoding="utf-8") as fh:
+    fh.write("DETACHED pid=1")  # the launch makes this file at its start
 code, text = close(jobs_r, out_r)
 case("--review-close refuses while a sidecar seat is still running, and consolidates nothing",
      lambda: code == 2 and "s5" in text and "running" in text and read(out_r, "review.json") is None)

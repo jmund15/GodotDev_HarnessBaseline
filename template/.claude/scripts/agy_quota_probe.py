@@ -7,7 +7,8 @@ The installed `agy` prints its own `/usage` table headless with no model call: o
 window, `<bucket>\t<window label>\t<N>%\t<reset ISO>`. The CLI holds the login; this reads only its stdout.
 `MSYS_NO_PATHCONV=1` keeps Git Bash from rewriting `/usage` into a file path. Each transport is one bucket
 (BUCKETS): the plan's buckets are separate allowances, so each is its own paying plan. A bucket untouched
-this window reports a 1970 reset; with nothing used that is a dormant window (`quota_bands.dormant_band`).
+this window reports a 1970 reset or an empty reset cell; with nothing used that is a dormant window
+(`quota_bands.dormant_band`).
 """
 import json
 import os
@@ -35,6 +36,8 @@ def outcome(transport, status, *, quota=None, error=None):
 
 
 def _epoch(text):
+    if not text.strip():
+        return None
     try:
         value = datetime.fromisoformat(text.strip().replace("Z", "+00:00")).timestamp()
     except ValueError:

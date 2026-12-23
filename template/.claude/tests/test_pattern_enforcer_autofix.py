@@ -58,30 +58,16 @@ def test_write_channel():
     assert 'ValidateRequiredExports()' in result['context']
 
 
-def test_edit_context_can_fix_attribute_outside_snippet(tmp_path):
+def test_edit_leaves_lines_it_did_not_write(tmp_path):
     path = tmp_path / 'Thing.cs'
-    original = '[Export]\npublic Node Thing = default!;\n'
-    path.write_text(original, encoding='utf-8')
-    ti = {'file_path': str(path), 'old_string': 'default!', 'new_string': 'null!'}
-    result = pe.process({'tool_name': 'Edit', 'tool_input': ti})
-    updated = result['updatedInput']
-    applied = original.replace(updated['old_string'], updated['new_string'],
-                               -1 if updated.get('replace_all') else 1)
-    assert applied == '[Export, RequiredExport]\npublic Node Thing = null!;\n'
-    assert ti['old_string'] == 'default!'
-
-
-def test_crlf_edit_matches_live_client_normalization(tmp_path):
-    # Captured live Edit probe, session 00000000-0000-4000-8000-000000000370.
-    path = tmp_path / 'Probe.cs'
-    path.write_bytes(b'[Export]\r\npublic Node Thing = default!;\r\n')
-    result = pe.process({'tool_name': 'Edit', 'tool_input': {
-        'file_path': str(path), 'old_string': 'default!', 'new_string': 'null!', 'replace_all': False}})
-    updated = result['updatedInput']
-    assert updated['old_string'] == '[Export]\npublic Node Thing = default!;\n'
-    assert updated['new_string'] == '[Export, RequiredExport]\npublic Node Thing = null!;\n'
-    assert updated['replace_all'] is False
-    assert path.read_bytes().count(b'\r\n') == 2
+    path.write_text('[Export] public Node Thing = null!;\n// old\n', encoding='utf-8')
+    elsewhere = {'file_path': str(path), 'old_string': '// old', 'new_string': '// new'}
+    assert pe.process({'tool_name': 'Edit', 'tool_input': elsewhere}) is None
+    quoted = {'file_path': str(path), 'old_string': '[Export] public Node Thing = null!;',
+              'new_string': '[Export] public Node Thing = null!;\n[Export] public Node Other = null!;'}
+    result = pe.process({'tool_name': 'Edit', 'tool_input': quoted})
+    assert result['updatedInput'] == dict(quoted, new_string=(
+        '[Export] public Node Thing = null!;\n[Export, RequiredExport] public Node Other = null!;'))
 
 
 def test_uncorrectable_code_still_blocks():
@@ -96,8 +82,7 @@ if __name__ == '__main__':
     for name, fn in list(globals().items()):
         if name.startswith('test_'):
             try:
-                if name in ('test_edit_context_can_fix_attribute_outside_snippet',
-                            'test_crlf_edit_matches_live_client_normalization'):
+                if name == 'test_edit_leaves_lines_it_did_not_write':
                     with tempfile.TemporaryDirectory() as tmp:
                         fn(Path(tmp))
                 else:
@@ -106,5 +91,5 @@ if __name__ == '__main__':
             except Exception as exc:
                 failures.append(name)
                 print('FAIL %s: %r' % (name, exc))
-    print('%d/8 cases pass' % (8 - len(failures)))
+    print('%d failed' % len(failures))
     sys.exit(bool(failures))

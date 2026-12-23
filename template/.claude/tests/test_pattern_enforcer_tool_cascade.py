@@ -53,43 +53,34 @@ def _proof_path_not_exempt():
             and "Use JmoLogger" in result.stderr)
 
 
-@case("a production .cs missing [Tool] is blocked")
+@case("a production .cs missing [Tool] gets it")
 def _positive():
-    blocked, msg = pe.check_tool_cascade(MISSING_TOOL, "C:/repo/Spells/Tuning/BogusResource.cs")
-    return blocked and "missing [Tool]" in msg
+    return pe.fixes(MISSING_TOOL, "C:/repo/Spells/Tuning/BogusResource.cs")[0] == HAS_TOOL
 
 
-@case("the same .cs inside a .claude/worktrees checkout is still blocked")
+@case("the same .cs inside a .claude/worktrees checkout still gets it")
 def _worktree_production():
     path = "C:/repo/.claude/worktrees/sync-pr110/Spells/Tuning/BogusResource.cs"
-    blocked, msg = pe.check_tool_cascade(MISSING_TOOL, path)
-    return blocked and "missing [Tool]" in msg
+    return pe.fixes(MISSING_TOOL, path)[0] == HAS_TOOL
 
 
-@case("the checkout's own .claude/ tree is skipped")
-def _worktree_harness():
-    path = "C:/repo/.claude/worktrees/sync-pr110/.claude/hooks/BogusResource.cs"
-    return pe.check_tool_cascade(MISSING_TOOL, path) == (False, "")
-
-
-@case("vendored and test trees are still skipped")
+@case("the checkout's own .claude/ tree, vendored and test trees are left alone")
 def _skips():
-    for path in ("C:/repo/Jmodot/Implementation/BogusResource.cs",
-                 "C:/repo/Tests/Logic/BogusResource.cs",
-                 "C:/repo/addons/thing/BogusResource.cs"):
-        if pe.check_tool_cascade(MISSING_TOOL, path) != (False, ""):
-            return False
-    return True
+    return all(pe.fixes(MISSING_TOOL, path)[0] == MISSING_TOOL for path in (
+        "C:/repo/.claude/worktrees/sync-pr110/.claude/hooks/BogusResource.cs",
+        "C:/repo/Jmodot/Implementation/BogusResource.cs",
+        "C:/repo/Tests/Logic/BogusResource.cs",
+        "C:/repo/addons/thing/BogusResource.cs"))
 
 
-@case("a [Tool]-attributed Resource passes")
+@case("a [Tool]-attributed Resource is unchanged")
 def _has_tool():
-    return pe.check_tool_cascade(HAS_TOOL, "C:/repo/Spells/Tuning/BogusResource.cs") == (False, "")
+    return pe.fixes(HAS_TOOL, "C:/repo/Spells/Tuning/BogusResource.cs") == (HAS_TOOL, [])
 
 
 def _run_live(payload):
     result = subprocess.run([sys.executable, HOOK], input=json.dumps(payload),
-                            capture_output=True, text=True, timeout=60)
+                            capture_output=True, text=True)
     if result.returncode not in (0, 2):
         return None
     return result

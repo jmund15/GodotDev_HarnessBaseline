@@ -11,7 +11,9 @@ disable-model-invocation: true
 
 ## Agent Spawn Rules
 
-Follow the **Agent Spawn Rules** in [`review_agents.md`](review_agents.md). Five exploration-specific notes:
+Follow the **Agent Spawn Rules** in [`review_agents.md`](review_agents.md).
+
+## Exploration Seat Notes
 
 - **State, never advice.** A lens reports what IS. Recommendations, designs, and priorities are the orchestrator's to derive from claims. A mandate that starts proposing is out of scope, and the engine's contract says so at every tier.
 - **The pushed CONTEXT orients, it never caps.** It is a starting seed and every fact in it is an unverified claim to confirm first-party. A lens that trusts the brief inherits the orchestrator's blind spots — the exact failure exploration exists to prevent.
@@ -102,7 +104,7 @@ Enumerate every capability, type, configuration surface, or authored value the t
 ## What each finding becomes
 - An existing family/type/field that owns the concern → `bearing: "reuse-candidate"`, evidence = the declaration line plus the sibling list.
 - Present but not quite covering it → `polarity: "partial"`, and say in the claim exactly what it does and does not cover. This is more useful than either `exists` or `absent` and is usually the true answer.
-- Genuinely nothing owns it → ONE `polarity: "absent"` claim only after the git-aware enumeration in Agent Spawn Rules covers the likely folder and unmerged branches. Without that proof, use `unclear` and name the search gap; an unmerged branch may already own the feature (`gotcha_survey_absence_feature_lives_on_unmerged_branch`).
+- Genuinely nothing owns it → ONE `polarity: "absent"` claim only after the git-aware enumeration in §Exploration Seat Notes covers the likely folder and unmerged branches. Without that proof, use `unclear` and name the search gap; an unmerged branch may already own the feature (`gotcha_survey_absence_feature_lives_on_unmerged_branch`).
 
 ## Reporting Filter
 - Do NOT call an unproven base a reusable family solely because it exists. Report its actual behavior, owner and consumers; let the orchestrator judge extension, composition or no reuse.
@@ -244,7 +246,7 @@ You are exp-empirical-state. You establish the observable state of tests and aut
 1. **Coverage** — which of the suites the regression gate's filter runs exercise the topic's surface, and what do they actually assert? A suite whose name matches the topic but whose asserts do not reach the branch is not coverage.
 2. **Known-failing or skipped** — any test already failing, skipped, or disabled on this surface. A pre-existing failure the planner does not know about becomes a false regression signal later.
 3. **Gate reachability** — do the relevant suites sit under a namespace the project's regression gate filter picks up (`change_control` §Gate cadence names the gate)? A test outside the filter never runs.
-4. **Authored data corpus** — for a topic touching authored data files, what values are actually authored today? Grep the corpus for the field and report the real range, not the type default. An authored data file that omits a field carries the type default, not the exemplar's value (`gotcha_cloned_tres_omissions_are_type_defaults`).
+4. **Authored data corpus** — for a topic touching authored data files, what values are actually authored today? Grep the corpus for the field and report the real range, not the type default. An authored data file that omits a field carries the type default, not the exemplar's value.
 5. **Existing fixtures and doubles** — which of the project's shared fixtures and test doubles already covers the interfaces involved.
 6. **Defects in the touched code** — an error-level line in a recent run log or artifact for the surface, a TODO, FIXME or disabled branch in the touched files, and an authored field no code reads. Report each as found; the design decides what to do with it.
 

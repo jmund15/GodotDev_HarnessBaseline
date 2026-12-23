@@ -44,7 +44,7 @@ def planted_registry():
         "id": "zz-legacy", "alias": "go-zz-legacy", "transport": "go", "label": "ZZ legacy (Go)",
         "family": "zz-legacy", "version": "zz-legacy", "lifecycle": "current", "order": top + 2,
         "costRank": 1, "prior": "mid", "roles": [], "effort": {"evidence": "unmeasured"},
-        "authTier": "open", "gate": {"minBand": "Surplus"}, "apiMode": "messages",
+        "authTier": "open", "apiMode": "messages",
         "inputGap": {"reason": "planted legacy row", "checked": "https://models.dev/api.json",
                      "asOf": "2026-09-01"},
         "priceGap": {"reason": "planted legacy row", "checked": "https://models.dev/api.json",

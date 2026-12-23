@@ -8,6 +8,7 @@
   },
   "env": {
     "CLAUDE_CODE_GLOB_NO_IGNORE": "false",
+    "MSYS2_ARG_CONV_EXCL": "origin/;refs/;scratch/;claude/;land/;publish/;author/;fix/;feat/;drive/;sr/;sync/",
     "PYTHON_BASIC_REPL": "1",
     "PYTHONUTF8": "1"
   },
@@ -16,7 +17,8 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/denial_coach.py\" --record",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/denial_coach.py", "--record"],
             "timeout": 10,
             "type": "command"
           }
@@ -27,7 +29,8 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/post_edit_dispatch.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/post_edit_dispatch.py"],
             "timeout": 45,
             "type": "command"
           }
@@ -37,18 +40,9 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/runaway_scan_reaper.py\"",
-            "timeout": 10,
-            "type": "command"
-          }
-        ],
-        "matcher": "^(?:Agent|Workflow|TaskStop|TaskOutput|Skill|ToolSearch|LSP|NotebookEdit|mcp__.*)$"
-      },
-      {
-        "hooks": [
-          {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/post_read_dispatch.py\"",
-            "timeout": 10,
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/post_read_dispatch.py"],
+            "timeout": 45,
             "type": "command"
           }
         ],
@@ -57,7 +51,8 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/skill_load_marker.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/skill_load_marker.py"],
             "type": "command"
           }
         ],
@@ -66,61 +61,45 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch_table.py\" --launch",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/dispatch_table.py", "--launch"],
             "timeout": 10,
             "type": "command"
           }
         ],
-        "matcher": "Workflow|Agent"
+        "matcher": "Workflow"
       },
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch_table.py\" --launch",
-            "if": "Bash(*_sidecar.sh*)",
-            "timeout": 10,
-            "type": "command"
-          },
-          {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch_table.py\" --launch",
-            "if": "Bash(*sidecar_fanout.py*)",
-            "timeout": 10,
-            "type": "command"
-          },
-          {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/model_ladder_gate.py\" --bash-credit",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/model_ladder_gate.py", "--bash-credit"],
             "if": "Bash(*model_registry.py*for-role*)",
             "timeout": 10,
             "type": "command"
           }
         ],
         "matcher": "Bash"
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/job_inbox_deliver.py\"",
-            "timeout": 10
-          }
-        ]
       }
     ],
     "PreCompact": [
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/transcript_backup.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/transcript_backup.py"],
             "timeout": 30,
             "type": "command"
           },
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/compact_directive_ledger.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/compact_directive_ledger.py"],
             "timeout": 30,
             "type": "command"
           },
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/subagent_compaction_rail.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/subagent_compaction_rail.py"],
             "timeout": 15,
             "type": "command"
           }
@@ -131,7 +110,8 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/pre_edit_dispatch.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/pre_edit_dispatch.py"],
             "timeout": 60,
             "type": "command"
           }
@@ -141,7 +121,8 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/peer_message_guard.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/peer_message_guard.py"],
             "timeout": 20,
             "type": "command"
           }
@@ -151,7 +132,8 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/pre_bash.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/pre_bash.py"],
             "timeout": 75,
             "type": "command"
           }
@@ -161,37 +143,30 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/pre_workflow_dispatch.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/pre_workflow_dispatch.py"],
             "timeout": 90,
             "type": "command"
           }
         ],
-        "matcher": "Workflow|Agent"
+        "matcher": "Workflow"
       },
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/pre_read_dispatch.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/pre_read_dispatch.py"],
             "timeout": 10,
             "type": "command"
           }
         ],
-        "matcher": "Read|Grep|Glob|Write|WebFetch|WebSearch|mcp__plugin_semantic-search_semantic-search__search"
+        "matcher": "Read|Grep|Glob|Write|WebFetch|WebSearch"
       },
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/amend_delivery.py\"",
-            "timeout": 600,
-            "type": "command"
-          }
-        ],
-        "matcher": "*"
-      },
-      {
-        "hooks": [
-          {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/overnight_ask_guard.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/overnight_ask_guard.py"],
             "type": "command"
           }
         ],
@@ -202,22 +177,26 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/session_context_loader.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/session_context_loader.py"],
             "timeout": 600,
             "type": "command"
           },
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/session_model_rails.py\" --part 1",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/session_model_rails.py", "--part", "1"],
             "timeout": 30,
             "type": "command"
           },
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/session_model_rails.py\" --part 2",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/session_model_rails.py", "--part", "2"],
             "timeout": 30,
             "type": "command"
           },
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/session_model_rails.py\" --part 3",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/session_model_rails.py", "--part", "3"],
             "timeout": 30,
             "type": "command"
           }
@@ -226,7 +205,8 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/login_parity_check.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/login_parity_check.py"],
             "timeout": 120,
             "type": "command"
           }
@@ -236,22 +216,26 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/compact_directive_anchor.py\" --opening",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/compact_directive_anchor.py", "--opening"],
             "timeout": 30,
             "type": "command"
           },
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/compact_directive_anchor.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/compact_directive_anchor.py"],
             "timeout": 30,
             "type": "command"
           },
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/subagent_compaction_rail.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/subagent_compaction_rail.py"],
             "timeout": 15,
             "type": "command"
           },
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/sidecar_recompact_reprompt.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/sidecar_recompact_reprompt.py"],
             "timeout": 15,
             "type": "command"
           }
@@ -263,7 +247,8 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch_table.py\" --complete",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/dispatch_table.py", "--complete"],
             "timeout": 10,
             "type": "command"
           }
@@ -272,7 +257,8 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/denial_coach.py\" --coach",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/denial_coach.py", "--coach"],
             "timeout": 10,
             "type": "command"
           }
@@ -281,7 +267,8 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/amend_delivery.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/amend_delivery.py"],
             "timeout": 600,
             "type": "command"
           }
@@ -292,7 +279,8 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/amend_delivery.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/amend_delivery.py"],
             "timeout": 600,
             "type": "command"
           }
@@ -303,16 +291,8 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/runaway_scan_reaper.py\"",
-            "timeout": 10,
-            "type": "command"
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/prompt_dispatch.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/prompt_dispatch.py"],
             "timeout": 40,
             "type": "command"
           }
@@ -524,12 +504,14 @@
   "skillOverrides": {
     "artifact-diagramming": "user-invocable-only",
     "claude-api": "user-invocable-only",
+    "claude-in-chrome": "user-invocable-only",
     "dataviz": "user-invocable-only",
     "eval-builder": "user-invocable-only",
     "fewer-permission-prompts": "user-invocable-only",
     "init": "user-invocable-only",
     "keybindings-help": "user-invocable-only",
     "plugin-authoring": "user-invocable-only",
+    "plugin_context7_context7:context7-mcp": "user-invocable-only",
     "run": "user-invocable-only",
     "ship-local": "user-invocable-only",
     "security-review": "user-invocable-only",

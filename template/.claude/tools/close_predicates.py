@@ -8,7 +8,7 @@ Output is `{"<stem>": {"value": true | false | null, "predicate": "<text>", "bas
 --status skipped --predicate <file>`). `true` and `null` run the phase: an input the predicate cannot
 read is `null`, never `false`. A predicate that raises is `null` with `basis.error`; the tool still exits 0.
 No `--only` evaluates every gated stem; an unknown stem exits 2 with usage. Only the stems in `PREDICATES` are
-gated: every other phase (autolearn, the dispatch ratings, the worklog sweep) runs on every close.
+gated: every other phase (autolearn, the dispatch record, the worklog sweep) runs on every close.
 
 `--scope` is the one owner of the session's scope: it writes `{"identity", "commits", "files", "basis",
 "error"}` and exits 0, or exits 1 with `files: null` and the reason in `error` when the scope cannot be read.
@@ -267,10 +267,10 @@ class _Facts:
         self.trailers, self.invocations, self.first, self.last = set(), 0, None, None
 
 
-def _git_commit():
+def _commit_invocations(command, cwd):
     if str(HOOKS_DIR) not in sys.path:
         sys.path.insert(0, str(HOOKS_DIR))
-    return importlib.import_module("_git_commit")
+    return len(importlib.import_module("_git_commit").commit_invocations(command, cwd))
 
 
 def _transcript_facts(transcript, candidates):
@@ -286,9 +286,7 @@ def _transcript_facts(transcript, candidates):
     named = set()
     needles = {n for path in candidates for n in (path, _repo_relative(path))}
     tools = {}
-    git_commit = _git_commit()
-    # Reading a command asks git for the aliases of its folder; a long session holds thousands of commands and few folders.
-    with git_commit.memoized(), open(transcript, encoding="utf-8", errors="replace") as fh:
+    with open(transcript, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             if not line.lstrip().startswith("{"):
                 continue
@@ -326,7 +324,7 @@ def _transcript_facts(transcript, candidates):
                     tools[block.get("id")] = block.get("name")
                     command = (block.get("input") or {}).get("command") if isinstance(block.get("input"), dict) else None
                     if block.get("name") in _SHELL_TOOLS and isinstance(command, str):
-                        facts.invocations += len(git_commit.commit_invocations(command, record.get("cwd") or "."))
+                        facts.invocations += _commit_invocations(command, record.get("cwd") or ".")
                 elif block.get("type") == "tool_result" and tools.get(block.get("tool_use_id")) in _SHELL_TOOLS:
                     text = _result_text(block.get("content"))
                     facts.commits.extend(_COMMIT_SUMMARY.findall(text))

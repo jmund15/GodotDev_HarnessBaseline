@@ -34,7 +34,6 @@ class VerifyStaticGuardsTests(unittest.TestCase):
             shutil.copy(src, scripts / src.name)
         hooks = self.tmp / '.claude/hooks'
         hooks.mkdir()
-        shutil.copy(ROOT / '.claude/hooks/wide_test_guard.py', hooks / 'wide_test_guard.py')
         self.guards = generic_guard_files()
         for name in self.guards:
             (hooks / name).write_text(PASSING, encoding='utf-8', newline='\n')
@@ -48,7 +47,7 @@ class VerifyStaticGuardsTests(unittest.TestCase):
     def run_verify(self, *extra):
         return subprocess.run(['pwsh', '-NoProfile', '-File', str(self.tmp / '.claude/scripts/verify.ps1'),
                                '-Repo', str(self.tmp), '-Scope', 'Prototypes', '-IntegrationOnly', *extra],
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True)
 
     def test_the_gate_guard_table_is_the_one_verify_runs(self):
         self.assertIn('refcounted_free_guard.py', self.guards)

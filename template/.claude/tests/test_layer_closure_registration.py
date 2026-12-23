@@ -112,6 +112,11 @@ def main():
                   {H + "a.py": "pure", launch: "pure"})
     check("hook path assigned in a shipped script but never invoked is a finding", len(out) == 1, out)
 
+    tool = ".claude/tools/run.py"
+    out = planted({H + "a.py": HOOK, tool: 'cmd = "python3 " + os.path.join(root, ".claude", "hooks", "a.py")\n'},
+                  {H + "a.py": "pure", tool: "pure"})
+    check("hook a same-layer shipped tool joins the path of, to run it, has no finding", out == [], out)
+
     doc = ".claude/reference/sidecar_dispatch.md"
     out = planted({H + "a.py": HOOK, doc: "the hooks/a.py guard"}, {H + "a.py": "pure", doc: "pure"})
     check("hook named only in a non-script file is a finding", len(out) == 1, out)

@@ -13,7 +13,7 @@ Generate the full documentation suite for a system (usage + architecture + retro
 
 ```
 Phase 1: SETUP             (identify system)
-Phase 2: PARALLEL DOCS     (delegate 3 subagents, one per doc command)
+Phase 2: PARALLEL DOCS     (delegate usage + architecture; write the retrospective here)
 Phase 3: QUICK REFERENCE   (consolidate into hub document)
 Phase 4: START HERE UPDATE  (reconcile Start Here.md with folder structure)
 ```
@@ -35,9 +35,9 @@ Read `agents/documentation_structure.md` (folder structure) and the `obsidian_co
 
 ## Phase 2 — Parallel Documentation
 
-Dispatch all 3 agents as one fan-out through `/delegate`: write each brief to `.claude/scratch/doc_full/prompt_<label>.md` and pass `jobs: [{ label, promptPath, model: "<executor>", effort: "<resolved effort>" }, …]`. Pin the executor tier for creative and technical depth, at its ladder cell for directed work: the folder structure is supplied and the prose is not. Results return together when the run completes; never poll.
+Dispatch the Usage and Architecture agents as one fan-out through `/delegate`: write each brief to `.claude/scratch/doc_full/prompt_<label>.md` and pass `jobs: [{ label, promptPath, model: "<executor>", effort: "<resolved effort>", kind: "author", tools: { add: ["mcp:ai-worker"] } }, …]` (the add carries `write_doc`). Pin the executor tier for creative and technical depth, at its ladder cell for directed work: the folder structure is supplied and the prose is not. Results return together when the run completes; never poll.
 
-**`write_doc` availability:** Check it live. If unavailable, agents author the prose natively per `obsidian_conventions`, still following their command file's structure and voice rules.
+**`write_doc` availability:** Check it live. If unavailable, drop the `tools` add, because a job naming an unregistered server is refused; agents author the prose natively per `obsidian_conventions`, still following their command file's structure and voice rules.
 
 ### Usage Agent
 
@@ -49,7 +49,7 @@ Dispatch all 3 agents as one fan-out through `/delegate`: write each brief to `.
 > **Doc folder:** `{resolved doc folder path from Phase 1b}`
 > **Folder exists:** {yes/no}
 >
-> You have full access to the codebase, the Obsidian vault, and the ai-worker `write_doc` tool (per your command file, doc prose is generated via `write_doc`, not typed by hand). Explore the source files independently — focus on exported/configurable properties, configuration points, authored data resources, and editor-facing interfaces relevant to this system.
+> You have full access to the codebase, the Obsidian vault, and the ai-worker `write_doc` tool. Explore the source files independently — focus on exported/configurable properties, configuration points, authored data resources, and editor-facing interfaces relevant to this system.
 
 ### Architecture Agent
 
@@ -61,24 +61,14 @@ Dispatch all 3 agents as one fan-out through `/delegate`: write each brief to `.
 > **Doc folder:** `{resolved doc folder path from Phase 1b}`
 > **Folder exists:** {yes/no}
 >
-> You have full access to the codebase, the Obsidian vault, and the ai-worker `write_doc` tool (per your command file, doc prose is generated via `write_doc`, not typed by hand). Deep-read ALL source files for this system — map class hierarchies, signal connections, dependency chains, design patterns, and extension points. Read relevant tests to understand behavioral contracts.
+> You have full access to the codebase, the Obsidian vault, and the ai-worker `write_doc` tool. Deep-read ALL source files for this system — map class hierarchies, signal connections, dependency chains, design patterns, and extension points. Read relevant tests to understand behavioral contracts.
 
-### Retrospective Agent
+### Retrospective (this session)
 
-> You are writing documentation for the **{SystemName}** system in the {{PROJECT_NAME}} project (stack per `.claude/reference/project_stack.md`).
->
-> Read `.claude/commands/doc_retrospective.md` for the complete documentation procedure, then execute it step by step for this system.
->
-> **System name:** `{SystemName}`
-> **Doc folder:** `{resolved doc folder path from Phase 1b}`
-> **Folder exists:** {yes/no}
->
-> You have full access to the codebase, the Obsidian vault, the ai-worker `write_doc` tool (per your command file, doc prose is generated via `write_doc`, not typed by hand), auto-memory, git history, and transcript backups at `logs/transcript_backups/` (index: `logs/pre_compact.json`). Follow the command file's Context Tiers to determine what depth of retrospective is appropriate based on available sources.
->
-> **Note:** If no meaningful development history exists for this system (Tier 3), abort gracefully — that is expected behavior, not an error.
+After dispatching, read `.claude/commands/doc_retrospective.md` and execute it yourself for `{SystemName}`: its richest tier needs this conversation, which a new agent does not have.
 
 ### 2b. Collect Results
-After all agents complete, note which docs were successfully written:
+After both agents complete and your retrospective is written, note which docs succeeded:
 - Usage: written / updated / failed
 - Architecture: written / updated / failed
 - Retrospective: written / updated / aborted (Tier 3) / failed
@@ -89,7 +79,7 @@ Proceed to Phase 3 regardless of retrospective outcome.
 
 ## Phase 3 — Quick Reference Hub
 
-After all subagents complete, create or update `Quick Reference.md` in the system folder.
+After all three docs are settled, create or update `Quick Reference.md` in the system folder.
 
 ### 3a. Read the completed docs
 Use `Read` to read the Usage, Architecture, and Retrospective docs that were just written. Extract:
@@ -183,9 +173,9 @@ If the system was already in Start Here with up-to-date links, the command will 
 
 ## Constraints
 
-- **Delegate docs to subagents** — this command orchestrates, does not define document structure or templates
+- **Delegate usage and architecture; write the retrospective in the main session** — this command orchestrates, does not define document structure or templates
 - **Each agent reads its own command file** — template updates propagate automatically without changing this orchestrator
-- **Quick Reference is the only doc written directly (NOT via `write_doc`)** — it needs cross-doc synthesis the subagents lack, and it is a structured landing page (tables + wikilinks + a 3–5 sentence overview), not free prose. This is the documented carve-out to the Documentation Delegation Rule; the three suite docs all route through `write_doc`
+- **Write the Quick Reference yourself, never via `write_doc`** — it needs cross-doc synthesis the subagents lack, and it is a structured landing page (tables + wikilinks + a 3–5 sentence overview), not free prose
 
 ## Formatting & Writing Rules
 All formatting, wikilink, and vault-tooling rules are in the `obsidian_conventions` skill.

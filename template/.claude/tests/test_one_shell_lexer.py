@@ -16,17 +16,15 @@ sys.path.insert(0, str(HOOKS))
 from _shell_lex import lex, walk  # noqa: E402
 OWNER = "_shell_lex.py"
 # hook name -> why it still parses shell text itself; empty when every hook reads through the lexer. The loss floor
-# (dangerous_shell_guard, kill_guard, _git_commit, _delete_rule, _own_worktree, _shell_writes, _command_text) reads
+# (dangerous_shell_guard, kill_guard, _git_commit, _shell_place) reads
 # only through it; these v1 chain members and helpers were not migrated by the floor port (b2), each named with why.
 ALLOWED: dict[str, str] = {
+    "_hook_entry": "splits a registered hook's own settings command into argv to start it; it judges no tool call",
     "approving_gates": "shlex-splits a gate call to approve it; a v1 approver, not a loss check",
     "compound_cd_approver": "shlex-splits each cd-compound segment; v2 migrated it with its check(payload) form "
                             "(2cacd3e), which v1's main() member does not take",
-    "foreground_wait_guard": "splits commands into stages and wait conditions with re/shlex; v2 migrated it with "
-                             "its check(payload) form (2cacd3e), and b1 merged two callers' contract into v1's",
     "merge_build_check": "splits the configured build command into argv to run it; it judges no tool call",
     "model_ladder_gate": "splits a Bash call at operators to find a dispatch launch (the sidecar dispatch gate)",
-    "running_script_edit_guard": "splits process-table rows and their command lines; v2 migrated it (0c57747)",
 }
 OPERATORS = ("&&", "|", ";")
 
@@ -110,62 +108,44 @@ def test_allow_list_names_live_files_that_still_offend():
         assert not path.exists() or parsers(path.read_text(encoding="utf-8")), f"{name} is clean: drop it from ALLOWED"
 
 
-# bash 5.3 runs `${ cmd; }` and `${| cmd; }` in the current shell. The lexer records each as a Substitution with
-# `current` set, and its body is the text between the opener and the closing brace.
+# bash 5.3 runs `${ cmd; }` and `${| cmd; }` in the current shell. The lexer records each as a Substitution, and its body is the text between the opener and the closing brace.
 CURRENT_BODIES = [
-    ("X=${ cd /; }", [(" cd /; ", True)]),
-    ("echo ${| rm -rf src; }", [(" rm -rf src; ", True)]),
-    ('echo "${ rm -rf src; }"', [(" rm -rf src; ", True)]),
-    ("X=${\n cd /; }", [("\n cd /; ", True)]),
-    ("cat <<EOF\n${ rm -rf src; }\nEOF", [(" rm -rf src; ", True)]),
-    ("echo ${X:-${ rm -rf src; }}", [(" rm -rf src; ", True)]),
-    ("echo ${ echo $(rm x); }", [(" echo $(rm x); ", True)]),
-    ("echo ${ echo \"}\"; }", [(' echo "}"; ', True)]),
+    ("X=${ cd /; }", [" cd /; "]),
+    ("echo ${| rm -rf src; }", [" rm -rf src; "]),
+    ('echo "${ rm -rf src; }"', [" rm -rf src; "]),
+    ("X=${\n cd /; }", ["\n cd /; "]),
+    ("cat <<EOF\n${ rm -rf src; }\nEOF", [" rm -rf src; "]),
+    ("echo ${X:-${ rm -rf src; }}", [" rm -rf src; "]),
+    ("echo ${ echo $(rm x); }", [" echo $(rm x); "]),
+    ("echo ${ echo \"}\"; }", [' echo "}"; ']),
 ]
 # Every other brace stays what it was: a parameter expansion records only the bodies in its words, a brace group is no
 # substitution, and `$( )` stays a body that does not run in the current shell.
 ORDINARY_BRACES = [
     ("echo ${X}", []), ("echo ${X:-y}", []), ("echo ${#X}", []), ("echo ${!X}", []), ("echo ${X/a/b}", []),
     ("echo ${X@Q}", []), ('echo "${X}"', []), ("echo ${}", []), ("echo ${X:- }", []), ("{ echo hi; }", []),
-    ("echo ${X:-$(echo a)}", [("echo a", False)]), ('echo "${X:-$(echo a)}"', [("echo a", False)]),
-    ("echo $(echo a)", [("echo a", False)]), ("echo `echo a`", [("echo a", False)]),
-    ("cat <<EOF\n${X:-$(echo a)}\nEOF", [("echo a", False)]),
+    ("echo ${X:-$(echo a)}", ["echo a"]), ('echo "${X:-$(echo a)}"', ["echo a"]),
+    ("echo $(echo a)", ["echo a"]), ("echo `echo a`", ["echo a"]),
+    ("cat <<EOF\n${X:-$(echo a)}\nEOF", ["echo a"]),
 ]
 
 
 @pytest.mark.parametrize("command, head", [("cat < <(find .)", ["cat"]),
                                            ("while read f; do echo $f; done < <(find .)", ["done"])])
 def test_a_process_substitution_after_a_redirect_is_its_target(command, head):
-    from _shell_lex import parse
     last = lex(command)[-1]
     assert [w.value for w in last.words] == head
     assert [(r.op, r.target and r.target.value) for r in last.redirects] == [("<", "<(find .)")]
     assert [sub.body for sub in last.substitutions] == ["find ."]
-    assert parse(command).tree is not None
 
 
 def _recorded(command):
-    return [(sub.body, sub.current) for segment in lex(command) for sub in segment.substitutions]
+    return [sub.body for segment in lex(command) for sub in segment.substitutions]
 
 
 @pytest.mark.parametrize("command, expected", CURRENT_BODIES + ORDINARY_BRACES)
-def test_the_lexer_records_a_current_shell_body_and_no_other_brace(command, expected):
+def test_the_lexer_records_a_brace_body_and_no_other_brace(command, expected):
     assert _recorded(command) == expected
-
-
-# Each character of a word's value carries how the shell quoted it: `u` unquoted (split, globbed, brace- and
-# tilde-expanded), `d` inside double quotes (expanded, never split), `s` literal (single quotes, `$'...'`, a backslash).
-QUOTING = [
-    ("a", "u"), ('"a b"', "ddd"), ("'$X'", "ss"), ("\\$X", "su"), ('"\\$X"', "sd"), ("$'\\n'", "s"),
-    ('a"$X"b', "uddu"), ("$X", "uu"), ('"$(pwd)"', "dddddd"), ("${X}", "uuuu"), ("~/'a b'", "uusss"),
-    ("$(pwd)/x", "uuuuuuuu"), ('"a\\b"', "ddd"), ("''", ""),
-]
-
-
-@pytest.mark.parametrize("raw, expected", QUOTING)
-def test_each_value_character_carries_its_quoting(raw, expected):
-    word = lex("echo " + raw)[0].words[1]
-    assert (len(word.value), word.quoting) == (len(expected), expected)
 
 
 def test_a_nested_current_shell_body_is_a_body_of_the_one_around_it():
@@ -184,8 +164,7 @@ def test_a_repeated_command_is_lexed_once_and_each_reader_gets_its_own_list(monk
     first = lex(command)
     first.append("edited by its reader")
     assert lex(command) == first[:-1]
-    assert _shell_lex.parse(command) == _shell_lex.parse(command)
-    assert runs == [command, command]  # one lex, one parse
+    assert runs == [command]
     assert lex(_shell_lex.PowerShellText("@'\na\n'@")) != lex("@'\na\n'@")  # the dialect is part of the key
 
 
@@ -198,7 +177,7 @@ def test_a_memoized_segment_is_frozen_against_a_readers_edit():
     with pytest.raises(AttributeError):
         segment.words.append("edited by its reader")
     assert isinstance(lex("cat <<EOF\nbody\nEOF")[0].heredocs, tuple)
-    assert isinstance(_shell_lex.parse("echo ${ echo a; }").segments[0].substitutions, tuple)
+    assert isinstance(lex("echo ${ echo a; }")[0].substitutions, tuple)
 
 
 def test_the_lexer_memo_is_bounded():

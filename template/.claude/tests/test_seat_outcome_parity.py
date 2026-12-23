@@ -217,7 +217,7 @@ def ingress_rows():
         _git(root, "add", "plan.md")
         _git(root, "commit", "-qm", "init")
         env = dict(os.environ, HARNESS_REVIEW_LEDGER=str(root / "ledger.jsonl"),
-                   HARNESS_ESCAPE_LOG=str(root / "escape.jsonl"), HARNESS_REVIEW_SESSIONS=str(tmp / "sessions"))
+                   HARNESS_REVIEW_SESSIONS=str(tmp / "sessions"))
         (root / "roster.json").write_text(json.dumps([{"key": mandate, "mandates": [mandate], "tier": "executor",
                                                        "effort": "high"}]), encoding="utf-8")
         checked = {"toolsUsed": ["Read:plan.md"], "stoppedAt": "nothing-in-scope", "basis": mandate + ": clean",

@@ -1,13 +1,21 @@
-"""A session cut from real artifacts: the 2026-10-18 launches of session 00000000 (transcript lines, fan-out
-inventories, trimmed records, a reaped run's empty record and pid file), rebuilt under a temp root.
+"""A session cut from real artifacts: the 2026-10-18 fan-outs of session 00000000 (inventories, trimmed records and a
+stopped run's empty record), rebuilt under a temp root.
 
-`materialize(root)` writes `<root>/<SESSION_ID>.jsonl`, the out dirs under `<root>/.claude/scratch/`, and returns
-the session path. Every real repo path in the fixtures is rewritten to `root`; relative paths stay as written."""
+`materialize(root)` writes the out dirs under `<root>/.claude/scratch/`, the session's index lines and the stopped run's
+journal by the launcher's own code under `<root>/state`, which it makes this process's hook state, and returns the
+session path. Every real repo path in the fixtures is rewritten to `root`."""
 import json
 import os
 import shutil
+import sys
+import unittest.mock
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "tools"))
+import job_runner  # noqa: E402
+import job_state  # noqa: E402
+
 FIXTURES = os.path.join(HERE, "fixtures", "om_session_pending")
 SESSION_ID = "00000000-0000-4000-8000-000000000117"
 REAL_REPO = "C:/Users/dev/proj"
@@ -39,6 +47,16 @@ def record_path(root, name, label):
     return os.path.join(out_dir(root, name), label + ".record.json")
 
 
+def gatefix(root):
+    """The journal writer of the stopped run."""
+    return job_runner.Files(SimpleNamespace(record=record_path(root, "exec_out", "exec-gatefix"), label="exec-gatefix",
+                                            launch_id=GATEFIX_LAUNCH, parent_session=SESSION_ID))
+
+
+def start_gatefix(root, pid):
+    gatefix(root).started(pid)
+
+
 def materialize(root):
     for name in OUT_DIRS:
         target = out_dir(root, name)
@@ -52,10 +70,15 @@ def materialize(root):
                     json.dump(data, fh)
             else:
                 shutil.copyfile(source, os.path.join(target, entry))
-    with open(os.path.join(FIXTURES, "transcript.jsonl"), encoding="utf-8") as src, \
-            open(os.path.join(root, SESSION_ID + ".jsonl"), "w", encoding="utf-8", newline="\n") as dst:
-        for line in src:
-            dst.write(json.dumps(_swap(json.loads(line), root)) + "\n")
+    os.environ["HARNESS_HOOK_STATE_DIR"] = os.path.join(root, "state")
+    with unittest.mock.patch.object(job_state.time, "time", lambda: 1.0):  # every line is older than its record
+        for name in OUT_DIRS:
+            for path in job_state.inventories(out_dir(root, name)):
+                with open(path, encoding="utf-8") as fh:
+                    for job in json.load(fh)["jobs"]:
+                        job_state.open_run(SESSION_ID, job["launchId"], job["recordPath"], label=job["label"])
+    start_gatefix(root, 99999999)
+    open(os.path.join(root, SESSION_ID + ".jsonl"), "w").close()
     session = os.path.join(root, SESSION_ID)
     os.makedirs(os.path.join(session, "workflows"))
     return session

@@ -31,7 +31,7 @@ the record (the probe archive moved it) resumes the work instead of meeting exit
 row without `exitCode` never matches `finished`.
 
 The decision rests on the ledger's recorded rows and the key, never on a reason a caller writes. Caller:
-scripts/lib/sidecar_common.sh sc_gate_repay, which refuses a launch with exit 15.
+tools/job_runner.py `refuse_repaid`, which refuses a launch with exit 15.
 """
 import argparse
 import datetime

@@ -9,7 +9,6 @@ still refuses.
 
 Run: python3 .claude/tests/test_sidecar_fanout_hold.py
 """
-import json
 import sys
 import tempfile
 import unittest
@@ -100,58 +99,6 @@ class SpentShare(unittest.TestCase):
     def test_the_spent_share_and_the_reset_share_compose(self):
         # 30 minutes in, 30 ahead; the window resets in 15 minutes: a quarter of the hour-long job lands here.
         self.assertEqual(holds(row(9.0, resets_in=HOUR / 4), [running(30)])[2], 0.75)
-
-
-class LiveStart(unittest.TestCase):
-    def test_a_live_launcher_carries_the_time_its_process_began(self):
-        import datetime
-        began = datetime.datetime(2026, 11, 15, 9, 0, 3)
-        table = {1: {'pid': 1, 'ppid': 1, 'name': 'bash.exe', 'start': '2026-11-15 09:00:03', 'cmd': (
-            '"C:\\Program Files\\Git\\bin\\bash.exe" .claude/scripts/anthropic_sidecar.sh -m h-exec -f /p/a.md '
-            '-l a -X -R /o/a.record.json')},
-            2: {'pid': 2, 'ppid': 1, 'name': 'bash.exe', 'start': '2026-11-15 09:00:09', 'cmd': (
-                '"C:\\Program Files\\Git\\bin\\bash.exe" /tmp/sidecar-snapshots/anthropic_sidecar.sh.7.sh -m h-exec '
-                '-f /p/a.md -l a -X -R /o/a.record.json')}}
-        load = sf.live_plan_load(table, DATA)
-        self.assertEqual(len(load['anthropic']), 1)
-        self.assertEqual(load['anthropic'][0].started, began.timestamp())
-
-    def test_a_launcher_whose_start_is_unreadable_has_none(self):
-        table = {1: {'pid': 1, 'ppid': 1, 'name': 'bash.exe', 'start': '', 'cmd': (
-            '"C:\\Program Files\\Git\\bin\\bash.exe" .claude/scripts/anthropic_sidecar.sh -m h-exec -f /p/a.md '
-            '-l a -X -R /o/a.record.json')}}
-        self.assertIsNone(sf.live_plan_load(table, DATA)['anthropic'][0].started)
-
-
-class FinishedJob(unittest.TestCase):
-    """A launcher process can outlive the job it ran (cleanup after the end): its record's journal says so."""
-
-    def setUp(self):
-        self.dir = Path(tempfile.mkdtemp(prefix='sf_hold_'))
-
-    def table(self, record):
-        cmd = ('"C:\\Program Files\\Git\\bin\\bash.exe" .claude/scripts/anthropic_sidecar.sh -m h-exec -f /p/a.md '
-               '-l a -X -R %s' % record)
-        return {1: {'pid': 1, 'ppid': 1, 'name': 'bash.exe', 'start': '2026-11-15 09:00:03', 'cmd': cmd}}
-
-    def journal(self, *events):
-        record = self.dir / 'a.record.json'
-        record.with_name(record.name + '.journal.jsonl').write_text(
-            ''.join(json.dumps({'ts': '2026-11-15T15:00:00Z', 'event': event, 'code': 0}) + '\n' for event in events),
-            encoding='utf-8')
-        return str(record)
-
-    def test_a_launcher_whose_record_has_ended_is_not_load(self):
-        self.assertEqual(sf.live_plan_load(self.table(self.journal('started', 'ended')), DATA), {})
-
-    def test_a_running_launcher_is_load(self):
-        self.assertEqual(len(sf.live_plan_load(self.table(self.journal('started')), DATA)['anthropic']), 1)
-
-    def test_a_relaunch_after_an_end_is_load(self):
-        self.assertEqual(len(sf.live_plan_load(self.table(self.journal('started', 'ended', 'started')), DATA)['anthropic']), 1)
-
-    def test_a_record_with_no_journal_is_load(self):
-        self.assertEqual(len(sf.live_plan_load(self.table(str(self.dir / 'none.record.json')), DATA)['anthropic']), 1)
 
 
 class Span(unittest.TestCase):

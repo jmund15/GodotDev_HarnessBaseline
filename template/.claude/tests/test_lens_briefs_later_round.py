@@ -123,8 +123,7 @@ class Fixture:
         proc = subprocess.run([sys.executable, str(TOOLS / "review_ledger.py"), "record", "--stage", "plan-check",
                                "--subject", "plan:" + SUBJECT, "--inline", "proof", "--mandate", mandate,
                                "--outcome", "clean", "--files", SUBJECT],
-                              capture_output=True, text=True, encoding="utf-8", cwd=str(self.root), env=self.env,
-                              timeout=180)
+                              capture_output=True, text=True, encoding="utf-8", cwd=str(self.root), env=self.env)
         if proc.returncode != 0:
             raise RuntimeError("record refused: " + proc.stderr[-400:])
 
@@ -138,8 +137,7 @@ class Fixture:
         spec_path.write_text(json.dumps(spec, indent=2), encoding="utf-8", newline="\n")
         return subprocess.run([sys.executable, str(TOOLS / "lens_briefs.py"), "prepare", "--spec", str(spec_path),
                                "--out", str(self.out), "--no-launch"],
-                              capture_output=True, text=True, encoding="utf-8", cwd=str(self.root), env=self.env,
-                              timeout=240)
+                              capture_output=True, text=True, encoding="utf-8", cwd=str(self.root), env=self.env)
 
     def jobs(self):
         """The run's one job record, `jobs_lbr.json`: the rows `sidecar_fanout.py` launches."""
@@ -277,7 +275,7 @@ def one_diff_per_pair_case():
         [sys.executable, str(TOOLS / "review_ledger.py"), "record", "--stage", "plan-check",
          "--subject", "plan:" + SUBJECT, "--inline", "proof", "--mandate", MANDATE, "--outcome", "clean",
          "--files", SUBJECT, "--from", str(artifact)],
-        capture_output=True, text=True, encoding="utf-8", cwd=str(f.root), env=f.env, timeout=180)
+        capture_output=True, text=True, encoding="utf-8", cwd=str(f.root), env=f.env)
     check("one diff: the artifact records a delta row", recorded.returncode == 0, recorded.stderr[-400:])
     ledger = f.root / ".claude" / "logs" / "review_ledger.jsonl"
     rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()] \

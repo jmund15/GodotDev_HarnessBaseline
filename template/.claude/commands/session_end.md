@@ -13,7 +13,7 @@ Resolve every collected choice before Phase 7. Apply your recommendation to a re
 
 ## Phase classes
 
-Some phases protect what lands and what the next session or the ladder reads, so they have no switch: Phase 0 (digest), Phase 3.6 (dispatch ratings), Phase 5 (regression gate), Phase 6's re-gate of the items this session added and Phase 7 (commit, push and the state file). Skipping one would land unreviewed or unverified work, or lose what a later reader needs. The owner may switch off the rest: `--no-audit` (Phase 1), `--no-autolearn` (Phase 2), `--no-sync` (4), `--no-roadmap` (5.4 and 5.5), `--no-prune` (5.6) and `--no-worklog-completion` (Phase 6's completion half). Only the owner's words switch a phase off: a session never passes a switch on its own initiative, because a close that drops its own phases is how the audit once stopped running. `--no-audit` lands the session's work unreviewed, so the owner types it for each close it applies to; its receipt reads `skipped` with the owner's quote, and the close report names the scope that went unreviewed.
+Some phases protect what lands and what the next session or the ladder reads, so they have no switch: Phase 0 (digest), Phase 3.6 (dispatch record), Phase 5 (regression gate), Phase 6's re-gate of the items this session added and Phase 7 (commit, push and the state file). Skipping one would land unreviewed or unverified work, or lose what a later reader needs. The owner may switch off the rest: `--no-audit` (Phase 1), `--no-autolearn` (Phase 2), `--no-sync` (4), `--no-roadmap` (5.4 and 5.5), `--no-prune` (5.6) and `--no-worklog-completion` (Phase 6's completion half). Only the owner's words switch a phase off: a session never passes a switch on its own initiative, because a close that drops its own phases is how the audit once stopped running. `--no-audit` lands the session's work unreviewed, so the owner types it for each close it applies to; its receipt reads `skipped` with the owner's quote, and the close report names the scope that went unreviewed.
 
 After Phase 0, run one call: `python3 .claude/tools/session_end_check.py --session <id> --plan`, adding `--no <switch>` for each switch the owner typed and `--quote "<the owner's words that asked>"`. It evaluates every gated predicate, writes `.claude/scratch/session_end/<sid>/plan.json`, records each false-predicate skip and each owner skip (with the owner turn that holds the quote), and prints which phases run. A `true` or `null` predicate runs the phase; null (an input the predicate could not read) never skips. Every other phase runs. It refuses the whole call, recording nothing, for a switch on a phase that always runs (`--no-commit` and the rest), a quote no owner turn holds, or a delegate caller; report a refused switch and its reason in the close report. Every later check, `--resume` included, re-evaluates a false-predicate skip: when the predicate now reads true or null, the receipt shows `stale-skip` and the phase runs.
 
@@ -21,7 +21,7 @@ After Phase 0, run one call: `python3 .claude/tools/session_end_check.py --sessi
 
 Run `python3 .claude/tools/session_digest.py --prompt-tail session_end`. Check the header's session identity; if it names a different session, run `python3 .claude/tools/session_digest.py --list 20`, identify this transcript, and rerun with `--session <exact-session-id>`. The command writes the complete JSON plus a compact evidence index, then prints a bounded digest and, when one exists, the session's active task record (`tools/task_record.py`). Keep both artifacts on disk.
 
-Use the bounded digest to identify requirements. Account for every user requirement: page through the prompt rows with `session_digest.py --digest-file logs/session_digest_<sid8>.json --evidence-page prompts --page <N>`. Each response states the final page, so omitted rows cannot look complete. Fetch any full row with the same command plus `--select <U-id>`; repeat `--select` for a small batch. Record accounted and unresolved counts. Missing scan coverage stays unknown. Never load the complete JSON or index wholesale into model context. Friction rows are Phase 2's: the autolearn analyst dispositions each one.
+Use the bounded digest to identify requirements. Account for every user requirement: page through the prompt rows with `session_digest.py --digest-file logs/session_digest_<sid8>.json --evidence-page prompts --page <N>`. Each response states the final page, so omitted rows cannot look complete. Fetch any full row with the same command plus `--select <U-id>`; repeat `--select` for a small batch. Missing scan coverage stays unknown. Never load the complete JSON or index wholesale into model context. Friction rows are Phase 2's: the autolearn analyst dispositions each one.
 
 Run `session_end_check.py --session <id> --resume`. Its observations distinguish access, invocation and receipt status. Resume at the first missing or stale phase only if this session previously started closeout; otherwise run all phases. A stale receipt names the fact that staled it; redo that phase.
 
@@ -39,18 +39,14 @@ Record Phase 1, retaining the scope, the sizing and its lookup output, and the a
 
 ## Phase 2: Autolearn
 
-Run `/autolearn` with the bounded Phase 0 digest, its index counts, selected decisive rows, and Phase 1 results. Preserve its full procedure. Every friction ID must have a disposition.
+Run `/autolearn` with the bounded Phase 0 digest, selected decisive rows, and Phase 1 results. Preserve its full procedure. Every friction row gets a ruling.
 
 ## Phase 3.6: Orchestration Metrics
 
-Four commands close the ratings; `/orchestration_metrics` §Incremental rating holds the rating forms and its Stop-gate the benchmark rule.
+Two commands record the session's dispatches; `/orchestration_metrics` §Stop-gate holds the benchmark rule.
 
-1. `python3 .claude/tools/orchestration_metrics.py --pending` lists the session's unrated dispatches.
-2. `--rate` or one `--rate-batch` call for each result not accepted as-is, then `--accept-rest`.
-3. `--ignore-run <runId> --reason "<benchmark name>"` for each benchmark, probe or calibration run of this session. This precedes step 4, because an archived run can no longer be ignored.
-4. `python3 .claude/tools/orchestration_metrics.py --archive`, its output saved to `.claude/scratch/session_end/<sid>/orchestration_metrics.txt`. The output is a receipt: refusals, model mismatches, rejected ratings and the archived count. A generated native/sidecar archive is completed; a checked `No Workflow runs found` with no attributable sidecar rows is skipped; synthetic-only rows remain a completed scoped archive; collector refusal, missing transcripts, or errors are blocked. The per-effort roll-up is `python3 .claude/tools/metrics_report.py --session <sid>`.
-
-Session close never guesses from memory.
+1. `python3 .claude/tools/orchestration_metrics.py --ignore-run <runId> --reason "<benchmark name>"` for each benchmark, probe or calibration run of this session. This precedes step 2, because an archived run can no longer be ignored.
+2. `python3 .claude/tools/orchestration_metrics.py --archive`, its output saved to `.claude/scratch/session_end/<sid>/orchestration_metrics.txt`. The output is a receipt: refusals, model mismatches and the archived count. A generated native/sidecar archive is completed; a checked `No Workflow runs found` with no attributable sidecar rows is skipped; synthetic-only rows remain a completed scoped archive; collector refusal, missing transcripts, or errors are blocked. The per-effort roll-up is `python3 .claude/tools/metrics_report.py --session <sid>`.
 
 Keep model provenance, cost units and currencies separate. Do not change ladder pins at session close.
 
@@ -60,7 +56,7 @@ Gate: the plan's sync-subsystems row; the coding layer's subsystem-registry sync
 
 ## Phase 5: Regression Gate
 
-Gate: the plan's regression-gate row. Run the check the project's gate cadence names for a drive close (`change_control` §Gate cadence owns the cadence, including the full gate the main check runs after the land); a project whose cadence names none records `[—]`. Red → fix and verify before commit. Capture actual pass/fail counts and the precommit checklist. Meta-only work skips this code gate; harness changes instead require the harness gate at Phase 7a. Do not run the application merely to validate harness prose or Python.
+Gate: the plan's regression-gate row. Run the check the project's gate cadence names for a drive close (`change_control` §Gate cadence owns the cadence, including the full gate the main check runs after the land); a project whose cadence names none records `[—]`. Red → fix and verify before commit. Capture actual pass/fail counts and the precommit checklist. Meta-only work skips this code gate; the main check proves harness changes, or Phase 7a's range run where none is declared. Do not run the application merely to validate harness prose or Python.
 
 ## Phase 5.4: Roadmap Atlas
 
@@ -76,7 +72,7 @@ Complete Part → run the roadmap-update command, then archive the completed pla
 
 ## Phase 5.6: Harness Prune
 
-Gate: the plan's `harness_prune` row, which runs the phase only when the live plans or the scratch entries reach the thresholds `close_predicates.py` `PRUNE_LIVE_PLANS` and `PRUNE_SCRATCH_ENTRIES` set; below them the close skips it and `/harness_prune` runs on demand. Invoke `/harness_prune`. Require its `.claude/scratch/harness_prune_<sid8>.md` artifact with `### Plans`, `### Worktrees`, `### Scratch` and `### Census`. Record `harness_prune` completed only when its Plans, Worktrees, Scratch and Census sections finish; a worktree-prune, scratch or census failure records blocked with the same artifact.
+Gate: the plan's `harness_prune` row, which runs the phase only when the live plans or the scratch entries reach the thresholds `close_predicates.py` `PRUNE_LIVE_PLANS` and `PRUNE_SCRATCH_ENTRIES` set; below them the close skips it and `/harness_prune` runs on demand. Invoke `/harness_prune`. Require its `.claude/scratch/harness_prune_<sid8>.md` artifact with `### Plans`, `### Worktrees` and `### Scratch`. Record `harness_prune` completed only when its Plans, Worktrees and Scratch sections finish; a worktree-prune or scratch failure records blocked with the same artifact.
 
 ## Phase 6: Worklog Sweep
 
@@ -90,16 +86,15 @@ Then run `worklog_reference` §Do-now gate again over each open item this sessio
 
 Run `python3 .claude/tools/adaptation.py run index_prebuild`, so generated files commit current.
 
-Use the regression gate's checklist for code work; for meta-only work, assemble the same applicable audit, scope, ownership and verification items without inventing code-test results.
+State the applicable audit, scope, ownership and verification results, plus the gate's `VERDICT=` line when one ran over this tree, without inventing code-test results.
 
 Run `python3 .claude/tools/session_end_check.py --session <id> --stage precommit`. This excludes the future commit phase. Fix missing or stale evidence before committing.
 
-Commit the session's categories locally. With a land runner (`/commit_push` step 6), go to 7b: a land runs no close
+Commit the session's categories locally. With a land runner (`/commit_push` step 6), go to 7b: a land runs no local proof run
 (`reference/rules/harness_land_and_close.md` §Land and main check). Otherwise, when another session is open in this checkout
-(`ListAgents`) and the owner's words did not ask for this push, skip 7b's push: leave it, with its close over every
-session's commits, to the last session out, and record Phase 7 `skipped`; the close check accepts that skip only
-while the unpushed range holds another session's commits. Otherwise start `python3 .claude/scripts/harness_tests.py --close`
-in the background and retain its result for 7b. `rules/harness_tooling.md` owns close coverage.
+(`ListAgents`) and the owner's words did not ask for this push, skip 7b's push: leave it to the last session out, and
+record Phase 7 `skipped`; the close check accepts that skip only while the unpushed range holds another session's commits.
+Otherwise, where no `main_check` is declared, run `python3 .claude/scripts/harness_tests.py --range <upstream>..HEAD` before 7b pushes.
 
 ### 7b. Commit and push
 

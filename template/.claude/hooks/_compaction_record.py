@@ -12,9 +12,6 @@ copy the client cut ends with a notice containing TRUNCATION_NOTICE. The attachm
 so a copy can be whole and stale after the skill's file changed on disk. Only a whole copy whose body still
 matches the skill's `SKILL.md` puts the skill back in the main thread's context; a subagent's context is never
 this attachment.
-
-A dispatch is a main-thread Workflow call or a Bash call that `sidecar_dispatch_context` reads as a sidecar or
-fan-out launch: the calls `model_ladder_gate.doctrine_check` gates.
 """
 import hashlib
 import json
@@ -36,7 +33,6 @@ _BASE_LINE = re.compile(r"\ABase directory for this skill:[^\n]*\n+")
 _FRONTMATTER = re.compile(r"\A---\r?\n.*?\r?\n---\r?\n", re.S)
 # The client appends a skill's invocation arguments after the body; they are the caller's text, not SKILL.md.
 _ARGUMENTS = re.compile(r"\n\n+ARGUMENTS: .*", re.S)
-_launch_checks = []
 
 
 def skill_body(text):
@@ -76,7 +72,7 @@ def skill_file_digest(name, root):
 
 
 def _initial():
-    return {"count": 0, "times": [], "settled": True, "attached": False, "whole": {}, "dispatches": 0}
+    return {"count": 0, "times": [], "settled": True, "attached": False, "whole": {}}
 
 
 def _bare(name):
@@ -88,34 +84,11 @@ def _whole(skill):
     return isinstance(content, str) and TRUNCATION_NOTICE not in content.rstrip()[-_NOTICE_TAIL_CHARS:]
 
 
-def _is_launch(command):
-    if not _launch_checks:
-        import sidecar_dispatch_context as sdc
-        _launch_checks.extend((sdc.sidecar_launch, sdc.fanout_launch))
-    return any(check(command) for check in _launch_checks)
-
-
-def _dispatches(entry):
-    content = (entry.get("message") or {}).get("content")
-    count = 0
-    for block in content if isinstance(content, list) else ():
-        if not isinstance(block, dict) or block.get("type") != "tool_use":
-            continue
-        if block.get("name") == "Workflow":
-            count += 1
-        elif block.get("name") == "Bash":
-            command = (block.get("input") or {}).get("command")
-            if isinstance(command, str) and ("sidecar" in command) and _is_launch(command):
-                count += 1
-    return count
-
-
 def _feed(state, _index, line):
     boundary = "compact_boundary" in line
     attachment = "invoked_skills" in line
     hook = not state["settled"] and "SessionStart" in line and "hook_" in line
-    assistant = '"assistant"' in line and ((not state["settled"]) or ("tool_use" in line and (
-        '"Workflow"' in line or "sidecar" in line)))
+    assistant = not state["settled"] and '"assistant"' in line
     if not (boundary or attachment or hook or assistant):
         return
     try:
@@ -145,13 +118,11 @@ def _feed(state, _index, line):
         return
     if entry.get("type") == "assistant":
         state["settled"] = True
-        state["dispatches"] += _dispatches(entry)
 
 
 SCANNER = _transcript_scan.Scanner(
     "compaction_record", _initial, _feed,
-    sources=(os.path.abspath(__file__), os.path.join(HERE, "sidecar_dispatch_context.py"),
-             os.path.join(TOOLS, "sidecar_argv.py")))
+    sources=(os.path.abspath(__file__),))
 
 
 def record(transcript_path):
@@ -167,15 +138,14 @@ def _epoch(stamp):
 
 
 def position(transcript_path):
-    """(ordinal of the compaction in progress or just written, the previous boundary's timestamp or None,
-    main-thread dispatches recorded)."""
+    """(ordinal of the compaction in progress or just written, the previous boundary's timestamp or None)."""
     state = record(transcript_path)
     count, times = state["count"], state["times"]
     if count == 0:
-        return 1, None, state["dispatches"]
+        return 1, None
     if state["settled"]:
-        return count + 1, times[-1], state["dispatches"]
-    return count, (times[-2] if len(times) > 1 else None), state["dispatches"]
+        return count + 1, times[-1]
+    return count, (times[-2] if len(times) > 1 else None)
 
 
 def reattached_whole(transcript_path, after_epoch=None):

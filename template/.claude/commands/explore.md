@@ -58,7 +58,7 @@ A seat's `rows` lists every row that meets its bar, each with its effort (`orche
 python3 .claude/tools/lens_briefs.py prepare --spec <run dir>/spec.json --out <run dir>
 ```
 
-`prepare` launches the lenses (`reference/sidecar_dispatch.md` owns the recipe). The fan-out prints one `NATIVE` line holding the `Workflow` call for the lenses it placed on the session's own plan, and hands the rest to its driver; issue the call and keep its `transcriptDir`. Never pass `name`: a named call can run a cached older engine. The session watcher (`reference/sidecar_dispatch.md` step 6) wakes you when the sidecar lenses end. Once every lens has ended, one call consolidates both kinds the same way:
+`prepare` launches the lenses and waits for them, so run it with `run_in_background` and `timeout` 7200000 (`reference/sidecar_dispatch.md` owns the recipe). The fan-out prints one `NATIVE` line holding the `Workflow` call for the lenses it placed on the session's own plan, and hands the rest to its driver; issue the call and keep its `transcriptDir`. Never pass `name`: a named call can run a cached older engine. The wait (`reference/sidecar_dispatch.md` step 6) wakes you when the sidecar lenses end. Once every lens has ended, one call consolidates both kinds the same way:
 
 ```bash
 python3 .claude/tools/explore_result.py <run dir>/jobs_explore.json [--workflow-dir <transcriptDir> ...]

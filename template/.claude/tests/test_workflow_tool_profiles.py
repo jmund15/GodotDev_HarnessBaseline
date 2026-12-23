@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
-"""Proof of the native-side tool profile: declared, injected, denied and displayed.
+"""Proof of the native-side tool profile: declared, injected and denied.
 
-  1. a declared job's profile reaches the launch table WITH its delta — the fixture that used to
-     show the job and say nothing about its tools;
-  2. a call that declares nothing produces no line, and one whose profile cannot be read says
-     `unknown` rather than being read as a default kind;
-  3. a standalone Agent's `TOOL-PROFILE:` prompt header is honoured, and an unusable one refuses
-     the launch before any agent starts;
-  4. a sidecar Bash command's `-G`/`-t` resolve through the SAME resolver, marked strict;
+  1. a declared job's profile resolves with its delta;
+  2. a job that declares nothing has no request, never a default kind;
+  4. a sidecar's `-G`/`-t` resolve through the SAME resolver, marked strict;
   5. `tools.add`/`tools.remove` reach the launcher as the one signed `-t` grammar;
   6. a row's `agentType` rides in the resolved profile, and `agents --check` fails when the
      generated `.claude/agents/` files drift from the table;
-  7. the `agent-type` enforcement label is accepted and rendered.
+  7. the `agent-type` enforcement label is accepted.
 
 Native rows default to `inherited`: the Workflow/Agent runtime restricts no per-child MCP, so the
 profile recorded is the caller's REQUEST with its effective MCP unknown. Only an engine that
@@ -34,7 +30,6 @@ _mcp_plant.plant()
 sys.path.insert(0, os.path.join(CLAUDE, "hooks"))
 sys.path.insert(0, os.path.join(CLAUDE, "tools"))
 import _dispatch_pins as dp  # noqa: E402
-import dispatch_table  # noqa: E402
 import sidecar_fanout  # noqa: E402
 import workflow_provider_guard as guard  # noqa: E402
 
@@ -79,77 +74,30 @@ DELTA_JOB = {"label": "k3", "model": "sonnet", "effort": "low", "kind": "reviewe
              "tools": {"add": ["mcp:godot"], "remove": []}}
 PLAIN_JOB = {"label": "k2", "model": "sonnet", "effort": "low"}
 
-# ---- 1. a declared profile reaches the table, with its delta
-lines = dispatch_table._profile_lines(workflow([REVIEW_JOB, PLAIN_JOB]))
-check("one declared job produces one profile line", 1, len(lines))
-check("the line names the job's label", "  tools k1:" in lines[0], True)
-check("the line names the kind", " reviewer " in lines[0] + " ", True)
-check("the line states inherited, not strict", "inherited (MCP not restricted)" in lines[0], True)
-check("the line shows the resolved server set",
-      "semantic-search,ai-worker,git" in lines[0], True)
-check("the line shows the built-ins", "Read,Glob,Grep" in lines[0], True)
-check("a job that declares nothing is not given a line", 1, lines.count(lines[0]))
-_delta_line = dispatch_table._profile_lines(workflow([DELTA_JOB]))[0]
-check("a native delta with no covering agent file shows as unresolved, naming the missing file", True,
-      _delta_line.startswith("  tools k3: unresolved") and "no covering agent file" in _delta_line)
+# ---- 1. a declared job's profile resolves, alone, and a job that declares none has none
 
-# ---- 1b. one unresolvable job must not erase the jobs beside it
-BAD_JOB = {"label": "b1", "model": "sonnet", "effort": "low", "kind": "reviewer",
-           "tools": {"add": ["mcp:nosuch"], "remove": []}}
-mixed = dispatch_table._profile_lines(workflow([REVIEW_JOB, BAD_JOB]))
-check("every declared job keeps its line", 2, len(mixed))
-check("the unresolvable job names its own reason, not the call's",
-      True, mixed[1].startswith("  tools b1: unresolved") and "nosuch" in mixed[1])
-check("a header may carry tools.base too", ["Read", "Glob", "Grep"],
-      dp.agent_profile_request({"prompt": 'TOOL-PROFILE: {"kind":"scout","base":["Read","Glob","Grep"]}'
-                                })["baseBuiltins"])
 
-# ---- 2. nothing declared is not the default
+def resolved(job):
+    return dp.resolve_request(dp.profile_request(job))
+
+
+_review = resolved(REVIEW_JOB)
+check("a native profile restricts no MCP server", "inherited", _review["enforcement"])
+check("the profile holds the resolved servers and built-ins", True,
+      {"semantic-search", "git"} <= set(_review["mcpServers"]) and {"Read", "Glob", "Grep"} <= set(_review["builtins"]))
+raises("a native delta with no covering agent file names the missing file", "no covering agent file", lambda: resolved(DELTA_JOB))
+raises("an unknown server is named", "nosuch", lambda: resolved(dict(DELTA_JOB, tools={"add": ["mcp:nosuch"], "remove": []})))
 check("an undeclared job has no request", None, dp.profile_request(PLAIN_JOB))
-check("a call with no declared profile prints no line", [], dispatch_table._profile_lines(workflow([PLAIN_JOB])))
-check("an unreadable profile says unknown", "  tools k9: unknown (no profile declared)",
-      dp.undeclared_profile("k9"))
 check("a whole kind vector resolves through the same resolver",
       ["Read", "Glob", "Grep", "Edit", "Write", "Bash"],
       dp.resolve_request({"kind": "author"})["builtins"])
 raises("an absent kind is refused, not defaulted", "kind",
        lambda: dp.resolve_request({"kind": None, "add": [], "remove": []}))
 
-# ---- 3. the Agent header
-AGENT = {"tool_name": "Agent", "tool_input": {"description": "lens-a", "prompt": "go\n"
-         'TOOL-PROFILE: {"kind":"reviewer","add":[],"remove":[]}\nmore'}}
-check("a valid header resolves", "reviewer", dp.agent_profile_request(AGENT["tool_input"])["kind"])
-check("a valid header reaches the table", True, "  tools lens-a:" in
-      "".join(dispatch_table._profile_lines(AGENT)))
-check("a header delta with no covering agent file shows as unreadable, naming the missing file", True,
-      "no covering agent file" in "".join(dispatch_table._profile_lines(
-          {"tool_name": "Agent", "tool_input": {"description": "lens-b", "prompt":
-           'TOOL-PROFILE: {"kind":"reviewer","add":[],"remove":["mcp:ai-worker"]}'}})))
-check("an absent header is no request", None,
-      dp.agent_profile_request({"prompt": "no header here"}))
-raises("a malformed header", "not JSON",
-       lambda: dp.agent_profile_request({"prompt": "TOOL-PROFILE: {oops}"}))
-raises("a header naming nothing", "names no kind",
-       lambda: dp.agent_profile_request({"prompt": 'TOOL-PROFILE: {"kind":"","add":[],"remove":[]}'}))
-check("a header with an unregistered server is refused", True, "not registered" in
-      (guard.tool_profile_refusal(
-           {"tool_name": "Agent",
-            "tool_input": {"description": "x",
-                           "prompt": 'TOOL-PROFILE: {"kind":"scout","add":["mcp:nosuch"],"remove":[]}'}})
-       or ""))
-check("a header removing what the kind lacks is refused", True, "does not carry" in
-      (guard.tool_profile_refusal(
-           {"tool_name": "Agent",
-            "tool_input": {"description": "x",
-                           "prompt": 'TOOL-PROFILE: {"kind":"scout","add":[],"remove":["mcp:godot"]}'}})
-       or ""))
-
 # ---- 4. the guard's deny and injection
 check("a valid call is not refused", None, guard.tool_profile_refusal(workflow([REVIEW_JOB])))
 check("a dispatch.js job naming no kind is refused", True,
       "names no kind" in (guard.tool_profile_refusal(workflow([PLAIN_JOB])) or ""))
-check("a header carrying a delta and no kind is refused", True, "kind" in (guard.tool_profile_refusal(
-    {"tool_name": "Agent", "tool_input": {"description": "x", "prompt": 'TOOL-PROFILE: {"add":["Bash"]}'}}) or ""))
 check("an invalid delta is refused before any agent call",
       True, bool(guard.tool_profile_refusal(workflow([{"label": "k3", "model": "sonnet",
                                                        "kind": "reviewer",
@@ -216,38 +164,34 @@ check("the injected profile keeps its registrations",
       args["__toolProfiles"]["k1"]["mcpRegistrations"]["semantic-search"])
 check("the call carries its kind's row and the engine's verifier profile", ["k1", "verify"], sorted(args["__toolProfiles"]))
 
-# ---- 5. a sidecar command's -G/-t resolve through the same resolver
-bash = {"tool_name": "Bash",
-        "tool_input": {"command": 'bash .claude/scripts/anthropic_sidecar.sh -m haiku '
-                                  '-l side-1 -G scout -t "+mcp:godot"'}}
-sided = dispatch_table._profile_lines(bash)
-check("a sidecar row produces a profile line", 1, len(sided))
-check("the sidecar line is strict, not inherited", True, " strict " in sided[0])
-check("the sidecar line shows its delta", "+mcp:godot" in sided[0], True)
-check("the sidecar line names the label from -l", "  tools side-1:" in sided[0], True)
-check("a sidecar command with no -G/-t prints nothing", [],
-      dispatch_table._profile_lines({"tool_name": "Bash", "tool_input": {"command": "bash x.sh -m haiku"}}))
-check("an absolute -t list is refused: a kind takes a signed delta only", True, "absolute tool list" in
-      dispatch_table._profile_lines(
-          {"tool_name": "Bash",
-           "tool_input": {"command": 'bash .claude/scripts/deepseek_sidecar.sh -G scout -t "Read,Glob,Grep"'}})[0])
+# ---- 5. a sidecar's -G/-t resolve through the same resolver
+_side = dp.resolve_request({"kind": "scout", "toolsCsv": "+mcp:godot"}, enforcement=dp.STRICT, route="launcher")
+check("a sidecar's profile is strict and carries its delta", ("strict", True), (_side["enforcement"], "godot" in _side["mcpServers"]))
+raises("an absolute -t list is refused: a kind takes a signed delta only", "absolute tool list",
+       lambda: dp.resolve_request({"kind": "scout", "toolsCsv": "Read,Glob,Grep"}, enforcement=dp.STRICT, route="launcher"))
 
 # ---- 6. a fan-out job's delta becomes the one signed -t grammar
-check("the signed csv", "+Bash,-mcp:ai-worker",
-      sidecar_fanout.tool_profiles.signed_csv(["Bash"], ["mcp:ai-worker"]))
+check("the signed csv", "+Bash,-mcp:git",
+      sidecar_fanout.tool_profiles.signed_csv(["Bash"], ["mcp:git"]))
 import tempfile  # noqa: E402
+import model_registry  # noqa: E402
+from _capacity_fixtures import write_capacity_cache  # noqa: E402
+# A plan job asks whether its plan may take it: a planted meter, never this machine's login.
+os.environ["PROVIDER_CAPACITY_CACHE"] = os.path.join(tempfile.mkdtemp(), "capacity.json")
+os.environ["SIDECAR_EXHAUSTED_DIR"] = tempfile.mkdtemp()
+write_capacity_cache(os.environ["PROVIDER_CAPACITY_CACHE"], model_registry.load())
 prompt = os.path.join(tempfile.mkdtemp(), "p.md")
 open(prompt, "w").write("brief\n")
 job = {"label": "j1", "alias": "haiku", "kind": "scout", "promptFile": prompt, "plan": "anthropic",
-       "tools": {"add": ["Bash"], "remove": ["mcp:ai-worker"]}}
-_label, argv, _out = sidecar_fanout.plan_job(job, None, tempfile.mkdtemp(), authorize=False)
-check("the delta reaches the launcher as -t", "+Bash,-mcp:ai-worker", argv[argv.index("-t") + 1])
+       "tools": {"add": ["Bash"], "remove": ["mcp:git"]}}
+_label, argv, _out = sidecar_fanout.plan_job(job, None, tempfile.mkdtemp())
+check("the delta reaches the launcher as -t", "+Bash,-mcp:git", argv[argv.index("-t") + 1])
 raises("an absolute tools csv beside a delta", "cannot be combined",
        lambda: sidecar_fanout.plan_job({"label": "j2", "alias": "haiku", "kind": "scout", "promptFile": prompt,
                                         "plan": "anthropic",
                                         "toolsCsv": "Read,Glob,Grep",
                                         "tools": {"add": ["Bash"]}}, os.environ.get("SC_JOBS"),
-                                       tempfile.mkdtemp(), authorize=False))
+                                       tempfile.mkdtemp()))
 
 # ---- 7. nothing falls to a default: the retired default rows are gone
 check("the hook carries no profile defaults injection", False, hasattr(dp, "profile_defaults"))
@@ -257,12 +201,6 @@ check("the Workflow injection carries no __toolProfileDefaults and no __coverage
       [k for k in ("__toolProfileDefaults", "__coverage", "__skillIndex", "__shapeTiers") if k in _a])
 raises("the arm kind is not a native kind", "arm", lambda: dp.resolve_request({"kind": "arm"}))
 
-# ---- 8. a standalone Agent with NO header has no profile
-AGENT_BARE = {"tool_name": "Agent", "tool_input": {"description": "bare", "prompt": "no header here"}}
-check("an absent header is not an error", None, guard.tool_profile_refusal(AGENT_BARE))
-check("an Agent with no header gets no line: no profile anybody chose", [], dispatch_table._profile_lines(AGENT_BARE))
-check("the Agent's own header still shows its kind row", True, " reviewer " in
-      "".join(dispatch_table._profile_lines(AGENT)))
 
 # ---- 9. every runnable agent() site reports a label-matched TOOL-PROFILES entry
 import glob  # noqa: E402
@@ -359,17 +297,14 @@ for _name in _declared:
     _t = open(os.path.join(_gen_agents, _name), encoding="utf-8").read()
     check(_name + " grants no Skill tool", False, "Skill" in _t.split("tools:", 1)[1].split("\n", 1)[0].split(", "))
 
-# ---- 12. the agent-type enforcement label is accepted and rendered
+# ---- 12. the agent-type enforcement label is accepted
 try:
     _at = dp.resolve_request({"kind": "reviewer"}, enforcement="agent-type")
-    _line = dp.profile_line("scout", _at)
 except Exception as exc:
-    _at, _line = {"__error__": str(exc)}, ""
+    _at = {"__error__": str(exc)}
 check("an agent-type profile keeps its label", "agent-type", _at.get("enforcement"))
-check("an agent-type profile names its row's servers as effective", "semantic-search, ai-worker, git",
+check("an agent-type profile names its row's servers as effective", "semantic-search, git",
       _at.get("effectiveMcp"))
-check("the table renders agent-type, not strict", True,
-      " agent-type (" in _line and " strict " not in _line)
 raises("an unknown enforcement label", "enforcement",
        lambda: dp.resolve_request({"kind": "reviewer"}, enforcement="bogus"))
 

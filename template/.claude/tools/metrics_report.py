@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Read-only reports over the dispatch records `orchestration_metrics.py` collects and archives.
 
-Nothing here appends to the archive, its shards or the verdict file; recording is `orchestration_metrics.py`
-(`--rate`, `--accept-rest`, `--pending`, `--ignore-run`, `--archive`). The files a form writes are
+Nothing here appends to the archive or its shards; recording is `orchestration_metrics.py`
+(`--rate`, `--ignore-run`, `--archive`). The files a form writes are
 `--archive-summary`'s candidates file and `--rollup --json`'s target. Cost units, currencies and the reading of each table:
 `commands/reference/metrics_reports.md`.
 
 Usage:
-  metrics_report.py                      this session's report; the pending ratings show as they would archive
+  metrics_report.py                      this session's report, as the archive holds or would hold it
   metrics_report.py --session <id|dir>  a specific session
   metrics_report.py --sidecar-all       the global sidecar ledger, unlabeled history included
   metrics_report.py --all-time          every session's Workflow runs plus the global sidecar ledger
@@ -32,7 +32,6 @@ import model_tier_readout  # noqa: E402
 import orchestration_metrics as om  # noqa: E402
 import session_timeline  # noqa: E402
 import transcript_usage  # noqa: E402
-import watch_records  # noqa: E402
 from orchestration_metrics import fmt, outcome_of, row_date, w  # noqa: E402
 
 
@@ -138,7 +137,6 @@ def report_run(session, run_id):
     for r in merge:
         w(f"{r['label'][:40]:<40} merge        {fmt(r.get('cw')):>8} {fmt(r.get('cr')):>8} "
           f"{fmt(r.get('out')):>7} {fmt(r.get('cost')):>9}")
-    om.attach_mandate_evidence(rows)
     overlaps = review_signals(rows, {r['run']: session for r in rows})
     report_seat_overlap(overlaps)
     report_panel_yield(rows, [r for r in om._archive_records() if not r.get('ignored')])
@@ -271,7 +269,7 @@ def report(rows, diagnostics=None, history=()):
     if '?' in by:
         w('')
         w(f"WARNING: {len(by['?'])} agent(s) have no resolved effort pin. Add a PINS log line to "
-          "the script (see the module docstring) or supply the effort in the verdicts file.")
+          "the script (see the module docstring) or name the effort when rating.")
 
     # Per-model: volume vs plan quota. These diverge, and the divergence is the
     # whole point -- a cross-model call read off `cost` alone reads volume as quota.
@@ -338,13 +336,11 @@ def _report_pending_candidates():
           f"{c['suggested']} comparison is worth running ({c['cost_ratio']}x cost, clean on both rungs)")
 
 
-COVERAGE_BUCKETS = ('rated', 'unrated', 'sampled_out', 'absent', 'unparseable')
+COVERAGE_BUCKETS = ('rated', 'unrated', 'absent', 'unparseable')
 
 
 def coverage_of(row):
-    """The one bucket a row's rating state falls in; the five buckets partition every row."""
-    if row.get('sampled_out'):
-        return 'sampled_out'
+    """The one bucket a row's rating state falls in; the four buckets partition every row."""
     outcome = outcome_of(row)
     if outcome in om.OUTCOMES:
         return 'rated'
@@ -363,8 +359,8 @@ def _effort_rank(effort):
 
 
 def _cell_column(row):
-    """The one column of a cell a row counts in: its rated outcome, `unrated` (a sampled-out row is one), or
-    `other` for a row whose outcome is missing or not in the vocabulary."""
+    """The one column of a cell a row counts in: its rated outcome, `unrated`, or `other` for a row whose
+    outcome is missing or not in the vocabulary."""
     outcome = outcome_of(row)
     return outcome if outcome in om.OUTCOMES or outcome == 'unrated' else 'other'
 
@@ -458,7 +454,6 @@ def archive_facts(rows, side, *, month=None, registry=None):
         'first': min(kept) if kept else None, 'last': max(kept) if kept else None,
         'coverage': coverage,
         'runs': len({r.get('run', '?') for r in rows}),
-        'sampled_n': sum(1 for r in rows if r.get('sampled_out')),
         'cells': model_effort_cells(tagged, name_of=lambda r: who(r)[0]),
         'route_cells': model_effort_cells(tagged, split_route=True, name_of=lambda r: who(r)[0]),
         'floor_cells': floor_cells, 'paid': {'usd': sum(spent), 'n': len(spent)},
@@ -496,7 +491,7 @@ def _report_candidates(rows, cands=None):
               'candidates does not prove the table is calibrated.')
         elif unrated:
             w(f'\nNo over-pin candidates and no falsification events, but {unrated} unrated '
-              'record(s) sit outside every candidate cell -- rate them or exclude the runs.')
+              'record(s) sit outside every candidate cell: they did not complete, or predate the default.')
         else:
             w('\nNo over-pin candidates and no falsification events. Zero candidates does not '
               'prove the pin table converged; a lower pin still needs a judged same-model '
@@ -738,6 +733,35 @@ def orchestrator_row(transcript_path, data=None):
     return row
 
 
+def read_journal(run_dir):
+    """One Workflow run's `journal.jsonl`: {'state': 'ok'|'absent'|'unreadable at line 1', 'bad': first
+    unparseable line number or None, 'events': [{line, type, agentId, key, label, phase}]}. Blank and
+    unparseable lines yield no event."""
+    out = {'state': 'ok', 'bad': None, 'events': []}
+    path = os.path.join(str(run_dir), 'journal.jsonl')
+    if not os.path.isfile(path):
+        out['state'] = 'absent'
+        return out
+    try:
+        with open(path, encoding='utf-8') as fh:
+            lines = fh.readlines()
+    except OSError:
+        out['state'] = 'unreadable at line 1'
+        return out
+    for number, text in enumerate(lines, 1):
+        if not text.strip():
+            continue
+        try:
+            row = json.loads(text)
+        except ValueError:
+            row = None
+        if not isinstance(row, dict):
+            out['bad'] = out['bad'] or number
+            continue
+        out['events'].append({'line': number, **{key: row.get(key) for key in ('type', 'agentId', 'key', 'label', 'phase')}})
+    return out
+
+
 def journal_attempts(run_dir):
     """The `started` rows of one run's journal in file order, each with its re-run class.
 
@@ -747,7 +771,7 @@ def journal_attempts(run_dir):
     `unreadable at line N`; an unreadable journal yields no starts, so nothing from it is merged.
     Returns {'state', 'starts': [{agentId, key, label, phase, line}], 'classes': {agentId: class}}."""
     out = dict(state='ok', starts=[], classes={})
-    journal = watch_records.read_journal(run_dir)
+    journal = read_journal(run_dir)
     if journal['state'] != 'ok':
         out['state'] = journal['state']
         return out
@@ -864,22 +888,12 @@ def _dispatch_row(row, kind, number, rerun, journal):
 
 
 def _rollup_outcomes(session_rows):
-    """{id(row): outcome}: the pending verdict, else the archived record for (run, label), else `unrated`."""
-    pending = om.load_pending_verdicts()
-    archived = {}
-    for rec in om._archive_records():
-        if not rec.get('ignored') and rec.get('run') and rec.get('label'):
-            archived[(rec['run'], rec['label'])] = outcome_of(rec)
-    label_counts = {}
-    for r in session_rows:
-        label_counts[r['label']] = label_counts.get(r['label'], 0) + 1
+    """{id(row): outcome}: the archived row for (run, label), else `unrated`."""
+    archived = om.archived_by_pair()
     out = {}
     for r in session_rows:
-        _key, ent = om._select_verdict(r, pending, label_counts)
-        scratch = {}
-        if ent:
-            om.apply_verdict(scratch, ent)
-        got = scratch.get('outcome') or archived.get((r['run'], r['label']))
+        got = archived.get((r['run'], r['label']))
+        got = outcome_of(got) if got else None
         out[id(r)] = got if got in om.OUTCOMES else 'unrated'
     return out
 
@@ -900,44 +914,14 @@ def _seat_yield(row, overlaps):
     return None
 
 
-def _harness_runs_path():
-    return session_timeline.runner().runs_path()
-
-
-def proofs_row(sid, o_row):
-    """Row `P`: this session's harness runs (`harness_runs.json` rows whose `session` is `sid`) plus the
-    foreground test and commit time read off the transcript partition. `state` is `ok`, `record-absent`,
-    `unreadable`, or `window-after-start` when the retained rows begin after the session did."""
+def proofs_row(o_row):
+    """Row `P`: the foreground test and commit time read off the transcript partition."""
     wall = o_row['wall']
     commits = wall.get('commit_secs') or []
     budget = session_timeline.commit_budget_s()
-    row = dict(id='P', kind='proofs', state='ok', runs=0, wall_s=0.0, queue_s=0.0, reused=0, ran=0,
-               fg_test_s=wall['buckets'].get('tool:shell_test', 0.0),
-               commits=dict(n=len(commits), secs=sum(commits),
-                            over_budget=sum(1 for c in commits if c > budget), budget_s=budget))
-    path = _harness_runs_path()
-    if not os.path.isfile(path):
-        row['state'] = 'record-absent'
-        return row
-    doc = om._read_json_object(path)
-    runs = doc.get('runs') if isinstance(doc, dict) else None
-    if not isinstance(runs, list):
-        row['state'] = 'unreadable'
-        return row
-    start = transcript_usage.parse_ts(wall.get('start'))
-    stamps = [r['ts'] for r in runs if isinstance(r, dict) and om._optional_number(r.get('ts')) is not None]
-    if start is not None and stamps and min(stamps) > start:
-        row['state'] = 'window-after-start'
-    for run in runs:
-        if not isinstance(run, dict) or run.get('session') != sid:
-            continue
-        row['runs'] += 1
-        row['wall_s'] += om._number(run.get('wall_s'), 0.0)
-        row['queue_s'] += om._number(run.get('queue_s'), 0.0)
-        reused = om._number(run.get('reused'), 0)
-        row['reused'] += reused
-        row['ran'] += om._number(run.get('selected'), 0) - reused
-    return row
+    return dict(id='P', kind='proofs', fg_test_s=wall['buckets'].get('tool:shell_test', 0.0),
+                commits=dict(n=len(commits), secs=sum(commits),
+                             over_budget=sum(1 for c in commits if c > budget), budget_s=budget))
 
 
 JOB_TIME_LONGEST = 8
@@ -1157,7 +1141,7 @@ def build_rollup(session, diagnostics=None, overlaps=None):
                  minutes=sum(_union_seconds(run_spans) for run_spans in waste_spans.values()) / 60.0,
                  share=waste_list / total_list if total_list else 0.0)
     return dict(session=sid, scope=ROLLUP_SCOPE, unit=ROLLUP_UNIT,
-                rows=[o_row] + dispatch + [proofs_row(sid, o_row), total, waste])
+                rows=[o_row] + dispatch + [proofs_row(o_row), total, waste])
 
 
 def _kilo(tokens):
@@ -1185,10 +1169,8 @@ def report_rollup(doc):
                  'n/a' if row['list'] is None else '%.2f' % row['list'], _secs(row['secs']),
                  _secs(row['model_secs']), row['waste'] or ''))
         elif row['id'] == 'P':
-            w("P  proofs  %d run(s)  wall %.0fs  queue %.0fs  reused %d  ran %d  foreground test %.0fs  "
-              "commits %d (%d over %ds)  state %s"
-              % (row['runs'], row['wall_s'], row['queue_s'], row['reused'], row['ran'], row['fg_test_s'],
-                 row['commits']['n'], row['commits']['over_budget'], row['commits']['budget_s'], row['state']))
+            w("P  proofs  foreground test %.0fs  commits %d (%d over %ds)"
+              % (row['fg_test_s'], row['commits']['n'], row['commits']['over_budget'], row['commits']['budget_s']))
         elif row['id'] == 'T':
             w("T  total list %.2f over %d row(s)  dispatch wall %s  model %s over %d row(s) whose wall is %s"
               % (row['list']['total'], row['priced_rows'], _secs(row['secs']), _secs(row['model_secs']),
@@ -1339,21 +1321,6 @@ def report_archive_summary():
     report_model_effort(facts['cells'])
     w(f'\n{len(rows)} archived agents across {facts["runs"]} runs.'
       + (f' ({ignored_n} ignored-run sentinel(s) excluded.)' if ignored_n else ''))
-    if facts['sampled_n']:
-        w(f'{facts["sampled_n"]} unrated row(s) were sampled out (saturated lens), not forgotten.')
-    by_session = {}
-    for r in rows + side:
-        by_session.setdefault(r.get('session_id') or r.get('run'), []).append(r)
-    why = {}
-    for r in rows + side:
-        if outcome_of(r) != 'unrated':
-            continue
-        reason = om.unrated_reason(r, by_session.get(r.get('session_id') or r.get('run'), []))
-        if reason and reason != 'sampled-out':
-            why[reason] = why.get(reason, 0) + 1
-    if why:
-        w('unrated rows by why (read at collection, never stored): '
-          + ', '.join('%s %d' % (name, why[name]) for name in om.UNRATED_REASONS if name in why))
     totals = facts['totals']
     w('\n-- Task totals (tools/task_record.py joins; quota cost and USD are separate columns) --')
     w(f"{'task':<36} {'rows':>5} {'qcost':>10} {'USD':>9} {'no-cost':>7}")
@@ -1378,7 +1345,6 @@ def report_all_time():
     w('Scope: delegated dispatch only (Workflow agents across every session in this '
       'project, plus the global sidecar ledger). NOT the account\'s global usage page. '
       'Workflow cost is normalized/plan-quota; sidecar cost is real USD -- never summed.')
-    om.attach_mandate_evidence(rows)
     overlaps = review_signals(rows, om._session_of_run())
     report(rows, input_diagnostics)
     report_seat_overlap(overlaps)
@@ -1386,23 +1352,31 @@ def report_all_time():
 
 
 def report_session(session_arg, sidecar_all):
-    """The session's rows as `orchestration_metrics.py --archive` would archive them: the pending ratings
-    merged in, nothing written."""
+    """The session's rows as the archive holds them, or as `orchestration_metrics.py --archive` would write
+    them; nothing written."""
     session = om.find_session_dir(session_arg)
     if not session:
         w('Could not locate a session directory with workflow runs.')
         return 1
     input_diagnostics = []
-    rows, overlaps, history = om.prepare_session_rows(session, input_diagnostics, sidecar_all)
+    rows, overlaps, history = om.prepare_session_rows(session, input_diagnostics, sidecar_all,
+                                                      keep_archived=not sidecar_all)
     if not rows:
         report(rows, input_diagnostics)
         report_seat_overlap(overlaps)
         report_panel_yield([], history)
         report_superseded(session)
         return 0
-    om.attach_mandate_evidence(rows)
     if not sidecar_all:
-        om.merge_session_verdicts(rows)
+        archived = om.archived_by_pair()
+        for r in rows:
+            held = archived.get((r['run'], r['label']))
+            if held is None:
+                r['outcome'] = om.unmarked_outcome(r)
+            else:
+                r.update({k: v for k, v in held.items() if k in om.RATING_FIELDS})
+        keys = {(r['run'], r['label']) for r in rows}
+        history = [r for r in history if (r.get('run'), r.get('label')) not in keys]
     report(rows, input_diagnostics, history)
     report_seat_overlap(overlaps)
     report_review_join(rows)

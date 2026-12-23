@@ -13,4 +13,4 @@ An engine's own checked verify and merge steps run on `args.checker`; when the c
 
 No check scores a review seat, so no tool computes its effort: set it in the row's review range as the ladder's *Review seats* line says, and never bump a whole panel. A later round's seat sets effort from what its changed units can hide; a first round's raise never carries over.
 
-When a job under-resolves, find why first: a brief or evidence gap is fixed in the brief, effort starvation shows as `effort_fit: under` ratings that move the cell on the owner's yes, and a capability limit changes the tier.
+When a job under-resolves, find why first: a brief or evidence gap is fixed in the brief, effort starvation shows as `defects` or `rework` ratings whose notes name it and that move the cell on the owner's yes, and a capability limit changes the tier.

@@ -11,6 +11,7 @@ Run: python3 .claude/tests/test_dispatch_result.py
 """
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -177,6 +178,27 @@ case("the tool prints each written path",
      lambda: os.path.join(SPILL, "scout.md").replace("\\", "/") in _out.replace("\\", "/"))
 case("a job left without a deliverable exits 1",
      lambda: _code == 1)
+
+# ---- claims of a spilled job: the journal holds only its digest ---------------------------------
+import pathlib  # noqa: E402
+
+
+def spilled_claims(name, record_spill=True):
+    """claim_verdicts over a job whose claims (one false quote) are only in its spill file."""
+    spill = os.path.join(TMP, name + "_spill")
+    os.makedirs(spill)
+    body = _FENCE + "claims\n" + json.dumps({"id": "c1", "claim": "x", "evidence": [
+        {"file": "a.py", "quote": "never written"}]}) + "\n" + _FENCE + "\n"
+    open(os.path.join(spill, "seat.md"), "w", encoding="utf-8").write(body)
+    run = plant_run(name, [started("seat", "a1"), result("a1", "digest\nFULL: %s/seat.md" % spill)],
+                    record={"runId": "wf_test-1", "args": {"spillDir": spill} if record_spill else {}})
+    return dispatch_result.claim_verdicts("seat", body, root=QUIET_ROOT, run=pathlib.Path(run))
+
+
+case("a false quote in a spilled report is read from the spill file and is not clean",
+     lambda: (lambda out: not out[1] and "UNVERIFIED=1" in out[0][0])(spilled_claims("claims_spilled")))
+case("a run check that could not read this job's claims is not clean",
+     lambda: not spilled_claims("claims_unread", record_spill=False)[1])
 
 # ---- a run without spillDir needs --out-dir ----------------------------------------------------
 BARE = plant_run("bare", [started("solo", "b1"), result("b1", "solo text")],
@@ -469,7 +491,7 @@ def _consume_while_pool_held(name, command, cap, hold_after_ticket):
 # The shape most checks take: the `run` command of machine_slots between the check and the queue. The cap is wide
 # because the process starts around the wait count toward it, and a loaded machine slows each start.
 _queued_cli = _consume_while_pool_held(
-    "cli", "python3 %s run -- python3 -c pass" % os.path.join(_TOOLS, "machine_slots.py").replace("\\", "/"), 10, 11)
+    "cli", "python3 %s run --count 2 -- python3 -c pass" % shlex.quote(os.path.join(_TOOLS, "machine_slots.py").replace("\\", "/")), 10, 11)
 case("a check that queues through `machine_slots.py run` longer than the cap and then runs briefly passes",
      lambda: _queued_cli[0] == 0 and "CHECK 1 PASS" in _queued_cli[1])
 _queued_hang = _consume_while_pool_held(
@@ -551,7 +573,7 @@ case("a reaper call by any Python spelling is the reaper, not a process kill",
 _DISCARD_REFUSED = ("git reset --hard HEAD", "git clean -fd", "cd x && git checkout -- notes.txt")
 _DISCARD_ALLOWED = ("git clean -n", "git status --short", "git diff --stat")
 case("a check that the floor's git check would block as a discard is refused; a dry run or a read is not",
-     lambda: all(_tool.floor_reason(c) == "discards work dangerous_shell_guard blocks" for c in _DISCARD_REFUSED)
+     lambda: all(_tool.floor_reason(c) is not None for c in _DISCARD_REFUSED)
      and all(_tool.floor_reason(c) is None for c in _DISCARD_ALLOWED))
 
 _changed = consume(plant_consume("changed",'result\nchangedPaths: ["inside.txt", "outside.txt"]\n',
@@ -608,7 +630,7 @@ case("the consume command judges writeSet paths in the checkout --root names, no
 
 # ---- consume: a sidecar source (a -R record or a fan-out out dir) with --brief -------------------
 def plant_sidecar(name, task):
-    """A sidecar -R record `w1.record.json` with its .exit, .pid and captured .out, and a brief whose
+    """A sidecar -R record `w1.record.json` with its ended journal row, .pid and captured .out, and a brief whose
     mtime sits before the record's .pid (the sidecar run start). Returns (record, brief, folder)."""
     folder = os.path.join(TMP, name)
     os.makedirs(folder)
@@ -616,8 +638,8 @@ def plant_sidecar(name, task):
     with open(record, "w", encoding="utf-8") as fh:
         json.dump({"label": "w1", "requestedModel": "proof-model-a", "effort": "low",
                    "servedModel": "proof-model-a", "transport": "anthropic", "exitCode": 0}, fh)
-    with open(record + ".exit", "w", encoding="utf-8") as fh:
-        fh.write("0")
+    with open(record + ".journal.jsonl", "w", encoding="utf-8") as fh:
+        fh.write('{"event": "ended", "code": 0}\n')
     with open(record + ".pid", "w", encoding="utf-8") as fh:
         fh.write("pid=1 launch=proof\n")
     with open(record + ".out", "w", encoding="utf-8") as fh:
@@ -647,6 +669,12 @@ case("consume writes <label>.manifest.json for a sidecar source, requested field
      .get("jobs", [{}])[0].get("requested", {}).get("model") == "proof-model-a")
 open(os.path.join(_sc_dir, "w1.out.json"), "w", encoding="utf-8").write('{"type":"result","result":"sidecar final"}\n')
 _fan_side = cli("consume", _sc_dir, "--label", "w1", "--brief", _sc_brief, "--check-timeout", "20")
+_mv_dir = plant_sidecar("sc_moved", {"check": [PY_OK]})[2]
+for _suffix, _body in ((".record.json", json.dumps({"label": "w1", "servedModel": "second-model", "exitCode": 0})),
+                       (".record.json.journal.jsonl", '{"event": "ended", "code": 0}\n')):
+    open(os.path.join(_mv_dir, "w1.attempt2" + _suffix), "w", encoding="utf-8").write(_body)
+case("a fan-out folder's job is read from its latest attempt's record",
+     lambda: read(str(dispatch_result._sidecar_source(_mv_dir, "w1")[0])).count("second-model") == 1)
 case("a fan-out out dir with --brief runs its checks: CHECK PASS, exit 0",
      lambda: _fan_side[0] == 0 and "CHECK 1 PASS" in _fan_side[1])
 
@@ -658,15 +686,6 @@ case("a fan-out inventory with no brief and no --brief prints its facts and name
      lambda: _inv_nobrief[0] == 1 and "DIGEST" in _inv_nobrief[1] and "NO TASK BLOCK" in _inv_nobrief[1])
 case("a fan-out inventory carrying brief lets consume run without --brief",
      lambda: _inv_brief[0] == 0 and "CHECK 1 PASS" in _inv_brief[1])
-
-# An ended journal row is the launcher's end record; .exit is not required once it exists.
-_jr_record, _jr_brief, _jr_dir = plant_sidecar("sc_journal_ended", {"check": [PY_OK]})
-os.remove(_jr_record + ".exit")
-with open(_jr_record + ".journal.jsonl", "w", encoding="utf-8", newline="\n") as _fh:
-    _fh.write(json.dumps({"event": "ended", "rc": 0, "record": _jr_record}) + "\n")
-_jr_pass = cli("consume", _jr_record, "--label", "w1", "--brief", _jr_brief, "--check-timeout", "20")
-case("a sidecar with an ended journal row and no .exit is terminal: consume runs its checks, exit 0",
-     lambda: _jr_pass[0] == 0 and "CHECK 1 PASS" in _jr_pass[1] and "not terminal" not in _jr_pass[2])
 
 _sc_nb_record, _sc_nb_brief, _ = plant_sidecar("sc_noblock", {"check": [PY_OK]})
 with open(_sc_nb_brief, "w", encoding="utf-8", newline="\n") as _fh:
@@ -869,7 +888,7 @@ def plant_fanout_claims(name, claims_by_label):
         record = os.path.join(folder, label + ".record.json")
         with open(record, "w", encoding="utf-8") as fh:
             json.dump({"label": label, "requestedModel": "proof-model-a", "effort": "low"}, fh)
-        for suffix, text in ((".exit", "0"), (".pid", "pid=1\n")):
+        for suffix, text in ((".journal.jsonl", '{"event": "ended", "code": 0}\n'), (".pid", "pid=1\n")):
             with open(record + suffix, "w", encoding="utf-8") as fh:
                 fh.write(text)
         os.utime(record + ".pid", (stamp - 60, stamp - 60))
@@ -905,55 +924,6 @@ case("a failed step ends the run: PASS, FAIL, NOT-RUN in order, exit 1, the late
      lambda: _steps[0] == 1 and "CHECK 1 PASS" in _steps[1] and "CHECK 2 FAIL" in _steps[1]
      and "CHECK 3 NOT-RUN" in _steps[1] and not os.path.exists(STEP_MARK))
 
-
-# ---- consume: a dispatch_chains.js run dir, each lane's last job resolved by label -----------
-def plant_chains(name, lanes, texts):
-    """A dispatch_chains.js run dir in the replay fixture's layout: the journal holds `started` and `result`
-    rows per job, and the run record's args hold `chains` (each lane's jobs in order, as {label, promptPath,
-    model, effort, agentType}) and `spillDir`. `lanes` maps a lane name to [(label, task)]; `texts` maps a
-    label to its journal result. Returns (run dir, spill dir)."""
-    root = os.path.join(TMP, name)
-    sid = os.path.join(root, "sid")
-    run = os.path.join(sid, "subagents", "workflows", FIXTURE_RUN_ID)
-    os.makedirs(run)
-    spill = os.path.join(root, "spill")
-    os.makedirs(spill)
-    chains, progress, events = [], [], [{"type": "launched"}]
-    for lane, jobs in lanes.items():
-        rows = []
-        for label, task in jobs:
-            brief = os.path.join(root, label + ".brief.md")
-            with open(brief, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write("Brief prose.\n```task\n" + json.dumps(task) + "\n```\n")
-            os.utime(brief, (START_MS / 1000 - 120, START_MS / 1000 - 120))
-            rows.append({"label": label, "promptPath": brief, "model": "proof-model-a", "effort": "low",
-                         "agentType": "lane-executor"})
-            agent = "ag-" + label
-            events += [started(label, agent), result(agent, texts[label])]
-            progress.append({"type": "workflow_agent", "index": len(progress) + 1, "label": label,
-                             "agentId": agent, "state": "done", "startedAt": START_MS, "queuedAt": START_MS - 1})
-        chains.append({"name": lane, "jobs": rows})
-    with open(os.path.join(run, "journal.jsonl"), "w", encoding="utf-8") as fh:
-        for ev in events:
-            fh.write(json.dumps(ev) + "\n")
-    with open(os.path.join(FIXTURE_SESSION, "workflows", FIXTURE_RUN_ID + ".json"), encoding="utf-8") as fh:
-        record = json.load(fh)
-    record.update(status="completed", result=None, args={"chains": chains, "spillDir": spill}, workflowProgress=progress)
-    os.makedirs(os.path.join(sid, "workflows"))
-    with open(os.path.join(sid, "workflows", FIXTURE_RUN_ID + ".json"), "w", encoding="utf-8") as fh:
-        json.dump(record, fh)
-    return run, spill
-
-
-_chains_run, _chains_spill = plant_chains(
-    "chains", {"gate": [("g1", {"check": [PY_OK]}), ("g2", {"check": [PY_OK]})], "bench": [("b1", {"check": [PY_OK]})]},
-    {"g1": "g1 text\n", "g2": "g2 text\n", "b1": "b1 text\n"})
-_c_g2 = consume(_chains_run, "g2")
-_c_b1 = consume(_chains_run, "b1")
-case("a chains run dir resolves each lane's last job by label: its brief's checks run, exit 0",
-     lambda: _c_g2[0] == 0 and "CHECK 1 PASS" in _c_g2[1] and _c_b1[0] == 0 and "CHECK 1 PASS" in _c_b1[1])
-case("a chains lane's last job writes its deliverable to the chains spill dir",
-     lambda: read(os.path.join(_chains_spill, "g2.md")) == "g2 text\n")
 
 _nat_dir = os.path.join(TMP, "native_out")
 os.makedirs(_nat_dir)

@@ -85,10 +85,10 @@ with tempfile.TemporaryDirectory(prefix="load_probe_") as tmp:
           (row["briefChars"], row["appendChars"], row["hookChars"]))
 
 out = subprocess.run([sys.executable, os.path.join(ROOT, ".claude", "tools", "sidecar_load_probe.py"), FIXTURE],
-                     capture_output=True, text=True, timeout=60)
+                     capture_output=True, text=True)
 check("the CLI prints the run and exits 0", (0, True), (out.returncode, "turn1ContextTokens=24442" in out.stdout))
 out = subprocess.run([sys.executable, os.path.join(ROOT, ".claude", "tools", "sidecar_load_probe.py"),
                       os.path.join(HERE, "fixtures", "load_probe", "nosuch.record.json")],
-                     capture_output=True, text=True, timeout=60)
+                     capture_output=True, text=True)
 check("a missing record exits 2", 2, out.returncode)
 sys.exit(1 if FAIL else 0)

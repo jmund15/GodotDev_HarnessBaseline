@@ -73,7 +73,7 @@ def review_keys():
         return None
     def lens(*args):
         return checked_run([sys.executable, LENS] + list(args), allowed=(0,), capture_output=True,
-                           text=True, encoding="utf-8", cwd=ROOT, timeout=60).stdout
+                           text=True, encoding="utf-8", cwd=ROOT).stdout
     listed = [line.split()[0] for line in lens("index", "review").splitlines()
               if line.strip() and not line.startswith("#")]
     keys = []
@@ -94,7 +94,7 @@ def run(payload, extra_env=None):
     _hook_call.arm_doctrine(payload.get("session_id") or "", STATE,
                             root=env.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd())
     r = checked_run([sys.executable, HOOK], input=json.dumps(payload, ensure_ascii=False),
-                    capture_output=True, text=True, encoding="utf-8", timeout=60, env=env)
+                    capture_output=True, text=True, encoding="utf-8", env=env)
     out = (r.stdout or "").strip()
     if not out or out == "{}":
         return ALLOW, ""
@@ -205,7 +205,6 @@ def main():
                  "--model-for", key_a + "=opus", "--tier-for", key_a + "=executor",
                  "--effort", "medium", "--must-read", must],
                 allowed=(0,), capture_output=True, text=True, encoding="utf-8", cwd=ROOT,
-                timeout=60,
             )
         except RuntimeError as exc:
             print("FAIL lens_briefs.py did not run:", exc)
@@ -241,7 +240,7 @@ def main():
     failures = []
     for name, source in helper_cases:
         try:
-            checked_run([sys.executable, "-c", source], capture_output=True, text=True, timeout=60)
+            checked_run([sys.executable, "-c", source], capture_output=True, text=True)
             ok = False
         except RuntimeError:
             ok = True

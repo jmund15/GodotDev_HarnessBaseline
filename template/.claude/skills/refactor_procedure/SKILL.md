@@ -15,7 +15,7 @@ description: >-
     *   `[ext_resource]` paths to new locations
     *   Node names if convention changed (e.g., `CauldronUI` → `PotionUI`)
     *   Node path references in properties
-    *   *Caution:* Preserve existing UIDs when file moved (same UID, new path). Remove `metadata/_custom_type_script` when script path changes (auto-regenerated).
+    *   *Caution:* Preserve existing UIDs when file moved (same UID, new path). Move the `.cs.uid` file with its script. A class rename also updates `script_class=` in each `.tres`.
 5.  **Verify:** Fix ALL scene references BEFORE running a headless import: `bash .claude/scripts/godot_bin.sh --headless --path . --import`. Inspect the asset diffs the import rewrites before continuing.
 6.  **Verify Legacy Data:** When deprecating/refactoring exported fields:
     *   Search `.tres` and `.tscn` files for references to the old pattern

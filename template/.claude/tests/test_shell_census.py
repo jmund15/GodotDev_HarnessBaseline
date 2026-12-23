@@ -2,8 +2,8 @@
 """Cases for hooks/shell_census.py: the planted 60-min shell is reported (the guard bites), a
 5-min shell and a non-claude process are not, a bash -c chain collapses to one root, a sidecar
 with a stale -P stream is flagged, an empty process list renders nothing, ownership classifies
-own/other/unknown roots correctly, a displayed row's dead owner is proved from its environment
-tag and rendered with its facts while nothing is stopped, and per-session emission dedupes on an
+own/other/unknown roots correctly, a row whose ancestry names no owner is this session's when its
+environment tag says so and silent otherwise, and per-session emission dedupes on an
 unchanged key while re-arming after a compaction and after a malformed stdin payload."""
 import json
 import os
@@ -188,17 +188,45 @@ procs = [{"pid": 20, "ppid": 1, "age": 70, "cmd": WRAP % "bash roster.sh"},
 rows = shell_census.select(snapshot(procs))
 case("chain collapses to one root", [r["pid"] for r in rows] == [20], repr(rows))
 
-# 4. sidecar launcher with a stale -P stream is flagged STALE
-with tempfile.TemporaryDirectory() as d:
-    p = os.path.join(d, "run.progress.jsonl").replace("\\", "/")
-    open(p, "w").close()
-    old = time.time() - 30 * 60
-    os.utime(p, (old, old))
-    procs = [{"pid": 30, "ppid": 1, "age": 50, "cmd": "bash.exe .claude/scripts/codex_proxy_sidecar.sh -m luna -P \"%s\" -l x" % p}]
-    rows = shell_census.select(snapshot(procs))
-    txt = shell_census.render(rows)
-    case("sidecar with a 30-min-idle -P stream reads its idle minutes", len(rows) == 1 and rows[0]["stream"] is not None
-         and rows[0]["stream"] >= 29 and txt == "", txt)
+# 4. a delegated job's own process is known by the launch tag in its environment, its stream by the job's record: no
+# command line is read, and a seat (its two tags equal) is no job process
+import job_state  # noqa: E402
+
+
+def plant_job(session, launch, stream_age_min):
+    """One running job of `session` under `launch`: its journal, its index line and a stream that old."""
+    record = os.path.join(tempfile.mkdtemp(prefix="shell_census_job_"), "run.record.json")
+    open(record + ".stream", "w").close()
+    then = time.time() - stream_age_min * 60
+    os.utime(record + ".stream", (then, then))
+    with open(record + ".journal.jsonl", "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"event": "started", "launchId": launch, "pid": os.getpid(), "winpid": os.getpid(),
+                             "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}) + "\n")
+    with patch.dict(os.environ):
+        os.environ.pop("SIDECAR_DISPATCH_OWNER", None)
+        os.environ.pop("SIDECAR_FANOUT_ID", None)
+        job_state.open_run(session, launch, record)
+
+
+TAGS = {30: b"SIDECAR_LAUNCH_ID=L30\0", 31: b"SIDECAR_LAUNCH_ID=L31\0SIDECAR_SEAT_LAUNCH_ID=L31\0",
+        50: b"SIDECAR_LAUNCH_ID=L50\0"}
+
+
+def tagged():
+    return patch.object(_reap, "launch_block", lambda pid: TAGS.get(pid, b""))
+
+
+plant_job(SESSION, "L30", 30)
+with tagged():
+    rows = shell_census.select(snapshot([
+        {"pid": 100, "ppid": 1, "name": "claude.exe", "cmd": "claude.exe"},
+        {"pid": 30, "ppid": 100, "age": 50, "name": "bash.exe", "cmd": "bash.exe any-program -l x"},
+        {"pid": 31, "ppid": 100, "age": 50, "name": "bash.exe", "cmd": "bash.exe any-program -l y"}]),
+        session_id=SESSION)
+txt = shell_census.render(rows)
+case("a job's process with a 30-min-idle stream reads its idle minutes, and a seat is no row",
+     [r["pid"] for r in rows] == [30] and rows[0]["stream"] is not None and rows[0]["stream"] >= 29
+     and "STALE" in txt, repr((rows, txt)))
 
 # 4b. a shell running this session's live watcher renders as the wake route, never a hang candidate
 WATCH_SESSION = "probe-watcher-session"
@@ -291,15 +319,12 @@ procs_plus = procs + [{"pid": 43, "ppid": 100, "age": 60, "name": "bash.exe", "c
 third = shell_census.run({"session_id": SESSION}, snapshot(procs_plus))
 case("a new own shell re-emits", bool(third) and "pid 43" in third, repr(third))
 
-# 11. the same shell turning STALE (its -P stream crossing the threshold) changes the key
+# 11. the same job turning STALE (its stream crossing the threshold) changes the key
 _clear_session_state()
-with tempfile.TemporaryDirectory() as d:
-    p = os.path.join(d, "run.progress.jsonl").replace("\\", "/")
-    open(p, "w").close()
-    fresh = time.time() - 1 * 60
-    os.utime(p, (fresh, fresh))
-    sidecar_procs = ancestry() + [{"pid": 50, "ppid": 100, "age": 60, "name": "bash.exe",
-                                    "cmd": "bash.exe .claude/scripts/codex_proxy_sidecar.sh -m luna -P \"%s\" -l x" % p}]
+plant_job(SESSION, "L50", 1)
+sidecar_procs = ancestry() + [{"pid": 50, "ppid": 100, "age": 60, "name": "bash.exe",
+                                "cmd": "bash.exe any-program -l x"}]
+with tagged():
     now0 = time.time()
     fresh_emit = shell_census.run({"session_id": SESSION}, snapshot(sidecar_procs), now=now0)
     stale_emit = shell_census.run({"session_id": SESSION}, snapshot(sidecar_procs), now=now0 + 11 * 60)
@@ -330,9 +355,8 @@ case("a missing start time is skipped and a bad parent link does not hide a vali
      isinstance(rows, list) and sorted(r["pid"] for r in rows) == [60, 62], repr(rows))
 
 
-# 13f. a long shell whose owner session is proven dead gets that fact on its row (pid, age, CPU,
-# session, launch membership); a live session's shell stays silent; an untagged shell keeps the
-# unknown-owner wording. Nothing is stopped and no ledger row is written: the census only reports.
+# 13f. a long shell whose ancestry names no owner is this session's when its environment tag says so. A dead
+# session's shell, a live peer's and an untagged one stay silent: no action follows from them.
 import json as _json  # noqa: E402
 import tempfile as _tempfile  # noqa: E402
 from pathlib import Path as _Path  # noqa: E402
@@ -389,27 +413,15 @@ census_procs = [
     {"pid": 511, "ppid": 910, "name": "bash.exe", "cmd": PANE, "age": 300},
     {"pid": 520, "ppid": 9999, "name": "bash.exe", "cmd": PANE, "age": 300, "cpu": 4000},
 ]
+_envs[503] = _env(session=CENSUS_SESSION)
+census_procs.append({"pid": 503, "ppid": 9999, "name": "bash.exe", "cmd": PANE, "age": 300})
 _census_text = shell_census.run({"session_id": CENSUS_SESSION}, snapshot(census_procs))
-case("a dead session's long shell renders its facts and no process is stopped",
-     _killed == [] and "pid 501" in _census_text and "deaddead" in _census_text
-     and not _reap.LEDGER.exists(), repr(_census_text))
-case("the dead-session row carries the CPU cost that mattered", "CPU-hours" in _census_text, repr(_census_text))
-_census_again = shell_census.run({"session_id": CENSUS_SESSION}, snapshot(census_procs))
-case("an identical dead-session set is delivered once, not at every prompt", _census_again == "", repr(_census_again))
-case("a live session's shell and an untagged shell are silent",
-     "pid 511" not in _census_text and "pid 520" not in _census_text, repr(_census_text))
-# P18/VD16: a dead session's tag on a shell below a live, unregistered Claude host is that host's work, never a dead
-# session's shell: the census stays silent.
-_envs[993], _envs[992] = _env(session=DEAD), _env()
-_host_text = shell_census.run({"session_id": CENSUS_SESSION}, snapshot([
-    {"pid": 100, "ppid": 1, "name": "claude.exe", "cmd": "C:/x/claude.exe --session-id " + CENSUS_SESSION},
-    {"pid": 991, "ppid": 1, "name": "claude.exe", "cmd": "C:/x/claude.exe"},
-    {"pid": 992, "ppid": 991, "name": "bash.exe", "cmd": "bash -c wrap"},
-    {"pid": 993, "ppid": 992, "name": "bash.exe", "cmd": PANE, "age": 300}]))
-case("P18/VD16: a shell below a live unregistered Claude host is silent, never a dead session's",
-     "pid 993" not in _host_text, repr(_host_text))
+case("an orphaned shell tagged with this session renders as own, and no process is stopped",
+     _killed == [] and "pid 503" in _census_text and not _reap.LEDGER.exists(), repr(_census_text))
+case("a dead session's, a live peer's and an untagged shell are silent",
+     not any("pid %d" % pid in _census_text for pid in (501, 511, 520)), repr(_census_text))
 # F12/VD19: this session's own shell under a live peer whose session row cannot be read. The blind stop used to read
-# "other", so prove_rows skipped the row; it names no session, so the label is unknown and the row's own tag proves it.
+# "other", so the tag was never read; it names no session, so the label is unknown and the row's own tag proves it.
 (_reg / "701.json").mkdir()
 _envs[702] = _env(parent=CENSUS_SESSION)
 _blind_text = shell_census.run({"session_id": CENSUS_SESSION}, snapshot([
@@ -419,57 +431,13 @@ _blind_text = shell_census.run({"session_id": CENSUS_SESSION}, snapshot([
 case("F12/VD19: this session's own shell below an unreadable session row renders as own",
      "pid 702" in _blind_text, repr(_blind_text))
 
-# 13h. the census names the owner the reaper's dead-session rule names: SIDECAR_PARENT_SESSION_ID first.
-# A row whose own session id is dead while its parent session is live is that live session's, never "no live host".
-_envs[530] = _env(session=DEAD, parent=SWEEP_LIVE)
-_envs[531] = _env(session=SWEEP_LIVE, parent=DEAD)
-_envs[532] = _env(session=SWEEP_LIVE, parent=OTHER_PROJECT_DEAD)
-_split = [{"pid": 100, "ppid": 1, "name": "claude.exe", "cmd": "C:/x/claude.exe --session-id " + CENSUS_SESSION},
-          {"pid": 910, "ppid": 1, "name": "claude.exe", "cmd": "C:/x/claude.exe"},
-          {"pid": 530, "ppid": 9999, "name": "bash.exe", "cmd": PANE, "age": 300},
-          {"pid": 531, "ppid": 9999, "name": "bash.exe", "cmd": PANE, "age": 300},
-          {"pid": 532, "ppid": 9999, "name": "bash.exe", "cmd": PANE, "age": 300}]
-_split_rows = shell_census.select(snapshot(_split), session_id=CENSUS_SESSION)
-shell_census.prove_rows(_split_rows, snapshot(_split), CENSUS_SESSION)
-_by_pid = {r["pid"]: r.get("owner") for r in _split_rows}
-case("a row whose own session id is dead and whose parent session is live is not labelled dead",
-     _by_pid.get(530) == "other", repr(_by_pid))
-case("a row whose parent session is dead is labelled dead although its own id is live",
-     _by_pid.get(531) == "dead", repr(_by_pid))
-case("a dead session of another project is not this session's to decide",
-     _by_pid.get(532) == "other", repr(_by_pid))
-_split_text = shell_census.render(_split_rows)
-case("the rendered census names only the dead parent's row",
-     "pid 531" in _split_text and "pid 530" not in _split_text and "pid 532" not in _split_text, repr(_split_text))
-
-# 13j. the census labels only what the reaper would take: a displayed row whose owner is dead but whose launch has a
-# live launcher is the launcher's to finish (the reaper refuses it), and a row below a live registered host is that
-# host's work, whatever session its own tags carry (a process from before the host's `/clear`). Both stay silent.
-_envs[540] = _env(launch="L540", parent=DEAD)
-_envs[541] = _env(launch="L540", session=DEAD)
-_envs[550] = _env(session=DEAD)
-_held = [{"pid": 100, "ppid": 1, "name": "claude.exe", "cmd": "C:/x/claude.exe --session-id " + CENSUS_SESSION},
-         {"pid": 910, "ppid": 1, "name": "claude.exe", "cmd": "C:/x/claude.exe"},
-         {"pid": 540, "ppid": 9999, "name": "bash.exe", "cmd": PANE, "age": 300},
-         {"pid": 541, "ppid": 9999, "name": "bash.exe", "cmd": "bash .claude/scripts/anthropic_sidecar.sh -l L540"},
-         {"pid": 550, "ppid": 910, "name": "bash.exe", "cmd": PANE, "age": 300},
-         {"pid": 530, "ppid": 9999, "name": "bash.exe", "cmd": PANE, "age": 300}]
-_held_rows = shell_census.select(snapshot(_held), session_id=CENSUS_SESSION)
-shell_census.prove_rows(_held_rows, snapshot(_held), CENSUS_SESSION)
-_held_by_pid = {r["pid"]: r.get("owner") for r in _held_rows}
-_held_text = shell_census.render(_held_rows)
-case("a row whose launch has a live launcher is not labelled dead, and renders nothing (VD4)",
-     _held_by_pid.get(540) != "dead" and "pid 540" not in _held_text, repr((_held_by_pid, _held_text)))
-case("a row below a live registered host is not labelled dead, whatever session its own tags carry (VD6)",
-     _held_by_pid.get(550) != "dead" and "pid 550" not in _held_text, repr((_held_by_pid, _held_text)))
-
 # 14. malformed stdin: main() exits 0 with no traceback
 import subprocess  # noqa: E402
 hook_path = os.path.join(HERE, "..", "hooks", "shell_census.py")
 env = dict(os.environ)
 env["HARNESS_HOOK_STATE_DIR"] = _state_dir
 proc = subprocess.run([sys.executable, hook_path], input="not json{{{", capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", env=env, timeout=30)
+                       encoding="utf-8", errors="replace", env=env)
 case("malformed stdin exits 0", proc.returncode == 0, "rc=%r stderr=%r" % (proc.returncode, proc.stderr))
 case("malformed stdin produces no traceback", "Traceback" not in proc.stderr, proc.stderr)
 
@@ -496,7 +464,7 @@ PROBE = (
 penv = dict(os.environ)
 penv["PYTHONUTF8"] = "0"  # a session without UTF-8 mode decodes `text=True` output in the ANSI code page
 pr = subprocess.run([sys.executable, "-c", PROBE, os.path.join(HERE, "..", "tools"), STUB], capture_output=True,
-                    encoding="utf-8", errors="replace", env=penv, timeout=60)
+                    encoding="utf-8", errors="replace", env=penv)
 try:
     listed = json.loads(pr.stdout)
 except Exception:

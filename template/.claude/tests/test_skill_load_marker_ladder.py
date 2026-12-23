@@ -22,7 +22,7 @@ TIER = "(?:orchestrator|architect|executor|fanout|scout)"
 
 def run(hook, payload):
     out = subprocess.run([sys.executable, hook], env=hook_env(), input=json.dumps(payload),
-                         capture_output=True, text=True, timeout=30)
+                         capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout).get("hookSpecificOutput", {}) if out.stdout.strip() else {}
 
@@ -83,7 +83,7 @@ def _read_marks(tool_input, tool="Read", tool_response=None):
         payload["tool_response"] = tool_response
     out = subprocess.run([sys.executable, MARKER], env=hook_env(HARNESS_HOOK_STATE_DIR=state),
                          input=json.dumps(payload),
-                         capture_output=True, text=True, timeout=30)
+                         capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
     path = os.path.join(state, sid[:8] + ".json")
     if not os.path.exists(path):
@@ -109,70 +109,10 @@ def test_errored_full_skill_read_marks_nothing():
     assert _read_marks({"file_path": SKILL_MD}, tool_response={"is_error": False}) == ["instruction_quality"]
 
 
-def test_skill_read_records_the_body_of_the_file_it_read():
-    """A Read of another checkout's SKILL.md (a worktree) delivered that file, so the load's digest is that
-    file's: the dispatch gate, rooted in that checkout, then counts it as loaded."""
-    import tempfile
-    sys.path.insert(0, HOOKS)
-    import _compaction_record
-    import _hook_state
-    other = tempfile.mkdtemp()
-    path = os.path.join(other, ".claude", "skills", "instruction_quality", "SKILL.md")
-    os.makedirs(os.path.dirname(path))
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write("---\nname: instruction_quality\n---\n\nA worktree's edited copy.\n")
-    state = tempfile.mkdtemp()
-    sid = uuid.uuid4().hex
-    payload = {"tool_name": "Read", "session_id": sid, "tool_input": {"file_path": path}}
-    out = subprocess.run([sys.executable, MARKER], env=hook_env(HARNESS_HOOK_STATE_DIR=state),
-                         input=json.dumps(payload), capture_output=True, text=True, timeout=30)
-    assert out.returncode == 0, out.stderr
-    with open(os.path.join(state, sid[:8] + ".json"), encoding="utf-8") as handle:
-        held = json.load(handle)[_hook_state._COMPACTION_KEY][_hook_state._skill_keys("instruction_quality", "")[0]]
-    assert held == [_compaction_record.skill_file_digest("instruction_quality", other)], held
-
-
 def test_other_reads_mark_nothing():
     other = os.path.join(os.path.dirname(HOOKS), "skills", "instruction_quality", "reference", "x.md")
     assert _read_marks({"file_path": other}) == []
     assert _read_marks({"file_path": os.path.join(os.path.dirname(HOOKS), "CLAUDE.md")}) == []
-
-
-def test_a_relative_skill_read_in_another_checkout_records_that_checkouts_copy():
-    """A session started in P and run from B: a relative Read resolves in B, so the digest it records is B's
-    `SKILL.md` -- the copy `skill_in_context(root=B)` later judges -- and P's differing copy is not credited."""
-    import tempfile
-    state = tempfile.mkdtemp(prefix="skillread_")
-    sid = uuid.uuid4().hex
-    with tempfile.TemporaryDirectory() as tmp:
-        p, b = os.path.join(tmp, "P"), os.path.join(tmp, "B")
-        for root, body in ((p, "P instruction body\n"), (b, "B instruction body\n")):
-            skill = os.path.join(root, ".claude", "skills", "instruction_quality", "SKILL.md")
-            os.makedirs(os.path.dirname(skill))
-            with open(skill, "w", encoding="utf-8") as fh:
-                fh.write(body)
-        payload = {"tool_name": "Read", "session_id": sid, "cwd": b,
-                   "tool_input": {"file_path": ".claude/skills/instruction_quality/SKILL.md"},
-                   "tool_response": {"file": {"startLine": 1, "numLines": 2, "totalLines": 2}}}
-        env = hook_env(HARNESS_HOOK_STATE_DIR=state)
-        env["CLAUDE_PROJECT_DIR"] = p
-        done = subprocess.run([sys.executable, MARKER], env=env, input=json.dumps(payload),
-                              capture_output=True, text=True, timeout=30)
-        assert done.returncode == 0, done.stderr
-        sys.path.insert(0, HOOKS)
-        import _hook_state
-        saved = os.environ.get("HARNESS_HOOK_STATE_DIR")
-        os.environ["HARNESS_HOOK_STATE_DIR"] = state
-        try:
-            assert _hook_state.skill_in_context(sid, "instruction_quality", root=b), \
-                "the read records the call checkout's copy"
-            assert not _hook_state.skill_in_context(sid, "instruction_quality", root=p), \
-                "the session checkout's differing copy is not credited"
-        finally:
-            if saved is None:
-                os.environ.pop("HARNESS_HOOK_STATE_DIR", None)
-            else:
-                os.environ["HARNESS_HOOK_STATE_DIR"] = saved
 
 
 if __name__ == "__main__":

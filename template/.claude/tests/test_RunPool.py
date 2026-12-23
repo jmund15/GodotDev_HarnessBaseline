@@ -55,10 +55,10 @@ def main(tmp):
     check("exit 124 is a HANG", rc == 0 and "HANG" in out, f"rc={rc} {out!r}")
     # The wrapper's LOCK_TIMEOUT line names the lock family that starved it; the pool's result is the only thing the
     # owner sees, so the family has to survive the read.
-    locked = ("$r = ConvertFrom-WrapperOutput -Unit @{ label = 'u' } -Lines @('STATUS=LOCK_TIMEOUT  label=u  lock=machine-slots  (a peer held machine-slots > 3000000ms)') "
+    locked = ("$r = ConvertFrom-WrapperOutput -Unit @{ label = 'u' } -Lines @('STATUS=LOCK_TIMEOUT  label=u  lock=runtime-slots  (a peer held runtime-slots > 3000000ms)') "
               "-ExitCode 125 -ElapsedSec 3001; \"status=$($r.status) lock=$($r.lock)\"")
     rc, out, _ = drive(locked, tmp)
-    check("a lock timeout carries the lock family it waited on", rc == 0 and "status=LOCKED lock=machine-slots" in out, f"rc={rc} {out!r}")
+    check("a lock timeout carries the lock family it waited on", rc == 0 and "status=LOCKED lock=runtime-slots" in out, f"rc={rc} {out!r}")
     unlocked = ("$r = ConvertFrom-WrapperOutput -Unit @{ label = 'u' } -Lines @('STATUS=DONE', 'Failed: 0, Passed: 1') -ExitCode 0 -ElapsedSec 1; "
                 "\"lock=[$($r.lock)]\"")
     rc, out, _ = drive(unlocked, tmp)

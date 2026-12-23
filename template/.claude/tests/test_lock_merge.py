@@ -201,21 +201,21 @@ def case_gitattributes_and_jsonl_union(tmp):
         check("the real .gitattributes declares the lock driver",
               LOCK_ATTR in real.read_text(encoding="utf-8").splitlines(), "missing %r" % LOCK_ATTR)
     repo = new_repo(tmp / "c7", lock_text(BASE_FILES))
-    (repo / ".gitattributes").write_text(LOCK_ATTR + "\n.claude/escape_log.jsonl merge=union\n",
+    (repo / ".gitattributes").write_text(LOCK_ATTR + "\n.claude/rows.jsonl merge=union\n",
                                          encoding="utf-8", newline="\n")
-    (repo / ".claude" / "escape_log.jsonl").write_text('{"n": 0}\n', encoding="utf-8", newline="\n")
-    git(repo, "add", ".gitattributes", ".claude/escape_log.jsonl")
+    (repo / ".claude" / "rows.jsonl").write_text('{"n": 0}\n', encoding="utf-8", newline="\n")
+    git(repo, "add", ".gitattributes", ".claude/rows.jsonl")
     git(repo, "commit", "-q", "-m", "ledger")
     git(repo, "checkout", "-q", "-b", "theirs")
-    with open(repo / ".claude" / "escape_log.jsonl", "a", encoding="utf-8", newline="\n") as fh:
+    with open(repo / ".claude" / "rows.jsonl", "a", encoding="utf-8", newline="\n") as fh:
         fh.write('{"n": 2}\n')
     git(repo, "commit", "-q", "-am", "theirs append")
     git(repo, "checkout", "-q", "main")
-    with open(repo / ".claude" / "escape_log.jsonl", "a", encoding="utf-8", newline="\n") as fh:
+    with open(repo / ".claude" / "rows.jsonl", "a", encoding="utf-8", newline="\n") as fh:
         fh.write('{"n": 1}\n')
     git(repo, "commit", "-q", "-am", "ours append")
     rc = git(repo, "merge", "-q", "--no-edit", "theirs", check_rc=False).returncode
-    lines = (repo / ".claude" / "escape_log.jsonl").read_text(encoding="utf-8").splitlines()
+    lines = (repo / ".claude" / "rows.jsonl").read_text(encoding="utf-8").splitlines()
     check("a jsonl union merge keeps both appends", rc == 0 and '{"n": 1}' in lines and '{"n": 2}' in lines,
           "rc=%s lines=%r" % (rc, lines))
 

@@ -21,20 +21,15 @@ AWAY_CAP_S = 1800.0
 BIG_RESULT_CHARS = 20000
 
 
-def runner():
-    """The proof runner module (`scripts/harness_tests.py`), which owns its budgets and log paths."""
+def commit_budget_s():
+    """The proof catalog's commit-check budget, the one owner of the figure."""
     scripts = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
     sys.path.insert(0, scripts)
     try:
-        import harness_tests
-        return harness_tests
+        from _proof_runner import catalog
     finally:
         sys.path.remove(scripts)
-
-
-def commit_budget_s():
-    """The proof runner's commit-check budget, the one owner of the figure."""
-    return runner().COMMIT_BUDGET_S
+    return catalog.COMMIT_BUDGET_S
 
 
 TEST_RE = re.compile(
@@ -42,9 +37,9 @@ TEST_RE = re.compile(
     r"|gdunit|GdUnit|\btest_\w+\.(py|ps1|sh|mjs|js)\b", re.I)
 COMMIT_RE = re.compile(r"\bgit (-C \S+ )?commit\b")
 BOOKKEEPING_RE = re.compile(
-    r"task_record\.py|orchestration_metrics\.py|review_ledger\.py|rule_units\.py|worklog"
+    r"task_record\.py|orchestration_metrics\.py|review_ledger\.py|worklog"
     r"|git (-C \S+ )?(add|commit|status|diff|log|show|rev-parse|ls-files)\b"
-    r"|restate_scan|post_check\.py|session_end_check|triage\.py")
+    r"|post_check\.py|session_end_check|triage\.py")
 NOTIFIED_TOOL_RE = re.compile(r"<tool-use-id>([\w-]+)<")
 SHELLS = ("Bash", "PowerShell")
 

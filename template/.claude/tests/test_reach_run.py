@@ -56,14 +56,6 @@ DIR_TABLE = {
 }
 
 
-WIDE_TABLE = {
-    "reach": TABLE["reach"] + [{"name": "second project", "paths": ["review/**"], "cmd": "python3 rec.py wide {paths}"}],
-    "reach_exempt": TABLE["reach_exempt"],
-    "reach_fallback": "python3 rec.py wide fallback",
-    "wide": [{"runner": "python3\\s+rec\\.py\\s+wide\\b", "exempt": [], "narrow": None}],
-}
-
-
 def printed(lines, verb, *tokens):
     """Whether a line states the decision (`adds` or `skips`) and names every token: the reader, the word, the folder."""
     return any((" %s " % verb) in line and all(token in line for token in tokens) for line in lines)
@@ -142,39 +134,6 @@ def case_fallback_and_exempt():
     check("no paths run nothing", calls == [] and code == 0, "%s %s" % (calls, out))
 
 
-def case_wide_entries_in_a_dispatched_job():
-    root = plant("wide", WIDE_TABLE)
-    paths = ("--paths", "src/a.ts", "review/x.mjs")
-    job = {"CLAUDE_CODE_SIDECAR": "1", "CLAUDE_CODE_SIDECAR_KIND": "author"}
-    code, out, calls = run(root, *paths, env=job)
-    check("a non-gate sidecar skips the wide entry", not any(c[0] == "wide" for c in calls), str(calls))
-    check("its narrow entries still run", any(c[0] == "app" for c in calls), str(calls))
-    check("the skip names the entry as owed to the gate", "owed to the gate" in out and "second project" in out, out)
-    check("an owed entry is not a failure", code == 0, out)
-    check("the verdict names what is owed", out.strip().splitlines()[-1] == "reach: pass (owed to the gate: second project)", out)
-    code, out, calls = run(root, "--paths", "package.json", env=job)
-    check("the wide fallback is owed too, never run in a job", calls == [] and "fallback" in out and "owed to the gate" in out, "%s %s" % (calls, out))
-    code, out, calls = run(root, *paths, env={**job, "CLAUDE_CODE_SIDECAR_KIND": "gate"})
-    check("a gate sidecar runs the wide entry", any(c[0] == "wide" for c in calls) and "owed" not in out, "%s %s" % (calls, out))
-    code, out, calls = run(root, *paths)
-    check("the session (no sidecar marker) runs the wide entry", any(c[0] == "wide" for c in calls) and "owed" not in out, "%s %s" % (calls, out))
-    code, out, calls = run(root, "--dry-run", *paths, env=job)
-    check("a dry run in a job names the owed entry and runs nothing", calls == [] and "owed to the gate" in out, "%s %s" % (calls, out))
-
-
-def case_wide_verdict_reads_every_chunk():
-    table = dict(WIDE_TABLE, wide=[{"runner": "python3\\s+rec\\.py\\s+wide\\b", "exempt": ["keep_"], "narrow": None}])
-    root = plant("widechunks", table)
-    job = {"CLAUDE_CODE_SIDECAR": "1", "CLAUDE_CODE_SIDECAR_KIND": "author"}
-    narrow = ["review/keep_%03d_some_rather_long_component_name_%03d.mjs" % (i, i) for i in range(10)]
-    wide = ["review/other_%03d_some_rather_long_component_name_%03d.mjs" % (i, i) for i in range(400)]
-    code, out, calls = run(root, "--paths", *(narrow + wide), env=job)
-    check("a later chunk of a split path list that is wide is owed, whatever the first chunk is",
-          not any(c[0] == "wide" for c in calls) and "owed to the gate" in out, "%s %s" % (calls, out[-300:]))
-    code, out, calls = run(root, "--paths", *narrow, env=job)
-    check("a path list whose every chunk is narrow runs", any(c[0] == "wide" for c in calls) and "owed" not in out, "%s %s" % (calls, out[-300:]))
-
-
 def case_failure():
     root = plant("failing", TABLE)
     code, out, calls = run(root, "--paths", "bad/x.ts", "src/a.ts")
@@ -201,9 +160,7 @@ def case_no_config():
         check(label + " runs nothing", calls == [], str(calls))
     for key, label, table, needle in (
             ("globless", "a reach row with no globs", {"reach": [{"name": "app", "paths": [], "cmd": "python3 rec.py app"}]},
-             "reach[0].paths"),
-            ("badwide", "a malformed wide row", dict(TABLE, wide=[{"runner": "[", "exempt": [], "narrow": None}]),
-             "wide[0].runner")):
+             "reach[0].paths"),):
         code, out, calls = run(plant("noconfig-" + key, table), "--paths", "src/a.ts")
         check(label + " is refused naming it", code == 2 and "reach: not configured" in out and needle in out, out)
         check(label + " runs nothing", calls == [], str(calls))
@@ -411,7 +368,7 @@ def case_shared_text_helpers():
 
 if __name__ == "__main__":
     try:
-        for fn in (case_matched_entries, case_long_path_list_splits, case_fallback_and_exempt, case_wide_entries_in_a_dispatched_job, case_wide_verdict_reads_every_chunk, case_failure, case_dry_run,
+        for fn in (case_matched_entries, case_long_path_list_splits, case_fallback_and_exempt, case_failure, case_dry_run,
                    case_no_config, case_refusal, case_git_collection,
                    case_readers, case_directory_and_glob_readers, case_root_word_is_data, case_readers_validation,
                    case_shared_text_helpers):

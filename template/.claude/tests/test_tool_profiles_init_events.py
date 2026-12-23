@@ -54,10 +54,16 @@ runs = RUNS
 launchers = {r["launcher"] for r in runs}
 check("the fixture covers the four Claude-client launcher families", 4, len(launchers))
 
+def resolve_run(run):
+    # Captured when kinds held ai-worker by default: such a run is what a job that adds it gets.
+    add = ["mcp:ai-worker"] if any(t.startswith("mcp__ai-worker__") for t in run["tools"]) else []
+    return tp.resolve_kind(run["kind"], add=add, route="fanout", walk_mcp=False)[0]
+
+
 for run in runs:
     name = f"{run['launcher']} {run['kind']}"
     check(f"{name}: the event is a system init", ("system", "init"), (run["type"], run["subtype"]))
-    profile, _spec, _keys = tp.resolve_kind(run["kind"], route="fanout", walk_mcp=False)
+    profile = resolve_run(run)
     builtins, servers = split_tools(run["tools"])
     if run.get("stale"):
         check(f"{name}: every built-in is one the kind grants", [], sorted(builtins - set(profile["builtins"])))
@@ -94,7 +100,7 @@ check("a planted extra Edit on a scout differs from its kind", False,
 
 # a stale row skips only the missing-server direction; an extra server still fails it
 stale_row = dict(runs[0], stale="planted", tools=runs[0]["tools"] + ["mcp__nosuch__tool"])
-stale_profile, _s, _k = tp.resolve_kind(stale_row["kind"], route="fanout", walk_mcp=False)
+stale_profile = resolve_run(runs[0])
 _stale_builtins, stale_servers = split_tools(stale_row["tools"])
 check("a stale row still fails when it carries a server the kind does not grant", ["nosuch"],
       sorted(s for s in stale_servers if not server_granted(s, stale_profile["mcpServers"])))

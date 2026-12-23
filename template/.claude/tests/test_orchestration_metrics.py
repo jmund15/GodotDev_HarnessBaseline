@@ -1,8 +1,9 @@
-"""Executable regressions for actual lens sampling, the instrument-workflow set and the verdict fields rows keep."""
+"""Executable regressions for the instrument-workflow set and the judgment fields rows keep."""
 import contextlib
 import io
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,8 +17,6 @@ import _plugin_plant as plug
 
 _ENV_ROOT = tempfile.mkdtemp(prefix="metrics_base_env_")
 metrics.ARCHIVE = os.path.join(_ENV_ROOT, "archive.jsonl")
-metrics.PENDING_VERDICTS = os.path.join(_ENV_ROOT, "orchestration_verdicts.json")
-metrics.LEGACY_PENDING_VERDICTS = os.path.join(_ENV_ROOT, "legacy_verdicts.json")
 
 
 class MetricsConformance(unittest.TestCase):
@@ -25,20 +24,6 @@ class MetricsConformance(unittest.TestCase):
         rows = [dict(run=str(i), label='review:one', mandates={'one': {'outcome': 'clean', 'unique': 0}})
                 for i in range(metrics.PANEL_YIELD_WINDOW)]
         self.assertEqual(metrics.panel_yield(rows)[0], ['one'])
-
-    def test_auxiliary_never_samples(self):
-        for workflow, phase in [('review-fanout', 'Merge'), ('review-fanout', 'Verify'),
-                                ('review-fanout', 'Fold'), ('explore-fanout', 'Consolidate'),
-                                ('explore-fanout', 'Verify'), ('explore-fanout', '')]:
-            row = dict(run='run', workflow=workflow, phase=phase, label='aux', model='sonnet', effort='medium')
-            with patch.object(metrics, 'sample_kept', return_value=False):
-                self.assertFalse(metrics.sampled_out(row, {metrics._group_key(row)}), (workflow, phase))
-
-    def test_auxiliary_history_cannot_saturate_lens(self):
-        row = dict(workflow='review-fanout', phase='Merge', label='aux', model='sonnet', effort='medium', outcome='clean')
-        self.assertEqual(metrics.saturated_groups([dict(row) for _ in range(metrics.SATURATION_N)]), set())
-        row['phase'] = 'Review'
-        self.assertIn(metrics._group_key(row), metrics.saturated_groups([dict(row) for _ in range(metrics.SATURATION_N)]))
 
     def test_apply_verdict_copies_measurement(self):
         row = dict(run='run', label='arm')
@@ -99,12 +84,23 @@ class MetricsConformance(unittest.TestCase):
             self.assertEqual(rc, 2, argv)
             self.assertIn('python3 .claude/tools/metrics_report.py', err.getvalue(), argv)
 
-    def test_actual_lenses_still_sample(self):
-        for workflow, phase in [('review-fanout', 'Review'), ('explore-fanout', 'Explore')]:
-            row = dict(run='run', workflow=workflow, phase=phase, label='lens', model='sonnet', effort='medium')
-            with patch.object(metrics, 'sample_kept', return_value=False):
-                self.assertTrue(metrics.sampled_out(row, {metrics._group_key(row)}))
-
+    def test_a_linked_worktree_reads_the_main_checkouts_rotated_archives(self):
+        with tempfile.TemporaryDirectory() as box:
+            main, lane = os.path.join(box, 'main'), os.path.join(box, 'lane')
+            git = ['git', '-C', main, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid']
+            subprocess.run(['git', 'init', '-q', main], check=True)
+            subprocess.run(git + ['commit', '-q', '--allow-empty', '-m', 'base'], check=True)
+            subprocess.run(git + ['worktree', 'add', '-q', '--detach', lane], check=True)
+            for root, name in ((main, 'orchestration_metrics.jsonl.1'), (main, 'orchestration_metrics.jsonl'),
+                               (lane, 'orchestration_metrics.jsonl')):
+                path = Path(root, '.claude', name)
+                path.parent.mkdir(exist_ok=True)
+                path.write_text('{}\n', encoding='utf-8')
+            for root in (main, lane):
+                got = metrics._archive_paths(os.path.join(root, '.claude', 'orchestration_metrics.jsonl'))
+                self.assertEqual([os.path.realpath(p) for p in got],
+                                 [os.path.realpath(os.path.join(main, '.claude', 'orchestration_metrics.jsonl.1')),
+                                  os.path.realpath(os.path.join(root, '.claude', 'orchestration_metrics.jsonl'))])
 
 # Trimmed from a captured sidecar job stream (floorg4, 2026-11-29): one contiguous run of rounds,
 # scrub of machine paths and project names. Every gap between consecutive timestamped user/assistant

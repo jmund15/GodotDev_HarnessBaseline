@@ -8,7 +8,7 @@
   python3 .claude/tools/worklog.py complete "<title or search>" [--ref REF] [--date YYYY-MM-DD] [--dry-run]
   python3 .claude/tools/worklog.py complete --from FILE.jsonl [--dry-run]
 
-`add` runs the write steps of commands/reference/worklog_add.md §ADD: de-dup, place the BLOCK at
+`add` (commands/reference/worklog_add.md §ADD): de-dup, place the BLOCK at
 the top of its `## Active`/`## Ledger` domain (a missing domain heading is created at the end of
 that supersection), place an FSLINE inside `## Future Scope` for a `future` item, add a scope-4
 plan doc to `## Linked Docs` on the Active route, bump `last_updated:`, and patch the mirror.
@@ -29,7 +29,7 @@ The vault TODO directory is `TODO` under `adaptation.vault_project_dir` (the loc
 PROJECT_NAME with the `vault_project_dir` key), the same owner hooks/overnight_ask_guard.py reads; a
 lock without them is a refusal that names it. `--worklog`/`--archive`/`--mirror` override every path.
 
-`complete` runs steps 1-7 of commands/reference/worklog_complete.md: the BLOCK leaves
+`complete` (commands/reference/worklog_complete.md): the BLOCK leaves
 Worklog.md, an XLINE joins Worklog-Archive.md under its domain, both last_updated lines bump,
 and the mirror line leaves .claude/worklog-titles.md.
 
@@ -402,17 +402,6 @@ def bump(lines, pattern, value):
             return
 
 
-def bump_count(lines, tier, delta):
-    """worklog_mirror.md: the supersection count changes on every add and remove."""
-    pattern = re.compile(r"^(## %s \()(\d+)(\))$" % tier)
-    for i, raw in enumerate(lines):
-        m = pattern.match(bare(raw))
-        if m:
-            lines[i] = "%s%d%s%s" % (m.group(1), int(m.group(2)) + delta, m.group(3),
-                                     "\r" if raw.endswith("\r") else "")
-            return
-
-
 def archive_plan(text, domain, xline, fallback_eol):
     """(new text, section description)."""
     if text is None:
@@ -490,7 +479,6 @@ def mirror_plan(text, item):
                     and bare(lines[heading - 1]).strip() == ""
                     and bare(lines[heading]).strip() == ""):
                 del lines[heading]
-    bump_count(lines, item.tier, -1)
     bump(lines, LAST_SYNCED, "Last synced: " + date.today().isoformat())
     return "\n".join(lines), removed
 
@@ -736,7 +724,6 @@ def mirror_add(text, f):
         lines.insert(h + 1, line + cr)
     else:
         splice(lines, end, ["### " + f["domain"], line], cr, blank_before=True)
-    bump_count(lines, tier, 1)
     bump(lines, LAST_SYNCED, "Last synced: " + f["added"])
     return "\n".join(lines), line
 

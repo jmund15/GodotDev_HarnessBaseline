@@ -30,11 +30,9 @@ _LIVE_CLAUDE = Path(__file__).resolve().parents[1]
 
 def _tool_env():
     """The tool's environment: the one journal case imports `session_digest` and its modules, which are read from this
-    checkout's tools and hooks (they run no git), behind the planted copy's own folder. The read recorder, when set,
-    stays first on the path."""
-    recorder = [os.environ["HARNESS_READ_RECORDER"]] if os.environ.get("HARNESS_READ_LOG") and os.environ.get("HARNESS_READ_RECORDER") else []
+    checkout's tools and hooks (they run no git), behind the planted copy's own folder."""
     rest = [os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else []
-    return dict(os.environ, PYTHONPATH=os.pathsep.join(recorder + [str(_LIVE_CLAUDE / "tools"), str(_LIVE_CLAUDE / "hooks")] + rest))
+    return dict(os.environ, PYTHONPATH=os.pathsep.join([str(_LIVE_CLAUDE / "tools"), str(_LIVE_CLAUDE / "hooks")] + rest))
 
 
 class FindingsTests(unittest.TestCase):
@@ -67,7 +65,7 @@ class FindingsTests(unittest.TestCase):
         args = [sys.executable, str(TOOL), "--findings", str(source), "--out", str(out)]
         if root is not None:
             args += ["--root", str(root)]
-        proc = subprocess.run(args, capture_output=True, text=True, cwd=cwd, timeout=30, env=_tool_env())
+        proc = subprocess.run(args, capture_output=True, text=True, cwd=cwd, env=_tool_env())
         self.assertNotIn("Traceback", proc.stderr)
         return proc, json.loads(out.read_text(encoding="utf-8")) if out.exists() else None
 
@@ -246,7 +244,7 @@ class FindingsTests(unittest.TestCase):
                                "sys.exit(v.verify_findings(%r, %r, {}, False, root=%r))" % (
                                    str(ROOT / ".claude/tools"), str(self.put("rooted-in.json", [row])), str(out),
                                    str(self.root))],
-                              capture_output=True, text=True, timeout=30, env=_tool_env())
+                              capture_output=True, text=True, env=_tool_env())
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["verdicts"][0]["verdict"], "VERIFIED")
 

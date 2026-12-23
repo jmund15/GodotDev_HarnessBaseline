@@ -2,11 +2,11 @@
 """Output-cap proof for hooks/tres_script_strip_guard.py: a mass strip stays under HOOK_TEXT_CAP.
 
 A planted repo commits .tres files with a script binding, then strips it from each. The guard's
-report (worktree scan and the commit-deny hook) must hold the verdict, the instruction and the count
+report (worktree scan and commit judge) must hold the verdict, the instruction and the count
 line, with the combined output at most HOOK_TEXT_CAP bytes. A small strip prints every row and no
 count line.
 
-Both `.tres` guards render through one `_hook_parts.bounded_decision`, so this proof imports the
+Both `.tres` guards render through one `_hook_parts.bounded_report`, so this proof imports the
 output-contract cases from its nullstrip twin and supplies only the plant and the instruction token.
 
     python3 .claude/tests/test_tres_script_strip_guard_output.py
@@ -48,7 +48,7 @@ def planted_repo(root, count):
 
 GUARD = Guard(HOOK, "tres_script_strip_guard", planted_repo, "repair-inplace",
               lambda line: line.startswith("  Data/f"), "stdout",
-              absent="Data/f0199.tres", list_prefix="tres_script_strip_findings.")
+              absent="Data/f0199.tres")
 
 
 if __name__ == "__main__":

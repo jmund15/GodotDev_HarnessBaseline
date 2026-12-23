@@ -1,12 +1,18 @@
-"""The one Python reader of the sidecar usage-limit marker files.
+"""The sidecar usage-limit marker files: who is spent, until when, and what clears it.
 
-`sidecar_common.sh` (`sc_exhausted_marker`) writes them and resolves the same directory in shell, which cannot
-import this: keep its default path in step. Layout: <dir>/<transport>.json, and for one pool member
-<dir>/members/<transport>/<member>.json."""
+Layout: <dir>/<transport>.json, and for one pool member <dir>/members/<transport>/<member>.json, which never refuses
+the rest of its transport. The default folder is under the home, not the repository, so every session, worktree and
+fan-out on the machine reads the same marker. `refusal` answers a launch (provider_bands.may_start), `standing` answers a
+placement, `mark` records a stop (tools/job_runner.py)."""
 import json
-import sys
 import os
+import sys
+import time
 from pathlib import Path
+
+# A limit whose stream named no reset time, and an unreadable marker, hold this long.
+DEFAULT_SECONDS = 1800
+REFUSED = 10
 
 
 def exhausted_dir():
@@ -19,11 +25,12 @@ def marker_path(transport, member=None):
 
 
 def superseded(marker, capacity):
-    """True when a provider reading observed after the marker was written shows every window under 100% used:
+    """True when a live `available` reading observed after the marker was written shows every window under 100% used:
     the limit lifted early (an owner's banked reset), so the marker's 30-minute default no longer holds.
     An auth marker never lifts this way: quota room says nothing about a failed login."""
     from datetime import datetime
-    if not isinstance(marker, dict) or not isinstance(capacity, dict) or marker.get("reason") == "auth":
+    if (not isinstance(marker, dict) or not isinstance(capacity, dict) or marker.get("reason") == "auth"
+            or capacity.get("status") != "available" or capacity.get("liveFailure") is not None):
         return False
     try:
         written = float(marker["writtenAt"])
@@ -56,7 +63,6 @@ def lift_if_room(transport, data=None, now=None, runner=None):
     (`provider_capacity.reading` owns that). An auth marker, an expired one and a pool member's are not
     this question's. Returns True when the marker was deleted.
     """
-    import time
     import provider_capacity
     now = time.time() if now is None else now
     marker = read(transport)
@@ -72,7 +78,7 @@ def lift_if_room(transport, data=None, now=None, runner=None):
         return False
     observed = provider_capacity._epoch(got.get("observedAt"))
     if (got.get("status") != "available" or got.get("liveFailure") is not None
-            or observed is None or observed < written):
+            or observed is None or observed <= written):
         return False
     again = read(transport)
     if again is None or again.get("writtenAt") != written:
@@ -84,12 +90,74 @@ def lift_if_room(transport, data=None, now=None, runner=None):
     return True
 
 
-def main(argv):
-    if len(argv) == 2 and argv[0] == "lift":
-        return 0 if lift_if_room(argv[1]) else 1
-    print("usage: exhausted_marker.py lift <transport>  (exit 0 when the marker was lifted)", file=sys.stderr)
-    return 2
+def standing(transport, member=None, capacity=None, now=None):
+    """(marker, expiry epoch) while `transport`'s marker holds, else None. Reads only: an expired marker, and one a
+    `capacity` reading taken after it shows lifted, hold nothing."""
+    now = time.time() if now is None else now
+    path = marker_path(transport, member)
+    if not path.is_file():
+        return None
+    marker = read(transport, member) or {}
+    try:
+        expires = float(marker["expiresAt"])
+    except (KeyError, TypeError, ValueError):
+        try:
+            marker, expires = {}, path.stat().st_mtime + DEFAULT_SECONDS
+        except OSError:
+            return None  # another launch lifted it
+    if expires <= now or (not member and superseded(marker, capacity)):
+        return None
+    return marker, expires
 
 
-if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+def refusal(transport, member=None, now=None, data=None):
+    """The lines that refuse a launch on `transport` while its marker holds, or None. No launch flag overrides one:
+    -A spends past a band and -U lifts a registry suspension, and a spent allowance answers neither. A transport's own
+    marker yields first to a reading taken after it."""
+    now = time.time() if now is None else now
+    path = marker_path(transport, member)
+    if not path.is_file():
+        return None
+    if not member and lift_if_room(transport, data=data, now=now):
+        return None
+    found = standing(transport, member, now=now)
+    if found is None:
+        return None
+    marker, expires = found
+    when = time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(expires))
+    scope = "the %s member %s" % (transport, member) if member else "the %s provider" % transport
+    reroute = "  Route this work to another provider: python3 .claude/tools/model_registry.py available"
+    if marker.get("reason") == "auth":
+        return ["[sidecar] REFUSING: %s failed to authenticate (label %s). Its marker expires %s."
+                % (scope, marker.get("label") or "?", when), reroute,
+                "  The owner re-logs in to this plan, then deletes %s" % path]
+    basis = ("the member cooldown" if member else "the provider's reset time" if marker.get("resetsAt")
+             else "the 30-minute default; the stream named no reset time")
+    return ["[sidecar] REFUSING: %s hit its usage limit. Its exhausted marker expires %s (%s)." % (scope, when, basis),
+            reroute, "  -A and -U do not override an exhausted provider. Owner override: delete %s" % path]
+
+
+def mark(transport, member=None, reset=None, label=None, session=None, reason=None, now=None):
+    """Write the marker, unless a live one stands: the first stop's reset time is the one that holds."""
+    now = time.time() if now is None else now
+    prior = read(transport, member) or {}
+    try:
+        if float(prior["expiresAt"]) > now:
+            return
+    except (KeyError, TypeError, ValueError):
+        pass
+    reset = int(reset) if str(reset or "").isdigit() and int(reset) > now else None
+    data = {"schemaVersion": 1, "transport": transport, "writtenAt": now,
+            "expiresAt": reset or int(now + DEFAULT_SECONDS), "resetsAt": reset, "label": label or None,
+            "sessionId": session or None}
+    if reason:
+        data["reason"] = reason
+    if member:
+        data.update(member=member, failures=int(prior.get("failures") or 0) + 1)
+    path = marker_path(transport, member)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+    from _hook_state import replace_path
+    temp = path.with_name(".exhausted-%d-%s" % (os.getpid(), path.name))
+    temp.write_text(json.dumps(data), encoding="utf-8")
+    replace_path(str(temp), str(path))

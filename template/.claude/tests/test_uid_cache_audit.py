@@ -28,7 +28,7 @@ def cache_bytes(entries):
 def run_hook(cwd, *args):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     return subprocess.run([sys.executable, str(HOOK), *args], cwd=str(cwd), env=env,
-                          capture_output=True, text=True, timeout=120)
+                          capture_output=True, text=True)
 
 
 def make_repo(root):

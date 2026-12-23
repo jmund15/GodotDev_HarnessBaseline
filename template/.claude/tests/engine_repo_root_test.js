@@ -30,9 +30,8 @@ async function prompts(script, args) {
 const job = { label: 'a', promptPath: 'a.md', model: 'sonnet', effort: 'low', kind: 'author' }
 const SPILL_ENGINES = {
   'dispatch.js': { jobs: [job] },
-  'dispatch_chains.js': { chains: [{ name: 'lane', jobs: [job] }] },
 }
-const CLOSE_ENGINES = ['dispatch', 'dispatch_chains', 'worklog_relevance']
+const CLOSE_ENGINES = ['dispatch', 'worklog_relevance']
 
 ;(async () => {
   for (const [script, shape] of Object.entries(SPILL_ENGINES)) {

@@ -52,24 +52,6 @@ def main():
     results.append(check("approving_gates.trusted_root: /c/ cwd is the project root",
                          got is not None and same(got, root), "got %r" % (got,)))
 
-    # approving_gates: `git -C <root>` in /c/ form equals the C:/ form.
-    cmd_c = ["git", "-C", spelled, "commit"]
-    cmd_w = ["git", "-C", native(root), "commit"]
-    ok_c, why_c = approving_gates._commit_shape(cmd_c, root)
-    ok_w, why_w = approving_gates._commit_shape(cmd_w, root)
-    results.append(check("approving_gates._commit_shape: /c/ -C root decides as C:/ does",
-                         (ok_c, why_c) == (ok_w, why_w), "msys=%r native=%r" % ((ok_c, why_c), (ok_w, why_w))))
-
-    # approving_gates: a read-only probe's `git -C <root>` in /c/ form is accepted.
-    index_c, why_pc = approving_gates._probe_subcommand(["git", "-C", spelled, "status"], root)
-    results.append(check("approving_gates._probe_subcommand: /c/ -C root is accepted",
-                         index_c == 3, "index=%r why=%r" % (index_c, why_pc)))
-
-    # approving_gates: a leading `cd /c/<root>` wrapper is stripped as the project root.
-    stripped = approving_gates.without_output_wrappers("cd %s && git status" % spelled, root)
-    results.append(check("approving_gates.without_output_wrappers: cd to /c/ root is stripped",
-                         stripped.strip() == "git status", "got %r" % (stripped,)))
-
     # composed_output_guard: a ~/.claude path in /c/ form is the user-level Claude dir.
     user_file = os.path.join(os.path.expanduser("~"), ".claude", "x.json")
     results.append(check("composed_output_guard._in_user_claude: /c/ spelling of ~/.claude",

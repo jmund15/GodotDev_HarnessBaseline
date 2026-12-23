@@ -51,8 +51,8 @@ print("=" * 78)
 
 # --- tier_of ------------------------------------------------------------------------------
 for model, expected in [
-    ("fable", "minimal"),
-    ("claude-fable-5-1[1m]", "minimal"),
+    ("fable", "condensed"),
+    ("claude-fable-5-1[1m]", "condensed"),
     ("claude-mythos-5-1", "detailed"),        # no registry row: unknown reads detailed
     ("claude-opus-5[1m]", "condensed"),
     ("claude-opus-5-5[1m]", "condensed"),
@@ -66,24 +66,9 @@ for model, expected in [
     got = _model_tier.tier_of(model)
     check(f"tier_of({model!r}) == {expected}", got == expected, got)
 
-# --- session_tier round trip --------------------------------------------------------------
-os.environ["HARNESS_HOOK_STATE_DIR"] = STATE_DIR
-check("session_tier() of an unseen session is detailed",
-      _model_tier.session_tier("unseen-session") == "detailed")
-_model_tier.write_session_tier("sess-fable-1", "fable")
-check("session_tier() reads back the cached tier",
-      _model_tier.session_tier("sess-fable-1") == "minimal")
-from _hook_state import state_path, update_json_locked  # noqa: E402
-for legacy, expected in [("opus", "condensed"), ("terse", "condensed"), ("strict", "detailed"),
-                         ("fable", "minimal")]:
-    sid = f"sess-legacy-{legacy}"
-    update_json_locked(state_path(sid), lambda st, v=legacy: st.__setitem__(_model_tier.TIER_KEY, v))
-    check(f"a cached legacy `{legacy}` tier reads as {expected}",
-          _model_tier.session_tier(sid) == expected)
-
 # --- rails stdout: exactly one tier line, no output-shape clause ---------------------------
 CASES = [
-    ("fable", "minimal", True),
+    ("fable", "condensed", True),
     ("claude-opus-5[1m]", "condensed", False),
     ("sonnet", "detailed", False),
     ("claude-mythos-5-1", "detailed", False),
@@ -112,7 +97,7 @@ for model, expected, wants_verify in CASES:
 # A delegate's payload model is the model the launcher gave the child; its rails read at that row's
 # `railTier`, the tier a native Workflow seat of the same model gets (`workflow_provider_guard._rails_map`).
 # The old `CLAUDE_CODE_SIDECAR_TIER` env no launcher set is no input: planting it changes nothing.
-for model, expected in [("claude-opus-5-5", "condensed"), ("claude-fable-5-2", "minimal"),
+for model, expected in [("claude-opus-5-5", "condensed"), ("claude-fable-5-2", "condensed"),
                         ("claude-sonnet-5-5", "detailed"), ("gpt-6-luna", "detailed"),
                         ("claude-mythos-5-1", "detailed"), (None, "detailed")]:
     label = f"delegate model={model or '<absent>'}"

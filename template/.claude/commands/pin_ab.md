@@ -36,7 +36,7 @@ mandatory per-job `model`/`effort` pins, the same `promptPath` twice) and `tools
 ## Profile pairs (`--profiles`)
 
 A profile spec is the sidecar's own contract: a `kind` with `+`/`-` items relative to that kind's
-row (`arm,+mcp:ai-worker`, `scout,-mcp:ai-worker`). The row itself — every kind's built-ins and
+row (`arm,+mcp:ai-worker`, `scout,+mcp:ai-worker`). The row itself — every kind's built-ins and
 MCP servers — lives in the project's tool-profile table; nothing here restates it. An `arm` spec needs its
 task built-ins, passed as the job's `baseBuiltins` (`-B`); `reference/sidecar_dispatch.md` §Tool profile
 owns why.

@@ -311,12 +311,12 @@ def planted_reads(engine, *, committed=None, objects=None, logs=None, deletions=
         if reply is not None:
             code, out = reply
             return done(args, code, out if isinstance(out, bytes) else out.encode("utf-8"))
+        if "--diff-filter=D" in args:
+            split = args.index("--")
+            found = {rel: deletions.get((rel, args[split - 1]), deletions.get(rel)) for rel in args[split + 1:]}
+            return done(args, 0, "".join("\0%s retire\n\n%s\n" % (sha, rel) for rel, sha in found.items() if sha).encode())
         if args and args[0] == "log":
             rel = args[-1]
-            if "--diff-filter=D" in args:
-                rev = args[args.index("--") - 1] if "--" in args and args.index("--") >= 1 else None
-                found = deletions.get((rel, rev), deletions.get(rel))
-                return done(args, 0, (found + "\n").encode() if found else b"")
             if "--format=%H" in args:
                 return done(args, 0, "".join(sha + "\n" for sha in logs.get(rel, [])).encode())
         if args and args[0] == "cat-file" and "-e" in args:

@@ -5,11 +5,11 @@ Transcript Summary Builder - Creates concise summaries (~10-20KB) from transcrip
 
 Optimized for:
 - Post-compaction resume (primary): task state, last request, todo status
-- Correction/error->resolution extraction: what got corrected, what broke and how
-  it got fixed — useful signal for any session, not just code ones
+- Every owner prompt, and every tool error or denial with the agent's next move
 - Human review: readable narrative flow
 
-Used by transcript_backup.py during streaming copy.
+It tags no owner message by its words: what a message means is the reader's judgment.
+Used by transcript_backup.py and tools/session_digest.py.
 """
 
 import heapq
@@ -24,77 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _owner_text import classify, queued_owner_prompt  # noqa: E402
 
 
-# =============================================================================
-# Pattern Library
-# =============================================================================
-
-# Patterns indicating user corrections/signals
-CORRECTION_PATTERNS = [
-    r'\bno[,.]?\s',              # "no, " "no."
-    r'\bdon\'?t\b',              # "don't", "dont"
-    r'\binstead\b',              # "instead"
-    r'\balways\b',               # "always"
-    r'\bnever\b',                # "never"
-    r'\bnot\s+right\b',          # "not right"
-    r'\bwrong\b',                # "wrong"
-    r'\bcorrect\b',              # "correct"
-    r'\bshould\s+be\b',          # "should be"
-    r'\bshould\s+have\b',        # "should have"
-    r'\bactually\b',             # "actually"
-    r'\bremember\b',             # "remember"
-    r'\bmake\s+sure\b',          # "make sure"
-    r'\bprefer\b',               # "prefer"
-    r'\bwant\b',                 # "want"
-    r'\buse\s+\w+\s+instead\b',  # "use X instead"
-    r'\bnext\s+time\b',          # "next time"
-    r'\bfollow\b.*\brule\b',     # "follow the rule"
-    r'\bdid\s+you\b',            # questions about actions
-    r'\bwhy\s+did\b',            # questioning actions
-    r'\bwhy\s+didn\'?t\b',       # questioning inaction
-]
-
-# Compile patterns for efficiency
-COMPILED_CORRECTION_PATTERNS = [(p, re.compile(p, re.IGNORECASE)) for p in CORRECTION_PATTERNS]
-
-# Process friction voiced by the user: blocking waits, regressions in how the agent works, workarounds.
-FRICTION_PATTERNS = [
-    r'\bblock(?:ing|ed)\b', r'\bused\s+to\b', r'\bunacceptable\b', r'\bannoying\b', r'\bworkaround\b',
-    r'\bwhy\s+(?:do|are|is)\s+you\b', r'\bagain\b', r'\bstill\b', r'\bskipp?(?:ed|ing)\b', r'\bglossed\b',
-    r'\bhindered\b', r'\bfriction\b', r'\bnever\s+again\b', r'\blapse\b',
-]
-COMPILED_FRICTION_PATTERNS = [(p, re.compile(p, re.IGNORECASE)) for p in FRICTION_PATTERNS]
 COMPACTION_MARKER = 'This session is being continued'
-
-# Error detection patterns by type
-ERROR_PATTERNS = {
-    'build_error': [
-        re.compile(r'error CS\d+:', re.IGNORECASE),
-        re.compile(r'MSBUILD.*error', re.IGNORECASE),
-        re.compile(r'Build FAILED', re.IGNORECASE),
-    ],
-    'test_failure': [
-        re.compile(r'Expected:.*Actual:', re.IGNORECASE),
-        re.compile(r'Failed!.*Failed:\s*\d+', re.IGNORECASE),
-        re.compile(r'Assert\w+\s+failed', re.IGNORECASE),
-    ],
-    'tool_error': [
-        re.compile(r'"is_error":\s*true', re.IGNORECASE),
-        re.compile(r'Exit code [1-9]'),
-        re.compile(r'command not found', re.IGNORECASE),
-    ],
-}
-
-# Resolution detection patterns by type
-RESOLUTION_PATTERNS = {
-    'build_success': [
-        re.compile(r'Build succeeded', re.IGNORECASE),
-        re.compile(r'0 Error\(s\)', re.IGNORECASE),
-    ],
-    'test_pass': [
-        re.compile(r'Passed!.*Failed:\s*0', re.IGNORECASE),
-        re.compile(r'All tests passed', re.IGNORECASE),
-    ],
-}
 
 
 # =============================================================================
@@ -130,22 +60,6 @@ def extract_content(entry: dict) -> str:
         return ' '.join(parts)
 
     return str(content)
-
-
-def detect_correction_signals(content: str) -> list[str]:
-    """Return list of matched correction pattern strings."""
-    content_lower = content.lower()
-    matched = []
-
-    for pattern_str, compiled in COMPILED_CORRECTION_PATTERNS:
-        if compiled.search(content_lower):
-            matched.append(pattern_str)
-
-    return matched
-
-
-def detect_friction_signals(content: str) -> list[str]:
-    return [p for p, c in COMPILED_FRICTION_PATTERNS if c.search(content)]
 
 
 def _block_text(content) -> str:
@@ -184,24 +98,6 @@ def _tool_input_excerpt(name: str, input_data: dict) -> str:
     return _tool_input_value(name, input_data)[:200]
 
 
-def detect_error_type(content: str) -> str | None:
-    """Detect if content contains an error and return its type."""
-    for error_type, patterns in ERROR_PATTERNS.items():
-        for pattern in patterns:
-            if pattern.search(content):
-                return error_type
-    return None
-
-
-def detect_resolution_type(content: str) -> str | None:
-    """Detect if content contains a resolution and return its type."""
-    for resolution_type, patterns in RESOLUTION_PATTERNS.items():
-        for pattern in patterns:
-            if pattern.search(content):
-                return resolution_type
-    return None
-
-
 def truncate_at_sentence(content: str, max_len: int = 500) -> str:
     """Truncate content at sentence boundary, respecting max_len."""
     if len(content) <= max_len:
@@ -219,25 +115,6 @@ def truncate_at_sentence(content: str, max_len: int = 500) -> str:
         return truncated[:last_space].strip() + '...'
 
     return truncated.strip() + '...'
-
-
-def classify_message_signal(content: str) -> str:
-    """Classify the primary signal type of a user message."""
-    content_lower = content.lower()
-
-    if '?' in content and any(w in content_lower for w in ['why', 'how', 'what', 'where', 'when', 'did you']):
-        return 'question'
-
-    if any(compiled.search(content_lower) for _, compiled in COMPILED_CORRECTION_PATTERNS[:10]):  # High-signal patterns
-        return 'correction'
-
-    if any(w in content_lower for w in ['implement', 'create', 'add', 'fix', 'update', 'run', 'make']):
-        return 'instruction'
-
-    if any(w in content_lower for w in ['yes', 'ok', 'good', 'looks good', 'approved', 'lgtm', 'proceed']):
-        return 'approval'
-
-    return 'other'
 
 
 # =============================================================================
@@ -309,20 +186,15 @@ def owner_row(entry: dict, message: dict, index: int, full_evidence: bool, on_to
 
     if content.startswith('[Request interrupted'):
         return 'interrupt', {'index': index, 'timestamp': entry.get('timestamp'), 'content': content[:120],
-                             'signals': ['interrupt'], 'matched_patterns': []}, content
+                             'signals': ['interrupt']}, content
 
     if not content.strip() or (not full_evidence and len(content) < 10):
         return None
 
-    signals = detect_correction_signals(content)
-    signal_type = classify_message_signal(content)
-    friction = detect_friction_signals(content)
     return 'prompt', {
         'index': index,
         'timestamp': entry.get('timestamp'),
         'content': content if full_evidence else truncate_at_sentence(content, 2000),
-        'signals': ([signal_type] if signal_type != 'other' else []) + (['friction'] if friction else []),
-        'matched_patterns': (signals + friction)[:6],
     }, content
 
 
@@ -343,108 +215,6 @@ def owner_line(line: str, index: int, full_evidence: bool = True):
         return owner_row(entry, message, index, full_evidence)
     except Exception:
         return None
-
-
-# =============================================================================
-# Error Tracker (error -> resolution pairing)
-# =============================================================================
-
-class ErrorTracker:
-    """
-    Tracks errors and pairs them with resolutions within a window.
-
-    Key design: Errors expire after RESOLUTION_WINDOW messages to avoid
-    false pairings with unrelated resolutions.
-    """
-
-    RESOLUTION_WINDOW = 50  # Messages to wait for resolution
-    MAX_PENDING = 10        # Max pending errors to track
-
-    def __init__(self):
-        self.pending_errors: list[dict] = []  # [{type, preview, message_idx}]
-        self.resolved_pairs: list[dict] = []  # [{error_type, error_preview, resolution_type, resolved}]
-        self.message_count = 0
-
-    def record_error(self, error_type: str, content: str, message_idx: int):
-        """Record a new error, evicting oldest if at capacity."""
-        if len(self.pending_errors) >= self.MAX_PENDING:
-            oldest = self.pending_errors.pop(0)
-            self.resolved_pairs.append({
-                'error_type': oldest['type'],
-                'error_preview': oldest['preview'],
-                'resolution_type': None,
-                'resolved': False
-            })
-
-        self.pending_errors.append({
-            'type': error_type,
-            'preview': truncate_at_sentence(content, 300),
-            'message_idx': message_idx
-        })
-
-    def check_resolution(self, resolution_type: str, message_idx: int):
-        """Check if a resolution matches any pending errors."""
-        compatibility = {
-            'build_success': ['build_error'],
-            'test_pass': ['test_failure'],
-        }
-
-        compatible_errors = compatibility.get(resolution_type, [])
-
-        for i, error in enumerate(self.pending_errors):
-            if error['type'] in compatible_errors:
-                if message_idx - error['message_idx'] <= self.RESOLUTION_WINDOW:
-                    resolved_error = self.pending_errors.pop(i)
-                    self.resolved_pairs.append({
-                        'error_type': resolved_error['type'],
-                        'error_preview': resolved_error['preview'],
-                        'resolution_type': resolution_type,
-                        'resolved': True
-                    })
-                    return True
-
-        return False
-
-    def expire_old_errors(self, current_idx: int):
-        """Move expired pending errors to unresolved list."""
-        expired = []
-        remaining = []
-
-        for error in self.pending_errors:
-            if current_idx - error['message_idx'] > self.RESOLUTION_WINDOW:
-                expired.append(error)
-            else:
-                remaining.append(error)
-
-        self.pending_errors = remaining
-
-        for error in expired:
-            self.resolved_pairs.append({
-                'error_type': error['type'],
-                'error_preview': error['preview'],
-                'resolution_type': None,
-                'resolved': False
-            })
-
-    def finalize(self) -> tuple[list[dict], list[dict]]:
-        """
-        Return (resolved_pairs, unresolved_errors).
-        Moves any remaining pending to unresolved.
-        """
-        for error in self.pending_errors:
-            self.resolved_pairs.append({
-                'error_type': error['type'],
-                'error_preview': error['preview'],
-                'resolution_type': None,
-                'resolved': False
-            })
-
-        self.pending_errors = []
-
-        resolved = [p for p in self.resolved_pairs if p['resolved']]
-        unresolved = [p for p in self.resolved_pairs if not p['resolved']]
-
-        return resolved, unresolved
 
 
 # =============================================================================
@@ -653,14 +423,13 @@ class TranscriptSummaryBuilder:
         self.processing_error_rows = []
         self.tool_call_count = 0
 
-        self.user_messages: list[dict] = []        # High-signal user messages
+        self.user_messages: list[dict] = []        # Owner prompts and interrupts
         self.tool_counts: dict[str, int] = {}       # Tool usage counts
         self.recent_tools: list[dict] = []          # Last N tool calls
         self.last_user_request: str | None = None   # Most recent user message
         self.todo_states: list[dict] = []           # Final todo state
         self.files_modified: dict[str, int] = {}    # {file_path: edit_count}
 
-        self.error_tracker = ErrorTracker()
         self.context_census = ContextCensus()
 
         self.friction: list[dict] = []              # Tool errors/denials + the assistant's next move
@@ -732,20 +501,15 @@ class TranscriptSummaryBuilder:
         if kind == 'interrupt':
             return
         self.last_user_request = truncate_at_sentence(content, 500)
-        error_type = detect_error_type(content)
-        if error_type:
-            self.error_tracker.record_error(error_type, content, self.message_count)
 
     def _process_assistant_message(self, entry: dict, message: dict):
-        """Process an assistant message, tracking tool calls and resolutions."""
+        """Process an assistant message, tracking tool calls."""
         if entry.get('isSidechain'):
             return
 
         content = message.get('content', []) if message else entry.get('content', [])
 
         if not isinstance(content, list):
-            content_str = str(content)
-            self._check_errors_and_resolutions(content_str)
             return
 
         for block in content:
@@ -763,7 +527,6 @@ class TranscriptSummaryBuilder:
                 if self._open_friction is not None and text.strip():
                     self._open_friction['response'] = text.strip() if self.full_evidence else truncate_at_sentence(text.strip(), 400)
                     self._open_friction = None
-                self._check_errors_and_resolutions(text)
 
     def _process_tool_use(self, block: dict):
         """Track tool usage and file modifications."""
@@ -806,9 +569,8 @@ class TranscriptSummaryBuilder:
                 self.todo_states = todos  # Keep overwriting with latest
 
     def _process_tool_result(self, block: dict, entry: dict | None = None):
-        """Check tool results for errors/resolutions; an is_error result opens a friction row."""
+        """An is_error tool result opens a friction row."""
         content = _block_text(block.get('content', ''))
-        self._check_errors_and_resolutions(content)
 
         is_error = bool(block.get('is_error', False))
         if self.recent_tools and 'success' not in self.recent_tools[-1]:
@@ -832,36 +594,11 @@ class TranscriptSummaryBuilder:
             self.friction.append(row)
             self._open_friction = row
 
-    def _check_errors_and_resolutions(self, content: str):
-        """Check content for errors and resolutions, updating tracker."""
-        error_type = detect_error_type(content)
-        if error_type:
-            self.error_tracker.record_error(error_type, content, self.message_count)
-
-        resolution_type = detect_resolution_type(content)
-        if resolution_type:
-            self.error_tracker.check_resolution(resolution_type, self.message_count)
-
-        if self.message_count % 20 == 0:
-            self.error_tracker.expire_old_errors(self.message_count)
-
     def finalize(self, *, backup_limits: bool = True) -> dict:
         """
         Generate the final summary dictionary.
         Call after processing all lines.
         """
-        resolved_errors, unresolved_errors = self.error_tracker.finalize()
-
-        feedback_loops = [
-            {
-                'error_type': e['error_type'],
-                'error_preview': e['error_preview'],
-                'resolution_type': e['resolution_type'],
-                'resolved': e['resolved']
-            }
-            for e in resolved_errors
-        ]
-
         duration_seconds = None
         if self.first_timestamp and self.last_timestamp:
             try:
@@ -872,7 +609,7 @@ class TranscriptSummaryBuilder:
                 pass
 
         result = {
-            'schema_version': '1.2',
+            'schema_version': '1.3',
             'session_id': self.session_id,
             'generated_at': datetime.now().isoformat(),
             'transcript_path': self.transcript_path,
@@ -901,16 +638,9 @@ class TranscriptSummaryBuilder:
                 omitted_friction_rows=0 if self.full_evidence else max(0, len(self.friction) - 200),
                 text_mode='full prompts/errors; source indices retained' if self.full_evidence else 'bounded previews'),
 
-            'error_resolution_pairs': feedback_loops,
-
             'tool_summary': {
                 'by_tool': self.tool_counts,
                 'recent_calls': self.recent_tools[-10:]  # Last 10 for quick reference
-            },
-
-            'errors': {
-                'resolved': [e for e in resolved_errors],
-                'unresolved': unresolved_errors
             },
 
             'task_state': {
@@ -933,8 +663,7 @@ def _bound_backup_collections(summary):
         'compactions.timestamps': 20, 'context_census.boundaries': 20,
         'context_census.tool_results.by_tool': 100,
         'context_census.attachments.by_type': 100,
-        'tool_summary.by_tool': 100, 'error_resolution_pairs': 50,
-        'errors.resolved': 50, 'errors.unresolved': 50,
+        'tool_summary.by_tool': 100,
         'task_state.todo_final_state': 100, 'evidence_coverage.processing_error_rows': 50,
     }
     omitted = summary['evidence_coverage']['omitted_collections']

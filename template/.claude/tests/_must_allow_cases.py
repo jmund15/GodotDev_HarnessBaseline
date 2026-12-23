@@ -6,9 +6,7 @@ re-runnable proof, or it is a hope).
 
 `cleanup()` removes every fixture root the cases use; the caller invokes it once it has run them.
 
-`planted` is the caller's `{"head": {...}, "offend": {...}, "setup": fn}` spec for `hook`
-(`_merge_guard_cases.MERGE_PLANTED[hook]` for the eight it covers); this module holds none, so each
-hook's planted content has one home. `head` and `setup` are the committed base; `offend` is the
+`planted` is the caller's `{"head": {...}, "offend": {...}, "setup": fn}` spec for `hook`. `head` and `setup` are the committed base; `offend` is the
 content the merged branch carries. With no spec the merged branch carries a non-domain file.
 
     M1  `git merge feature` run in a fresh `git worktree add` checkout                  -> allow
@@ -16,11 +14,8 @@ content the merged branch carries. With no spec the merged branch carries a non-
     M3  a commit of a non-domain file in a fresh clone, which lacks every gitignored input
         (`.claude/tests/`, `.claude/cache/`, the stamp under `.claude/logs/`)           -> allow
 
-M2 (`git merge --continue` after a conflict resolved to one parent's side) is arm B of
-`_merge_guard_cases.merge_run_for`; a floor proof outside it carries its own M2 case.
-
-M1 expects allow because the merge authors nothing (`hooks/_commit_scope.authored_paths`), and M3
-because its commit touches no domain file.
+M1 expects allow because a merge's content was judged where it was committed, and M3 because its commit touches no
+domain file.
 The caller runs each payload through its own channel and installs any hook copy it runs into `cwd`.
 """
 import os

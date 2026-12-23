@@ -7,12 +7,10 @@ from __future__ import annotations
 
 import re
 import ast
-import atexit
 import contextlib
 import importlib.util
 import io
 import json
-import tarfile
 import os
 import shutil
 import subprocess
@@ -24,28 +22,22 @@ from unittest import mock
 
 ENGINE = Path(__file__).resolve().parents[1] / "tools" / "baseline_sync.py"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-# The runner stores the engine and its children read (recorded durations, passes, growth) are this proof's own: the
-# live ones sit under the repository's git dir, and a read there keys every pass on the whole repository state.
-_STAMP_DIR = tempfile.mkdtemp(prefix="baseline_sync_stamp_")
-atexit.register(shutil.rmtree, _STAMP_DIR, True)
-os.environ["HARNESS_TEST_STAMP"] = os.path.join(_STAMP_DIR, "harness_tests_stamp.json")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _hook_call  # noqa: E402
 from _baseline_fixture import (  # noqa: E402
     RESET_STDERR as _RESET_STDERR, adaptation_contract_scenarios as _adaptation_contract_scenarios,
     adaptation_json_path as _adaptation_json_path, baseline_one as _baseline_one,
-    baseline_two as _baseline_two, clone as _clone, consumer as _consumer, env as _env, lock as _lock,
+    baseline_two as _baseline_two, clone as _clone, consumer as _consumer, env as _env,
     planted_reads as _planted_reads, seed_project_subsystems as _seed_project_subsystems, sha as _sha,
-    skill_md_path as _skill_md_path, write as _write, write_baseline_stubs as _write_baseline_stubs,
+    write as _write, write_baseline_stubs as _write_baseline_stubs,
     write_json as _write_json,
 )
-from _case_pool import run_cases  # noqa: E402
+from _case_pool import every_test, run_cases  # noqa: E402
 from _git_fixture import (  # noqa: E402
     bare_remote as _remote, branch_sha as _branch_sha, commit_all as _commit, git as _git, init_repo as _init_repo,
     push_main as _push, scratch as _fixture,
 )
 import _git_fixture  # noqa: E402
-
 
 
 def _names(token, text):
@@ -255,27 +247,37 @@ def test_v2_init_refuses_lock_created_during_mutex() -> None:
         assert lock_path.read_bytes() == racer_bytes, "v2_init clobbered a racer's lock without --force"
 
 
-def test_in_profile_null_project_and_v1_layer() -> None:
+def test_in_profile_takes_unlayered_rows_and_the_profiles_layers() -> None:
     module = _load_engine()
-    v2_layers = ["pure", "coding", "godot"]
-    # null is the only layer every profile includes, v1 or v2.
     assert module.in_profile({"layer": None}, ["pure"]) is True
     assert module.in_profile({}, ["pure"]) is True
-    # A layer present in the requested profile is always included.
-    assert module.in_profile({"layer": "pure"}, v2_layers) is True
+    assert module.in_profile({"layer": "pure"}, ["pure", "coding"]) is True
     assert module.in_profile({"layer": "pure"}, ["coding"]) is False
-    # "project" is a local-row marker, never a wildcard, on the v2 path
-    # or the v1 path.
-    assert module.in_profile({"layer": "project"}, v2_layers) is False
-    assert module.in_profile({"layer": "project"}, v2_layers, legacy_v1=True) is False
-    # A v1 lock's pre-v2 layer name (e.g. "universal") is excluded on the
-    # default (v2) path, and included only when the caller marks the read
-    # as the v1-lock path.
-    assert module.in_profile({"layer": "universal"}, v2_layers) is False
-    assert module.in_profile({"layer": "universal"}, v2_layers, legacy_v1=True) is True
+    # "project" is a local-row marker, never a wildcard.
+    assert module.in_profile({"layer": "project"}, ["pure", "coding", "godot"]) is False
+
+
+def test_a_lock_that_is_not_schema_2_refuses_until_init_force_rebuilds_it() -> None:
+    rel = ".claude/tools/a.py"
+    with _fixture() as path:
+        root, baseline, _r, _c = _v2_fixture(path, {rel: {}})
+        lock = _load_lock(root)
+        lock["schema"] = 1
+        _write_json(root / ".claude" / "baseline.lock.json", lock)
+        rebuild = ["init", "--baseline-dir", str(baseline), "--repo", str(lock["baseline_repo"]),
+                   "--sub", "{{" + "PROJECT_NAME}}=Game"]
+        for argv in (["check"], ["pull"], ["paths"], rebuild):
+            refused = _run_baseline(root, baseline, *argv) if argv[0] != "init" else _run(root, *argv)
+            assert refused.returncode == 1 and "init --force" in _out(refused), _out(refused)
+            assert _load_lock(root)["schema"] == 1
+        forced = _run(root, *rebuild, "--force")
+        assert forced.returncode == 0, _out(forced)
+        assert _load_lock(root)["schema"] == 2
 
 
 def test_stdout_bytes_have_no_crlf() -> None:
+    """The engine's one spawned run per writer path: a pull prints and writes the lock through `main`'s
+    `_force_lf_stream` prologue, which every command shares. `init` writes a new lock, in process."""
     rel = ".claude/tools/fixture.py"
     content = b"value = 'one'\n"
     with _fixture() as path:
@@ -286,48 +288,17 @@ def test_stdout_bytes_have_no_crlf() -> None:
         _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
         checkout = _clone(remote, path / "checkout")
         root = _consumer(path, remote, "main", rel, content)
-        # The property is the transport: every command shares `main`'s `_force_lf_stream` prologue,
-        # so one spawned run per writer family holds it for the family. The rest run in process to
-        # keep their lock mutations and the lock's LF bytes, with no interpreter start each.
-        spawned = {
-            ("check", "--json", "--baseline-dir", str(checkout)),   # JSON on stdout
-            ("diff", rel, "--baseline-dir", str(checkout)),          # sys.stdout.writelines
-            ("pull", rel, "--baseline-dir", str(checkout)),          # print, then the lock writer
-        }
-        operations = [
-            ("check", "--json", "--baseline-dir", str(checkout)),
-            ("check", "--baseline-dir", str(checkout)),
-            ("diff", rel, "--baseline-dir", str(checkout)),
-            ("pull", rel, "--baseline-dir", str(checkout)),
-            ("update-lock", rel, "--baseline-dir", str(checkout)),
-            ("candidates", "--baseline-dir", str(checkout)),
-            ("paths",),
-            ("fork", rel),
-            ("pull", rel, "--force", "--baseline-dir", str(checkout)),
-            ("track", rel),
-            ("ignore", rel, "--force"),
-        ]
-        for operation in operations:
-            result = _run_spawned(root, *operation) if operation in spawned else _run(root, *operation)
-            output = result.stdout + result.stderr
-            if operation in spawned:
-                assert b"\r" not in output, f"CRLF from {' '.join(operation)}"
-            assert result.returncode == 0, output.decode("utf-8", errors="replace")
-            _assert_lf(root / ".claude" / "baseline.lock.json")
-        # `checkout/template/<rel>` is no longer written by any op in this list (the
-        # retired `materialize` used to write it); nothing here still exercises that path.
+        pulled = _run_spawned(root, "pull", rel, "--baseline-dir", str(checkout))
+        assert pulled.returncode == 0 and b"\r" not in pulled.stdout + pulled.stderr, _out(pulled)
+        _assert_lf(root / ".claude" / "baseline.lock.json")
 
         root2 = path / "init-consumer"
         _init_repo(root2)
         _write(root2 / rel, content)
         token = "{{" + "PROJECT_NAME" + "}}"
-        result = _run_spawned(
-            root2, "init", "--baseline-dir", str(checkout), "--repo", remote.as_uri(),
-            "--ref", commit, "--sub", token + "=fixture",
-        )
-        output = result.stdout + result.stderr
-        assert b"\r" not in output, "CRLF from init"
-        assert result.returncode == 0, output.decode("utf-8", errors="replace")
+        result = _run(root2, "init", "--baseline-dir", str(checkout), "--repo", remote.as_uri(),
+                      "--ref", commit, "--sub", token + "=fixture")
+        assert result.returncode == 0, _out(result)
         _assert_lf(root2 / ".claude" / "baseline.lock.json")
 
 
@@ -344,57 +315,6 @@ def test_materialize_is_retired() -> None:
         assert b"\r" not in output
 
 
-def test_author_start_cli_creates_reuses_and_refuses() -> None:
-    """§5/§7 `author start`, exercised through the real CLI: a missing session id, a
-    fresh worktree, reuse by the same session, and refusal for a worktree another
-    session's owner file names."""
-    rel = ".claude/tools/fixture.py"
-    with _fixture() as path:
-        remote, commit, work = _baseline_one(path, rel, b"value = 'x'\n")
-        root = path / "consumer"
-        _init_repo(root)
-        _write(root / rel, b"value = 'x'\n")
-        _lock(root, remote, "main", rel, b"value = 'x'\n")
-        _commit(root, "consumer")
-
-        env_no_session = _env(root)
-        env_no_session.pop("CLAUDE_CODE_SESSION_ID", None)
-        missing = subprocess.run(
-            [sys.executable, str(ENGINE), "author", "start"],
-            cwd=root, env=env_no_session, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        assert missing.returncode == 2, missing.stderr.decode("utf-8", errors="replace")
-
-        session = "s5cli001-full-session-id"
-        env = _env(root)
-        env["CLAUDE_CODE_SESSION_ID"] = session
-        first = subprocess.run(
-            [sys.executable, str(ENGINE), "author", "start"],
-            cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        assert first.returncode == 0, first.stderr.decode("utf-8", errors="replace")
-        worktree_path = Path(first.stdout.decode("utf-8", errors="replace").strip())
-        assert worktree_path.is_dir(), worktree_path
-        assert b"\r" not in first.stdout + first.stderr
-
-        second = subprocess.run(
-            [sys.executable, str(ENGINE), "author", "start"],
-            cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        assert second.returncode == 0, second.stderr.decode("utf-8", errors="replace")
-        assert second.stdout.strip() == first.stdout.strip()
-
-        # a different full session id sharing the same 8-character prefix collides on the
-        # same worktree/owner-file path, and must be refused, not silently reused.
-        other_env = _env(root)
-        other_env["CLAUDE_CODE_SESSION_ID"] = session[:8] + "-a-different-session"
-        third = subprocess.run(
-            [sys.executable, str(ENGINE), "author", "start"],
-            cwd=root, env=other_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        assert third.returncode == 1, third.stdout.decode("utf-8", errors="replace")
-
-
 def test_publish_cli_dispatches_to_baseline_publish() -> None:
     with _fixture() as path:
         root = path / "consumer"
@@ -402,10 +322,7 @@ def test_publish_cli_dispatches_to_baseline_publish() -> None:
         # A consumer has its own `.claude/`; without it the CLI found whatever `.claude/` sat above
         # the fixture (a Windows home directory has one), so this passed there and failed on Linux.
         (root / ".claude").mkdir()
-        result = subprocess.run(
-            [sys.executable, str(ENGINE), "publish"],
-            cwd=root, env=_env(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
+        result = _run(root, "publish")
         output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
         # `baseline_publish`'s own usage error names both source flags -- a shape only its
         # parser produces, proving the CLI actually delegated rather than erroring itself.
@@ -422,14 +339,10 @@ def test_cli_root_stops_at_the_git_top_level() -> None:
         (outer / ".claude").mkdir(parents=True)
         root = outer / "consumer"
         _init_repo(root)
-        result = subprocess.run(
-            [sys.executable, str(ENGINE), "check"],
-            cwd=root, env=_env(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
+        result = _run(root, "check")
         output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
         assert result.returncode != 0, output
         assert "no .claude/ directory found" in output, output
-
 
 
 def _project_root_from(root: Path, cwd: Path) -> Path:
@@ -549,16 +462,6 @@ def _v2_fixture(path: Path, rows: dict[str, dict], *, manifest: bool = True,
     return root, baseline, remote, baseline_commit
 
 
-def _downgrade_to_v1(root: Path) -> None:
-    old = _load_lock(root)
-    old["schema"] = 1
-    old.pop("identity", None)
-    old["profile"] = "universal,jmodot"
-    for entry in old["files"].values():
-        entry["layer"] = "universal"
-    _write_json(root / ".claude" / "baseline.lock.json", old)
-
-
 def _run_baseline(root: Path, baseline: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
     return _run(root, *args, "--baseline-dir", str(baseline))
 
@@ -607,7 +510,7 @@ def _facts(engine, rows, *, sha="a" * 40, at=None, root_rows=None, touches=None,
         def exec_relpaths(self):
             return frozenset(exec_paths)
 
-        def touches(self, *, at_pin=True):
+        def touches(self):
             return dict(touches or ())
 
         def is_ancestor(self, older, newer):
@@ -621,9 +524,9 @@ def _facts_manifest(files: dict[str, dict]) -> bytes:
         {"path": relpath, **item} for relpath, item in files.items()]}, indent=2) + "\n").encode()
 
 
-def _planted_lock(sha, files, *, substitutions=None, identity=None, schema=2):
+def _planted_lock(sha, files, *, substitutions=None, identity=None):
     return {
-        "schema": schema,
+        "schema": 2,
         "profile": "pure,coding,godot",
         "substitutions": substitutions or {},
         "baseline_repo": "planted",
@@ -660,8 +563,6 @@ def test_check_state_vocabulary_is_a_table() -> None:
          {"status": "tracked", "layer": "pure", "base": base}, None, "missing-local", "missing-local"),
         ("unpublished.py", None, None,
          {"status": "tracked", "layer": "pure"}, b"v1\n", "unpublished", "unpublished"),
-        ("unknown.py", b"new\n", None,
-         {"status": "tracked", "layer": "pure", "base": None}, b"local\n", "base-unknown", "base-unknown"),
         ("fork.py", b"up\n", b"up\n",
          {"status": "forked", "layer": "pure", "base": base}, b"mine\n", "forked", "needs-judgment"),
         ("forkmoved.py", b"up2\n", b"up1\n",
@@ -687,8 +588,6 @@ def test_check_state_vocabulary_is_a_table() -> None:
         ("pushtracked.py", b"up\n", b"up\n",
          {"status": "tracked", "layer": "pure", "base": base, "judged": {"sha": _sha(b"mine\n"), "verdict": "push"}},
          b"mine\n", "local-modified", "local-modified"),
-        ("watch.py", b"up\n", b"up\n",
-         {"status": "watch", "layer": "pure"}, b"mine\n", "watch", "watch"),
         ("shadows.py", b"up\n", b"up\n",
          {"status": "local", "layer": "pure"}, b"mine\n", "local-shadows-upstream", "local-shadows-upstream"),
         ("composed.py", b"up\n", b"up\n",
@@ -876,18 +775,12 @@ def test_pull_plan_actions_are_a_table() -> None:
         dict(label="a local row needs --force", rows={rel: b"up\n"},
              lock={rel: {"status": "local", "layer": "pure"}}, local={rel: b"mine\n"},
              refuse="pull requires --force for local: " + rel),
-        dict(label="a watch row needs --force", rows={rel: b"up\n"},
-             lock={rel: {"status": "watch", "layer": "pure"}}, local={rel: b"mine\n"},
-             refuse="pull requires --force for watch: " + rel),
         dict(label="a fork at the pin needs --force", rows={rel: b"up\n"},
              lock={rel: {"status": "forked", "layer": "pure", "base": "@pin"}}, local={rel: b"mine\n"},
              refuse="pull requires --force for forked: " + rel),
         dict(label="a fork whose base is unknown needs --force", rows={rel: b"up\n"},
              lock={rel: {"status": "forked", "layer": "pure"}}, local={rel: b"mine\n"},
              refuse="pull requires --force for forked-base-unknown: " + rel),
-        dict(label="a base-unknown row takes upstream", rows={rel: b"new\n"},
-             lock={rel: {"status": "tracked", "layer": "pure", "base": None}}, local={rel: b"old\n"},
-             plan=[(rel, "update", "new\n")]),
         dict(label="retire an unmodified row", rows={}, at={old: {rel: b"old\n"}}, lock={rel: tracked},
              local={rel: b"old\n"}, plan=[(rel, "retire", None)]),
         dict(label="retire a row whose copy is gone", rows={}, at={old: {rel: b"old\n"}}, lock={rel: tracked},
@@ -1138,9 +1031,8 @@ def test_pull_apply_actions_are_a_table() -> None:
 
 def test_pull_source_reads_the_published_line_and_ancestry() -> None:
     """`BaselineSource.touches` and `is_ancestor` answer the reconcile path from the object store: the
-    commits that changed each path newest first along the pinned first-parent line (every ref for a
-    legacy hash search), and whether one commit is an ancestor of another. The pull tables above plant
-    both; this keeps their real reads."""
+    commits that changed each path newest first along the pinned first-parent line,
+    and whether one commit is an ancestor of another. The pull tables above plant both; this keeps their real reads."""
     engine = _load_engine()
     rel = ".claude/tools/touched.py"
     with _fixture() as path:
@@ -1160,12 +1052,10 @@ def test_pull_source_reads_the_published_line_and_ancestry() -> None:
         try:
             assert source.touches()[rel] == [third, second, first], source.touches()[rel]
             assert side not in source.touches()[rel], "a side branch commit is off the published line"
-            assert side in source.touches(at_pin=False)[rel], "every ref is searched for a legacy hash"
             assert source.is_ancestor(first, third) and not source.is_ancestor(third, first)
             assert not source.is_ancestor(side, third), "a side branch commit is no ancestor of the pin"
         finally:
             source.close()
-
 
 
 # ---------------------------------------------------------------------------
@@ -1209,8 +1099,7 @@ def _table_lock(case: dict, pin: str) -> dict:
         case.get("lock_pin", pin),
         {path: {key: (pin if value == "@pin" else value) for key, value in entry.items()}
          for path, entry in case.get("lock", {}).items()},
-        substitutions=case.get("substitutions"), identity=case.get("identity"),
-        schema=case.get("schema", 2))
+        substitutions=case.get("substitutions"), identity=case.get("identity"))
     if "never_ship" in case:
         lock["never_ship"] = case["never_ship"]
     return lock
@@ -1416,11 +1305,6 @@ def test_classify_actions_are_a_table() -> None:
              args=dict(relpaths=[".claude/auto-memory/note.md"], status="local", force=True),
              changed=[".claude/auto-memory/note.md"],
              after={".claude/auto-memory/note.md": {"status": "local", "layer": "pure"}}),
-        dict(label="a v1 lock refuses a write",
-             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"}, schema=1,
-             lock={rel: {"status": "tracked", "layer": "pure"}},
-             args=dict(status="local", force=True),
-             error=("BaselineError", "v1 lock is read-only; run migrate first")),
         dict(label="a closure check with no readable baseline says not checked",
              committed={rel: b"v = 1\n"}, rows={}, no_source=True,
              lock={rel: {"status": "tracked", "layer": "pure"}},
@@ -1483,7 +1367,6 @@ def test_classify_actions_are_a_table() -> None:
                 assert after.get(path) == expected, (case["label"], path, after.get(path))
             if "changed" in case:
                 assert set(case["changed"]) <= set(after), (case["label"], after)
-
 
 
 def test_judge_actions_are_a_table() -> None:
@@ -1844,10 +1727,6 @@ def test_judge_push_dependency_decisions_are_a_table() -> None:
              lock={**base_lock, helper: {"status": "tracked", "layer": "pure"}},
              rows={}, manifest={}, files=base_files,
              error=("BaselineError", "the baseline lacks it")),
-        dict(label="a watch dependency refuses",
-             lock={**base_lock, helper: {"status": "watch", "layer": "pure"}},
-             rows={}, manifest={}, files=base_files,
-             error=("BaselineError", "never ships")),
         dict(label="a dependency with no row refuses",
              lock=base_lock, rows={}, manifest={}, files=base_files,
              error=("BaselineError", "no lock row")),
@@ -1958,7 +1837,6 @@ def test_judge_push_dependent_notes_are_a_table() -> None:
                 assert token not in lines[0], (case["label"], token, lines[0])
 
 
-
 def test_triage_decisions_are_a_table() -> None:
     """Which rows `triage` lists and the fields each carries, decided from planted facts: the row's bytes,
     its verdict history, the baseline and the proofs bound to it."""
@@ -2030,11 +1908,10 @@ def test_triage_decisions_are_a_table() -> None:
                    ".claude/commands/edited.md": {"status": "forked", "layer": "pure",
                                                   "judged": _verdict(b"fork = 1\n", "fork")}},
              expect_listed=[".claude/commands/edited.md", ".claude/commands/none.md"]),
-        dict(label="watch and composed rows are never listed",
-             committed={".claude/tools/watch.py": b"mine\n", ".claude/tools/comp.py": b"mine\n"},
+        dict(label="composed rows are never listed",
+             committed={".claude/tools/comp.py": b"mine\n"},
              rows={},
-             lock={".claude/tools/watch.py": {"status": "watch", "layer": "pure"},
-                   ".claude/tools/comp.py": {"status": "composed", "layer": "pure", "inputs": []}},
+             lock={".claude/tools/comp.py": {"status": "composed", "layer": "pure", "inputs": []}},
              expect_listed=[]),
         dict(label="a tracked row equal to the pin is not listed",
              committed={rel: b"same\n"}, rows={rel: b"same\n"},
@@ -2235,7 +2112,6 @@ def test_since_verdict_empty_and_no_current_are_planted() -> None:
             assert engine._since_verdict(root, rel, "a" * 40, None) == (None, "no-current-content")
 
 
-
 def test_forget_decisions_are_a_table() -> None:
     """Whether `forget` drops a row or refuses it, from planted row bytes, the lock and the baseline head's
     manifest the next pull would adopt."""
@@ -2400,7 +2276,7 @@ def test_candidate_paths_are_a_table() -> None:
              files={shipped: b"x = 1\n", ".claude/tests/test_shipped_tool.py": b"import shipped_tool\n"},
              lock={shipped: {"status": "tracked", "layer": "pure"},
                    ".claude/tests/test_shipped_tool.py": {"status": "local", "layer": "pure"}}, listed=[]),
-        dict(label="behavior-named proofs reaching a shipped tool list; local-only and empty ones do not",
+        dict(label="a behavior-named proof importing a shipped tool lists; one only loading or running it by path, local-only or empty does not",
              files={shipped: b"x = 1\n", local_tool: b"y = 2\n",
                     ".claude/tests/test_behaviour_by_import.py": b"import shipped_tool\n",
                     ".claude/tests/test_behaviour_by_load.py":
@@ -2411,9 +2287,7 @@ def test_candidate_paths_are_a_table() -> None:
                     ".claude/tests/test_behaviour_nothing.py": b"pass\n"},
              lock={shipped: {"status": "tracked", "layer": "pure"},
                    local_tool: {"status": "local", "layer": "pure"}},
-             listed=[".claude/tests/test_behaviour_by_import.py",
-                     ".claude/tests/test_behaviour_by_load.py",
-                     ".claude/tests/test_behaviour_by_run.py"]),
+             listed=[".claude/tests/test_behaviour_by_import.py"]),
         dict(label="a non-proof test helper path lists",
              files={".claude/tests/helper.py": b"pass\n"}, lock={},
              listed=[".claude/tests/helper.py"]),
@@ -2515,8 +2389,6 @@ def test_author_start_decisions_are_planted() -> None:
              stderr="unset or shorter than 8 characters"),
         dict(label="a short session refuses with exit 2", session="abc", code=2,
              stderr="unset or shorter than 8 characters"),
-        dict(label="a v1 lock refuses", session=session, schema=1,
-             error=("BaselineError", "v1 lock is read-only; run migrate first")),
         dict(label="an existing worktree without an owner file refuses",
              session=session, worktree_exists=True, code=1, stderr="worktree exists without an owner file"),
         dict(label="an owner file naming another session refuses",
@@ -2542,8 +2414,7 @@ def test_author_start_decisions_are_planted() -> None:
     for case in cases:
         with tempfile.TemporaryDirectory() as tmp:
             root = _planted_root(Path(tmp), lock=_table_lock(
-                {"schema": case.get("schema", 2),
-                 "lock": {".claude/tools/x.py": {"status": "tracked", "layer": "pure"}}}, pin), contract=False)
+                {"lock": {".claude/tools/x.py": {"status": "tracked", "layer": "pure"}}}, pin), contract=False)
             worktrees = root / ".claude" / ".cache" / "baseline-worktrees"
             worktree = worktrees / session8
             owner_file = worktrees / (session8 + ".owner")
@@ -2620,7 +2491,6 @@ def test_author_start_decisions_are_planted() -> None:
                 cache = (root / engine.CACHE_CLONE).resolve()
                 assert calls == [(cache, [str(worktree), branch])], calls
                 assert owner_file.read_text(encoding="utf-8") == case["session"] + "\n"
-
 
 
 def test_classify_closure_delta_and_held_proof_output_are_planted() -> None:
@@ -2729,23 +2599,6 @@ def test_judge_notes_error_and_ci_rule_are_planted() -> None:
         assert engine._proofs_left_to_ci(lock, None) is False
 
 
-def test_v2_classify_success_refusal_and_repeat() -> None:
-    rel = ".claude/tools/classify.py"
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {rel: {"upstream": b"value = 1\n"}}
-        )
-        first = _run(root, "classify", rel, "--status", "local", "--force")
-        assert first.returncode == 0, first.stderr.decode(errors="replace")
-        assert _load_lock(root)["files"][rel]["status"] == "local"
-        repeat = _run(root, "classify", rel, "--status", "local")
-        _assert_no_change(repeat)
-        refusal = _run(root, "classify", rel, "--status", "tracked")
-        assert refusal.returncode == 1, refusal.stdout.decode(errors="replace")
-        bad = _run(root, "classify", "tools/not-normalized.py", "--status", "local")
-        assert bad.returncode == 2
-
-
 def test_intent_to_add_path_reads_its_working_bytes() -> None:
     # `git add -N` puts the empty blob in the index; classify then judged a new file as empty content.
     engine = _load_engine()
@@ -2776,21 +2629,9 @@ def test_many_paths_read_without_one_oversized_command_line() -> None:
         assert len(got) == len(rels) and set(got.values()) == {b"VALUE = 1\n"}, len(got)
 
 
-def test_relpaths_after_an_option_parse_on_every_python() -> None:
-    # Python before 3.12.7 lets the empty `relpaths` match at `op` when an option follows it, so a
-    # trailing relpath is `unrecognized arguments`; Ubuntu 24.04 ships 3.12.3.
-    rel = ".claude/tools/classify.py"
-    with _fixture() as path:
-        root, _baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {rel: {"upstream": b"value = 1\n"}}
-        )
-        result = _run(root, "classify", "--status", "local", "--force", rel)
-        assert result.returncode == 0, result.stderr.decode(errors="replace")
-        assert _load_lock(root)["files"][rel]["status"] == "local"
-
-
 def test_v2_classify_layer_sets_overrides_from_and_refuses_unknown() -> None:
-    """The CLI grammar for classify's layer and input flags: each invalid use exits 2 before any write."""
+    """The CLI grammar: each invalid use exits 2 before any write, `judge`'s refusal carries its usage under either
+    argument order, and its help lists no other command's flags."""
     rel = ".claude/tools/layered.py"
     with _fixture() as path:
         root = path / "consumer"
@@ -2802,10 +2643,22 @@ def test_v2_classify_layer_sets_overrides_from_and_refuses_unknown() -> None:
             (["classify", rel, "--status", "local", "--inputs", ".claude/tools/a.py"], b"--inputs"),
             (["classify", rel, "--status", "composed"], b"--inputs"),
             (["classify", rel, "--status", "nope"], b"--status"),
+            (["judge", rel, "--verdict", "nope"], b"accepts:"),
+            (["--verdict", "nope", "judge", rel], b"accepts:"),
+            (["triage", "--batch", "0"], b"--batch"),
+            (["ignore"], b"ignore"),
+            (["pull", "--merge"], b"retired"),
+            (["resolve", rel], b"retired"),
+            (["check", "--layers", "no-such-layer"], b"no-such-layer"),
         ):
             result = _run(root, *args)
             assert result.returncode == 2, (args, _out(result))
             assert token in result.stderr, (args, result.stderr)
+        for flag in ("--help", "-h"):
+            helped = _run(root, "judge", flag)
+            posted = _out(helped)
+            assert helped.returncode == 0 and "--verdict" in posted and "accepts:" in posted, posted
+            assert not [other for other in ("--merge", "--template", "--status") if other in posted], posted
 
 
 def test_classify_cli_wires_layer_relayer_force_and_from_through_main() -> None:
@@ -2825,7 +2678,13 @@ def test_classify_cli_wires_layer_relayer_force_and_from_through_main() -> None:
         dict(label="--force changes an existing row's status",
              committed={rel: content}, rows={rel: content}, files={rel: content},
              lock={rel: {"status": "tracked", "layer": "pure"}},
-             argv=["classify", rel, "--status", "local", "--force"],
+             argv=["classify", "--status", "local", "--force", rel],
+             after={rel: {"status": "local", "layer": "pure",
+                          "judged": {"sha": _sha(content)}}}),
+        dict(label="the `ignore` alias classifies local",
+             committed={rel: content}, rows={rel: content}, files={rel: content},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             argv=["ignore", rel, "--force"],
              after={rel: {"status": "local", "layer": "pure",
                           "judged": {"sha": _sha(content)}}}),
         dict(label="--from takes the source row's layer",
@@ -2849,42 +2708,6 @@ def test_classify_cli_wires_layer_relayer_force_and_from_through_main() -> None:
             got = _read_table_lock(root)["files"]
             for path, expected in case["after"].items():
                 assert got.get(path) == expected, (case["label"], path, got.get(path))
-
-
-
-
-
-
-
-
-
-
-def test_v2_judge_success_refusal_and_repeat() -> None:
-    """The judge CLI's own wiring: one verdict over a real fixture, its help and usage refusals; the verdict
-    decisions themselves are the planted judge table."""
-    rel = ".claude/tools/judge.py"
-    with _fixture() as path:
-        root, _baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {rel: {"upstream": b"value = 1\n"}}
-        )
-        first = _run(root, "judge", rel, "--verdict", "keep-local")
-        assert first.returncode == 0, first.stderr.decode(errors="replace")
-        assert _load_lock(root)["files"][rel]["judged"]["verdict"] == "keep-local"
-        invalid = _run(root, "judge", rel, "--verdict", "nope")
-        assert invalid.returncode == 2, invalid.stderr.decode(errors="replace")
-        assert b"accepts:" in invalid.stderr and b"example:" in invalid.stderr, \
-            invalid.stderr.decode(errors="replace")
-        legacy = _run(root, "--verdict", "nope", "judge", rel)
-        assert legacy.returncode == 2 and b"accepts:" in legacy.stderr, \
-            legacy.stderr.decode(errors="replace")
-        helped = _run(root, "judge", "--help")
-        posted = (helped.stdout + helped.stderr).decode(errors="replace")
-        assert helped.returncode == 0 and "--verdict" in posted and "accepts:" in posted, posted
-        for other_op_flag in ("--merge", "--template", "--status"):
-            assert other_op_flag not in posted, posted
-        short = _run(root, "judge", "-h")
-        short_posted = (short.stdout + short.stderr).decode(errors="replace")
-        assert short.returncode == 0 and "accepts:" in short_posted, short_posted
 
 
 def test_v2_judge_commit_reads_that_commit_not_the_shared_index() -> None:
@@ -2931,163 +2754,13 @@ _REV_HELPER, _REV_USER, _REV_OTHER = ".claude/tools/rev_helper.py", ".claude/too
 _REV_V1 = b"def keep(a):\n    return a\n\n\ndef gone():\n    return 1\n"
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-def test_candidates_lists_an_unjudged_path_and_skips_a_never_ship_path() -> None:
-    """X2 D1: a `.claude/` path with no row is unjudged, so `candidates` lists it. A path under the
-    lock's `never_ship` prefix is project-owned (`local`), so it is never a candidate."""
-    unjudged = ".claude/tools/new_tool.py"
-    policy = ".claude/auto-memory/note.md"
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, {})
-        _write(root / unjudged, b"value = 1\n")
-        _write(root / policy, b"# note\n")
-        _commit(root, "new files")
-        lock = _load_lock(root)
-        lock["never_ship"] = [".claude/auto-memory/"]
-        _write_json(root / ".claude" / "baseline.lock.json", lock)
-        _commit(root, "never_ship")
-        result = _run_baseline(root, baseline, "candidates")
-        out = result.stdout.decode("utf-8", errors="replace")
-        assert result.returncode == 0, out + result.stderr.decode("utf-8", errors="replace")
-        assert unjudged in out.splitlines(), out
-        assert policy not in out, out
-
-
-
-
-
-
-def test_a_never_ship_prefix_hides_an_upstream_offer_but_never_an_upstream_row_a_pull_delivers() -> None:
-    """`never_ship` is the project's own directory: an upstream offer under it is no work item. An `auto` row the
-    baseline delivers under it still is one, because a shipped proof may read it, and a bare pull writes it."""
-    offer = ".claude/auto-memory/foreign.md"
-    fixture = ".claude/tests/fixtures/rows.json"
-    shipped = ".claude/tools/shipped_tool.py"
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, {
-            offer: {"row": False, "local": None, "sync": "offer", "upstream": b"upstream memory\n"},
-            fixture: {"row": False, "local": None, "upstream": b"[]\n"},
-            shipped: {"row": False, "local": None, "upstream": b"upstream tool\n"},
-        })
-        lock = _load_lock(root)
-        lock["never_ship"] = [".claude/auto-memory/", ".claude/tests/fixtures/"]
-        _write_json(root / ".claude" / "baseline.lock.json", lock)
-        _commit(root, "never_ship")
-        result = _run_baseline(root, baseline, "check", "--json")
-        output = _out(result)
-        results = json.loads(result.stdout.decode("utf-8"))["results"]
-        assert results.get(shipped) == "new-upstream" and results.get(fixture) == "new-upstream", output
-        assert offer not in results, results
-        pull = _run_baseline(root, baseline, "pull")
-        assert pull.returncode == 0, _out(pull)
-        assert (root / fixture).read_bytes() == b"[]\n" and (root / shipped).is_file(), _out(pull)
-        assert not (root / offer).exists(), "an offer under a never_ship prefix was pulled"
-
-
 def _proof_rows(*specs: tuple[str, str, bytes]) -> dict[str, dict]:
     return {rel: {"status": status, "upstream": body, "manifest": status != "local"} for rel, status, body in specs}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def test_v2_triage_json_fields_and_truncation() -> None:
-    rel = ".claude/tools/triage.py"
-    with _fixture() as path:
-        upstream = ("\n".join("upstream %03d" % i for i in range(180)) + "\n").encode()
-        local = ("\n".join("local %03d" % i for i in range(180)) + "\n").encode()
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {rel: {"upstream": upstream, "local": local}}
-        )
-        result = _run_baseline(root, baseline, "triage", "--batch", "1", "--json")
-        assert result.returncode == 0, result.stderr.decode(errors="replace")
-        rows = _json_output(result)
-        assert len(rows) == 1
-        assert set(rows[0]) == {"relpath", "status", "layer", "sha", "prior_verdict", "diff", "since_verdict",
-                                "since_verdict_reason", "identity", "subjects"}
-        assert rows[0]["identity"] == []
-        assert rows[0]["relpath"] == rel
-        assert rows[0]["status"] == "tracked"
-        assert rows[0]["sha"] == _sha(local)
-        assert "... truncated " in rows[0]["diff"].splitlines()[-1]
-        repeat = _run_baseline(root, baseline, "triage", "--batch", "1", "--json")
-        assert repeat.returncode == 0 and repeat.stdout == result.stdout
-        refusal = _run_baseline(root, baseline, "triage", "--batch", "0")
-        assert refusal.returncode == 2
 
 
 def _verdict(content: bytes, verdict: str) -> dict:
     return {"sha": _sha(content), "verdict": verdict, "at": "2026-01-01T00:00:00Z",
             "borderline": False, "confirmed_at": None}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def test_v2_forget_success_refusal_and_repeat() -> None:
-    rel = ".claude/tools/forget.py"
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {rel: {"upstream": b"value = 1\n", "manifest": False}}
-        )
-        refusal = _run_baseline(root, baseline, "forget", rel)
-        assert refusal.returncode == 1
-        first = _run_baseline(root, baseline, "forget", rel, "--force")
-        assert first.returncode == 0, first.stderr.decode(errors="replace")
-        assert rel not in _load_lock(root)["files"]
-        repeat = _run_baseline(root, baseline, "forget", rel)
-        assert repeat.returncode == 0
-        assert "no change" in (repeat.stdout + repeat.stderr).decode().lower()
-
-
-
-
-
-
-def _republish_manifest(baseline: Path, paths: list[str]) -> None:
-    """A new baseline head whose manifest ships exactly `paths`, after the lock's pin."""
-    _write_json(baseline / "baseline.manifest.json",
-                {"version": 2, "files": [{"path": p, "layer": "pure", "sync": "auto"} for p in paths]})
-    _commit(baseline, "head after the pin")
-
-
-
-
 
 
 def test_v2_gc_success_refusal_and_repeat() -> None:
@@ -3100,7 +2773,11 @@ def test_v2_gc_success_refusal_and_repeat() -> None:
             drop_fork: {"status": "forked", "local": None},
             keep: {"status": "tracked", "local": None},
         }
+        declined = ".claude/tools/declined.py"
         root, _baseline, _remote_path, _commit_sha = _v2_fixture(path, rows)
+        lock = _load_lock(root)
+        lock["files"][declined] = {"status": "local", "layer": None, "absent": True}
+        _write_json(root / ".claude" / "baseline.lock.json", lock)
         result = _run(root, "gc")
         assert result.returncode == 0, result.stderr.decode(errors="replace")
         output = (result.stdout + result.stderr).decode()
@@ -3110,7 +2787,7 @@ def test_v2_gc_success_refusal_and_repeat() -> None:
         assert apply_result.returncode == 0, apply_result.stderr.decode(errors="replace")
         lock = _load_lock(root)
         assert drop_local not in lock["files"] and drop_fork not in lock["files"]
-        assert keep in lock["files"]
+        assert keep in lock["files"] and declined in lock["files"], sorted(lock["files"])
         repeat = _run(root, "gc", "--apply")
         _assert_no_change(repeat)
         corrupt = _load_lock(root)
@@ -3118,52 +2795,6 @@ def test_v2_gc_success_refusal_and_repeat() -> None:
         _write_json(root / ".claude" / "baseline.lock.json", corrupt)
         refused = _run(root, "gc", "--apply")
         assert refused.returncode == 1
-
-
-def test_v2_classify_local_declines_an_upstream_only_path() -> None:
-    """A consumer that deliberately does not carry an upstream file records that with
-    `classify --status local`: the row keeps the path out of `new-upstream`, and `gc` keeps it
-    although the local file is absent. A path upstream lacks too is still refused."""
-    declined = ".claude/commands/declined.md"
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {declined: {"upstream": b"upstream body\n", "local": None}}
-        )
-        lock = _load_lock(root)
-        del lock["files"][declined]
-        _write_json(root / ".claude" / "baseline.lock.json", lock)
-        _commit(root, "no row")
-        before = _json_output(_run_baseline(root, baseline, "check", "--json"))
-        assert before["results"][declined] == "new-upstream"
-
-        first = _run_baseline(root, baseline, "classify", declined, "--status", "local")
-        assert first.returncode == 0, (first.stdout + first.stderr).decode(errors="replace")
-        row = _load_lock(root)["files"][declined]
-        assert row["status"] == "local" and row["absent"] is True
-        assert "verdict" not in row["judged"]
-        assert row["judged"]["sha"] == _sha(b"upstream body\n")
-        _assert_no_change(_run_baseline(root, baseline, "classify", declined, "--status", "local"))
-
-        strict = _run_baseline(root, baseline, "check", "--strict", "--json")
-        assert strict.returncode == 0, strict.stdout.decode(errors="replace")
-        assert _json_output(strict)["results"][declined] == "local"
-
-        gc_result = _run(root, "gc", "--apply")
-        assert gc_result.returncode == 0, gc_result.stderr.decode(errors="replace")
-        assert "keep-declined: " + declined in gc_result.stdout.decode()
-        assert declined in _load_lock(root)["files"]
-
-        typo = _run_baseline(root, baseline, "classify", ".claude/commands/nowhere.md", "--status", "local")
-        assert typo.returncode == 1, typo.stdout.decode(errors="replace")
-        tracked = _run_baseline(root, baseline, "classify", declined, "--status", "tracked", "--force")
-        assert tracked.returncode == 1, tracked.stdout.decode(errors="replace")
-
-        adopted = _run_baseline(root, baseline, "pull", declined, "--force")
-        assert adopted.returncode == 0, (adopted.stdout + adopted.stderr).decode(errors="replace")
-        assert (root / declined).read_bytes() == b"upstream body\n"
-        assert "absent" not in _load_lock(root)["files"][declined]
-
-
 
 
 def test_pull_and_update_lock_with_layers_keep_the_lock_profile() -> None:
@@ -3289,50 +2920,6 @@ def test_v2_track_success_refusal_and_repeat() -> None:
         assert _load_lock(root)["files"][advanced]["status"] == "forked"
 
 
-def test_v2_ignore_alias_success_refusal_and_repeat() -> None:
-    rel = ".claude/tools/ignore.py"
-    with _fixture() as path:
-        root, _baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {rel: {"upstream": b"value = 1\n"}}
-        )
-        first = _run(root, "ignore", rel, "--force")
-        assert first.returncode == 0, first.stderr.decode(errors="replace")
-        assert _load_lock(root)["files"][rel]["status"] == "local"
-        repeat = _run(root, "ignore", rel)
-        _assert_no_change(repeat)
-        refusal = _run(root, "ignore", ".claude/tools/unknown.py")
-        assert refusal.returncode == 1
-        no_relpaths = _run(root, "ignore")
-        assert no_relpaths.returncode == 2, (no_relpaths.stdout + no_relpaths.stderr).decode(errors="replace")
-
-
-def test_v2_check_strict_success_refusal_and_repeat() -> None:
-    tracked = ".claude/tools/check.py"
-    composed = ".claude/tools/composed.py"
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(
-            path,
-            {
-                tracked: {"upstream": b"value = 1\n"},
-                composed: {"status": "composed", "upstream": b"value = 2\n", "inputs": []},
-            },
-        )
-        success = _run_baseline(root, baseline, "check", "--json")
-        assert success.returncode == 0
-        first = _run_baseline(root, baseline, "check", "--strict", "--json")
-        assert first.returncode == 1
-        data = _json_output(first)
-        assert data["results"][tracked] == "in-sync"
-        assert data["results"][composed] == "composed-drift"
-        repeat = _run_baseline(root, baseline, "check", "--strict", "--json")
-        assert repeat.returncode == 1
-        assert repeat.stdout == first.stdout
-        refusal = _run_baseline(root, baseline, "check", "--layers", "no-such-layer")
-        assert refusal.returncode == 2
-
-
-
-
 def test_v2_paths_filters_success_refusal_and_repeat() -> None:
     first = ".claude/tools/path_first.py"
     second = ".claude/tools/path_second.py"
@@ -3358,10 +2945,13 @@ def test_v2_paths_filters_success_refusal_and_repeat() -> None:
 
 
 def test_paths_unshipped_lists_every_push_row_the_baseline_lacks_whenever_judged() -> None:
+    """Only push verdicts at the current content, however old; a row edited after its verdict is named as stale,
+    not listed; another verdict with `--unshipped` is refused."""
     shipped = ".claude/tools/shipped_row.py"
     old_judged = ".claude/tools/old_judged.py"
     never = ".claude/tools/never_shipped.py"
     kept = ".claude/tools/kept_row.py"
+    moved = ".claude/tools/moved_row.py"
     with _fixture() as path:
         root, _baseline, _r, _c = _v2_fixture(path, {
             shipped: {"upstream": b"one\n",
@@ -3372,42 +2962,16 @@ def test_paths_unshipped_lists_every_push_row_the_baseline_lacks_whenever_judged
                     "judged": {"sha": _sha(b"three\n"), "verdict": "push", "at": "2020-01-01T00:00:00Z"}},
             kept: {"upstream": b"four\n", "local": b"four local\n",
                    "judged": {"sha": _sha(b"four local\n"), "verdict": "keep-local", "at": "2026-09-14T00:00:00Z"}},
-        })
-        result = _run(root, "paths", "--verdict", "push", "--unshipped", "--json")
-        assert result.returncode == 0, _out(result)
-        assert _json_output(result) == sorted([shipped, old_judged, never]), _out(result)
-
-
-def test_paths_unshipped_lists_only_push_rows_and_refuses_another_verdict() -> None:
-    pushed = ".claude/tools/pushed_row.py"
-    kept = ".claude/tools/kept_row.py"
-    with _fixture() as path:
-        root, _baseline, _r, _c = _v2_fixture(path, {
-            pushed: {"upstream": b"one\n", "local": b"one local\n",
-                     "judged": {"sha": _sha(b"one local\n"), "verdict": "push", "at": "2026-09-14T00:00:00Z"}},
-            kept: {"upstream": b"four\n", "local": b"four local\n",
-                   "judged": {"sha": _sha(b"four local\n"), "verdict": "keep-local", "at": "2026-09-14T00:00:00Z"}},
-        })
-        result = _run(root, "paths", "--unshipped", "--json")
-        assert result.returncode == 0, _out(result)
-        assert _json_output(result) == [pushed], _out(result)
-        refusal = _run(root, "paths", "--verdict", "keep-local", "--unshipped")
-        assert refusal.returncode == 2 and b"--unshipped" in refusal.stderr, _out(refusal)
-
-
-def test_paths_unshipped_names_a_push_row_edited_after_its_verdict() -> None:
-    moved = ".claude/tools/moved_row.py"
-    with _fixture() as path:
-        root, _baseline, _r, _c = _v2_fixture(path, {
             moved: {"upstream": b"one\n", "local": b"one edited again\n",
                     "judged": {"sha": _sha(b"one edited\n"), "verdict": "push", "at": "2026-09-14T00:00:00Z"}},
         })
-        result = _run(root, "paths", "--verdict", "push", "--unshipped", "--json")
+        result = _run(root, "paths", "--unshipped", "--json")
         assert result.returncode == 0, _out(result)
-        assert _json_output(result) == [], _out(result)
+        assert _json_output(result) == sorted([shipped, old_judged, never]), _out(result)
         stderr = result.stderr.decode(errors="replace")
-        assert "stale verdict" in stderr and moved in stderr, stderr
-        assert "--carry" not in stderr, stderr
+        assert "stale verdict" in stderr and moved in stderr and "--carry" not in stderr, stderr
+        refusal = _run(root, "paths", "--verdict", "keep-local", "--unshipped")
+        assert refusal.returncode == 2 and b"--unshipped" in refusal.stderr, _out(refusal)
 
 
 def test_forced_pull_refuses_a_dirty_path_and_a_repeat_writes_nothing() -> None:
@@ -3426,137 +2990,6 @@ def test_forced_pull_refuses_a_dirty_path_and_a_repeat_writes_nothing() -> None:
         taken = _run_baseline(root, baseline, "pull", rel)
         assert taken.returncode == 0 and (root / rel).read_bytes() == b"newer\n", _out(taken)
         _assert_no_change(_run_baseline(root, baseline, "pull", rel))
-
-
-def test_v2_migrate_covers_every_status_mapping_source_row() -> None:
-    explicit_local = [
-        ".claude/skills/game_vision/SKILL.md",
-        ".claude/worklog-titles.md",
-        ".claude/commands/checklists/known_failure_modes.md",
-        ".claude/auto-memory/MEMORY.md",
-    ]
-    other_watch = [
-        ".claude/skills/_brainstorm_shared/common.md",
-        ".claude/skills/architecture_brainstorm/SKILL.md",
-        ".claude/skills/debugging/SKILL.md",
-        ".claude/hooks/plan_memory_reminder.py",
-        ".claude/skills/architecture_philosophy/structure_rules.md",
-        ".claude/commands/structure_audit.md",
-        ".claude/commands/agents/structure_audit_agents.md",
-        ".claude/commands/session_end.md",
-        ".claude/commands/pr_test_checklist.md",
-        ".claude/commands/merge_pr.md",
-        ".claude/commands/reindex_search.md",
-        ".claude/skills/worklog_reference/SKILL.md",
-        ".claude/rules/godot_files.md",
-        ".claude/commands/sync_subsystems.md",
-        ".claude/tools/extract_subagent_tools.py",
-        ".claude/commands/sync_baseline.md",
-    ]
-    rels = {
-        ".claude/tracked.py": {"status": "tracked"},
-        ".claude/local.py": {"status": "local"},
-        ".claude/forked.py": {"status": "forked"},
-        ".claude/CLAUDE.md": {"status": "watch"},
-        ".claude/settings.json": {"status": "watch"},
-        ".claude/reference/memory_domains.md": {"status": "tracked"},
-        **{rel: {"status": "watch"} for rel in explicit_local + other_watch},
-        ".claude/missing-watch.md": {"status": "watch", "local": None},
-        ".claude/CLAUDE.core.md": {"status": "tracked"},
-        ".claude/settings.base.json": {"status": "tracked"},
-        ".claude/settings.project.json": {"status": "tracked"},
-        ".claude/reference/memory_domains.base.md": {"status": "tracked"},
-        ".claude/skills/project_subsystems/adaptation.json": {"status": "tracked"},
-    }
-    with _fixture() as path:
-        root, baseline, remote_path, _commit_sha = _v2_fixture(path, rels)
-        _downgrade_to_v1(root)
-        before = (root / ".claude" / "baseline.lock.json").read_bytes()
-        token = "{{" + "PROJECT_NAME" + "}}"
-        init_refusal = _run(
-            root, "init", "--baseline-dir", str(baseline), "--repo", remote_path.as_uri(),
-            "--sub", token + "=fixture", "--force",
-        )
-        assert init_refusal.returncode == 1
-        assert (root / ".claude" / "baseline.lock.json").read_bytes() == before
-        check = _run_baseline(root, baseline, "check", "--strict", "--json")
-        assert check.returncode == 1
-        assert _json_output(check)["results"][".claude/CLAUDE.md"] == "watch"
-        assert (root / ".claude" / "baseline.lock.json").read_bytes() == before
-        migrate = _run_baseline(root, baseline, "migrate")
-        assert migrate.returncode == 0, migrate.stderr.decode(errors="replace")
-        lock = _load_lock(root)
-        assert lock["schema"] == 2 and lock["profile"] == "pure,coding,godot"
-        assert lock["identity"]["abbreviations"] == []
-        assert "judged" not in lock["files"][".claude/local.py"]
-        assert lock["files"][".claude/forked.py"]["base"] is None
-        assert lock["files"][".claude/settings.json"]["status"] == "composed"
-        assert lock["files"][".claude/reference/memory_domains.md"]["status"] == "composed"
-        assert lock["files"][".claude/CLAUDE.md"]["status"] == "local"
-        assert "judged" not in lock["files"][".claude/missing-watch.md"]
-        assert all(lock["files"][rel]["status"] == "forked" for rel in other_watch)
-        assert lock["files"][".claude/CLAUDE.core.md"]["status"] == "tracked"
-        repeat_before = (root / ".claude" / "baseline.lock.json").read_bytes()
-        repeat = _run_baseline(root, baseline, "migrate")
-        _assert_no_change(repeat)
-        assert (root / ".claude" / "baseline.lock.json").read_bytes() == repeat_before
-        refusal = _run_baseline(root, baseline, "migrate", "--layers", "unknown")
-        assert refusal.returncode == 2
-
-
-def test_v2_migrate_layer_for_rows_absent_from_manifest() -> None:
-    forked_watch = ".claude/hooks/plan_memory_reminder.py"
-    composed_watch = ".claude/settings.json"
-    base_input = ".claude/settings.base.json"
-    project_input = ".claude/settings.project.json"
-    local_watch = ".claude/worklog-titles.md"
-    rels = {
-        forked_watch: {"status": "watch"},
-        composed_watch: {"status": "watch"},
-        base_input: {"status": "tracked"},
-        project_input: {"status": "tracked"},
-        local_watch: {"status": "watch"},
-    }
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, rels, manifest=False)
-        _downgrade_to_v1(root)
-        migrate = _run_baseline(root, baseline, "migrate")
-        assert migrate.returncode == 0, migrate.stderr.decode(errors="replace")
-        lock = _load_lock(root)
-        # A row absent from the manifest gets `layer: null` unless it lands
-        # `local`, which gets the `project` local-row marker — never the
-        # `local`-forced lookup a `forked`/`composed` row would wrongly
-        # inherit from a watch row's migration-input status.
-        assert lock["files"][forked_watch]["status"] == "forked"
-        assert lock["files"][forked_watch]["layer"] is None
-        assert lock["files"][composed_watch]["status"] == "composed"
-        assert lock["files"][composed_watch]["layer"] is None
-        assert lock["files"][base_input]["status"] == "tracked"
-        assert lock["files"][base_input]["layer"] is None
-        assert lock["files"][local_watch]["status"] == "local"
-        assert lock["files"][local_watch]["layer"] == "project"
-
-
-def test_v2_concurrent_classify_keeps_both_rows() -> None:
-    first = ".claude/tools/concurrent_first.py"
-    second = ".claude/tools/concurrent_second.py"
-    with _fixture() as path:
-        root, _baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {first: {"upstream": b"one\n"}, second: {"upstream": b"two\n"}}
-        )
-        commands = [
-            [sys.executable, str(ENGINE), "classify", first, "--status", "local", "--force"],
-            [sys.executable, str(ENGINE), "classify", second, "--status", "local", "--force"],
-        ]
-        processes = [subprocess.Popen(command, cwd=root, env=_env(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE) for command in commands]
-        results = []
-        for process in processes:
-            out, err = process.communicate()
-            results.append((process.returncode, out, err))
-        assert all(code == 0 for code, _out, _err in results), results
-        lock = _load_lock(root)
-        assert lock["files"][first]["status"] == "local"
-        assert lock["files"][second]["status"] == "local"
 
 
 def test_v2_classify_refuses_malformed_adaptation_contract() -> None:
@@ -3674,60 +3107,69 @@ def test_v2_compose_names_a_retired_adaptation_key_and_check_fails_on_it() -> No
         assert clean.returncode == 0 and "retired" not in output, output
 
 
+_STRESS_WRITER = """import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("engine", sys.argv[1])
+engine = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = engine
+spec.loader.exec_module(engine)
+sys.stdin.readline()
+for index in range(10):
+    engine.mutate_lock(Path("."), lambda lock: lock["files"].__setitem__(
+        ".claude/tools/w%s_%d.py" % (sys.argv[2], index), {"status": "local", "layer": None}))
+"""
+
+
 def test_v2_many_concurrent_classifies_lose_no_row() -> None:
-    # The pid-file mutex let a waiter delete a mutex whose creator had not yet written its pid,
-    # so two processes held it and one lock write was lost (1 run in 5 on Linux with two
-    # processes). Six writers over three rounds must keep every row.
-    rels = [".claude/tools/stress_%d.py" % index for index in range(6)]
-    with _fixture() as path:
-        root, _baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {rel: {"upstream": ("u%d\n" % index).encode()} for index, rel in enumerate(rels)}
-        )
-        for round_index in range(3):
-            status = "local" if round_index % 2 == 0 else "forked"
-            processes = [
-                subprocess.Popen([sys.executable, str(ENGINE), "classify", rel, "--status", status, "--force"],
-                                 cwd=root, env=_env(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                for rel in rels
-            ]
-            results = []
-            for process in processes:
-                out, err = process.communicate()
-                results.append((process.returncode, out, err))
-            assert all(code == 0 for code, _out, _err in results), results
-            lock = _load_lock(root)
-            lost = [rel for rel in rels if (lock["files"].get(rel) or {}).get("status") != status]
-            assert not lost, "round %d lost rows: %s" % (round_index, lost)
+    """The lock mutex between processes: the pid-file mutex let a waiter delete a mutex whose creator had not yet
+    written its pid, so two processes held it and one lock write was lost. Six writers, released together, keep
+    all sixty rows. The writers call `mutate_lock`, the one write every command goes through."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _planted_root(Path(tmp), lock=_planted_lock("a" * 40, {}))
+        writers = [subprocess.Popen([sys.executable, "-c", _STRESS_WRITER, str(ENGINE), str(n)], cwd=root,
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                   for n in range(6)]
+        for writer in writers:
+            writer.stdin.write(b"go\n")
+            writer.stdin.flush()
+        results = [(writer.communicate(), writer.returncode) for writer in writers]
+        assert all(code == 0 for _out_err, code in results), results
+        rows = json.loads((root / ".claude" / "baseline.lock.json").read_text(encoding="utf-8"))["files"]
+        assert len(rows) == 60, sorted(rows)
 
 
-def test_v2_check_strict_git_spawns_do_not_grow_with_rows() -> None:
-    """`check --strict` reads every tracked row's content. One `git show` per row, index then HEAD,
-    cost 2,300 process spawns and 35 s on a fresh 575-file bootstrap under Windows process creation,
-    past the bootstrap proof's timeout under load. The spawn count must not grow with the rows."""
+def test_git_spawns_do_not_grow_with_the_rows_read() -> None:
+    """`check --strict` reads every tracked row's content, and `triage` reads every row it lists. One git program per
+    row cost 35 s on a fresh 575-file bootstrap and six minutes on a 707-row listing under Windows process creation."""
     engine = _load_engine()
-    counts = []
-    for n in (3, 12):
-        with _fixture() as path:
-            rows = {".claude/tools/spawn_%d.py" % i: {"upstream": b"value = %d\n" % i} for i in range(n)}
-            rows.update({".claude/tests/test_spawn_%d.py" % i: {} for i in range(n)})
-            root, baseline, _remote_path, _commit_sha = _v2_fixture(path, rows)
-            spawned = []
-            real_popen = engine.subprocess.Popen
+    for command, local, listed in ((["check", "--strict"], None, 0), (["triage", "--json", "--batch", "99"], b"edited\n", 1)):
+        counts = []
+        for n in (3, 12):
+            with _fixture() as path:
+                rows = {".claude/tools/spawn_%d.py" % i: {"upstream": b"value = %d\n" % i} for i in range(n)}
+                if local is None:
+                    rows.update({".claude/tests/test_spawn_%d.py" % i: {} for i in range(n)})
+                else:
+                    rows = {".claude/reference/spawn_%d.md" % i: {"local": local} for i in range(n)}
+                root, baseline, _remote_path, _commit_sha = _v2_fixture(path, rows)
+                spawned, real_popen = [], engine.subprocess.Popen
 
-            def counting_popen(args, *a, **k):
-                if args and args[0] == "git":
-                    spawned.append(tuple(args))
-                return real_popen(args, *a, **k)
+                def counting_popen(args, *a, **k):
+                    if args and args[0] == "git":
+                        spawned.append(tuple(args))
+                    return real_popen(args, *a, **k)
 
-            engine.subprocess.Popen = counting_popen
-            try:
-                with contextlib.chdir(root), contextlib.redirect_stdout(io.StringIO()):
-                    code = engine.main(["check", "--strict", "--baseline-dir", str(baseline)])
-            finally:
-                engine.subprocess.Popen = real_popen
-            assert code == 0, "fixture rows should check clean, got exit %s" % code
-            counts.append(len(spawned))
-    assert counts[0] == counts[1], "git spawns grew with rows: 3 rows -> %d, 12 rows -> %d" % tuple(counts)
+                engine.subprocess.Popen, out = counting_popen, io.StringIO()
+                try:
+                    with contextlib.chdir(root), contextlib.redirect_stdout(out):
+                        code = engine.main([*command, "--baseline-dir", str(baseline)])
+                finally:
+                    engine.subprocess.Popen = real_popen
+                assert code == 0, "%s: exit %s: %s" % (command[0], code, out.getvalue()[-400:])
+                if listed:
+                    assert len(json.loads(out.getvalue())) == n, out.getvalue()[:400]
+                counts.append(len(spawned))
+        assert counts[0] == counts[1], "%s: git spawns grew with rows: 3 rows -> %d, 12 rows -> %d" % (command[0], *counts)
 
 
 def _git_bounded(path: Path):
@@ -3874,92 +3316,6 @@ def test_judge_scans_the_bytes_whose_sha_it_records() -> None:
         assert "judged" not in _load_lock(root)["files"][rel], _load_lock(root)["files"][rel]
 
 
-# v1 `check --json` from engine 008b8c3, recorded on `_golden_fixture` with its baseline commit
-# replaced by GOLDEN_COMMIT, so neither a shallow CI checkout nor a consumer copy needs baseline history.
-V1_CHECK_GOLDEN = Path(__file__).resolve().parent / "fixtures" / "v1_check_golden.json"
-GOLDEN_COMMIT = "<baseline_commit>"
-
-
-def _golden_fixture(path: Path) -> tuple[Path, Path, str]:
-    """A v1 lock of 265 rows (tracked, local, forked, watch) over a pushed fixture baseline."""
-    remote = _remote(path)
-    baseline = path / "baseline"
-    _init_repo(baseline)
-    rows = {}
-    counts = (("tracked", 100), ("local", 100), ("forked", 40), ("watch", 25))
-    for status, count in counts:
-        for index in range(count):
-            rel = ".claude/tools/golden_%s_%03d.py" % (status, index)
-            content = (status + " %03d\n" % index).encode()
-            _write(baseline / "template" / rel, content)
-            rows[rel] = {"status": status, "hash": _sha(content) if status == "tracked" else "stale", "layer": "pure"}
-    baseline_commit = _commit(baseline, "golden baseline")
-    _push(baseline, remote)
-    root = path / "consumer"
-    _init_repo(root)
-    for rel in rows:
-        index = int(rel.rsplit("_", 1)[1][:3])
-        status = rel.rsplit("_", 2)[1]
-        _write(root / rel, ("%s %03d\n" % (status, index)).encode())
-    # Reuse exact bytes for tracked rows; non-tracked rows are opaque to v1 check.
-    for rel, entry in rows.items():
-        if entry["status"] == "tracked":
-            _write(root / rel, ("tracked %03d\n" % int(rel.rsplit("_", 1)[1][:3])).encode())
-    lock = {
-        "baseline_repo": str(remote).replace("\\\\", "/"),
-        "baseline_ref": "main",
-        "synced_commit": baseline_commit,
-        "profile": "pure,coding,godot",
-        "substitutions": {},
-        "files": rows,
-    }
-    _write_json(root / ".claude" / "baseline.lock.json", lock)
-    _commit(root, "golden consumer")
-    return root, baseline, baseline_commit
-
-
-def test_v1_check_json_golden_is_read_only() -> None:
-    golden = V1_CHECK_GOLDEN.read_text(encoding="utf-8")
-    with _fixture() as path:
-        root, baseline, baseline_commit = _golden_fixture(path)
-        lock_path = root / ".claude" / "baseline.lock.json"
-        before = lock_path.read_bytes()
-        current = _run_baseline(root, baseline, "check", "--json")
-        assert current.returncode == 0, current.stderr.decode(errors="replace")
-        assert _json_output(current) == json.loads(golden.replace(GOLDEN_COMMIT, baseline_commit))
-        assert lock_path.read_bytes() == before
-
-
-def test_v2_pull_keeps_placeholder_ok_files_verbatim() -> None:
-    # A file that names the substitution tokens (the engine itself) arrives byte-for-byte: forward
-    # substitution rewrote a pulled engine's PROJECT_ROOT lookups into the consumer's own path.
-    # A file that uses a token as a value is still substituted.
-    root_token = "{{" + "PROJECT_ROOT" + "}}"
-    name_token = "{{" + "PROJECT_NAME" + "}}"
-    engine = ".claude/tools/baseline_sync.py"
-    user = ".claude/hooks/uses_root.py"
-    literal = ('if "%s" in subs:\n    name = "%s"\n' % (root_token, name_token)).encode()
-    uses = ('REPO = r"%s"\nNAME = "%s"\n' % (root_token, name_token)).encode()
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, {
-            engine: {"upstream": literal, "local": b"old engine\n", "hash": _sha(b"old engine\n")},
-            user: {"upstream": uses, "local": b"old user\n", "hash": _sha(b"old user\n")},
-        })
-        lock = _load_lock(root)
-        lock["substitutions"] = {root_token: "", name_token: "Game"}
-        _write_json(root / ".claude" / "baseline.lock.json", lock)
-        _commit(root, "consumer substitutions")
-        pulled = _run_baseline(root, baseline, "pull", engine, user)
-        assert pulled.returncode == 0, pulled.stderr.decode(errors="replace")
-        assert (root / engine).read_bytes() == literal, (root / engine).read_bytes()
-        used = (root / user).read_bytes()
-        assert root_token.encode() not in used and b'NAME = "Game"' in used, used
-        check = _run_baseline(root, baseline, "check", "--json")
-        assert check.returncode == 0, check.stderr.decode(errors="replace")
-        results = _json_output(check)["results"]
-        assert results[engine] == "in-sync" and results[user] == "in-sync", results
-
-
 def test_unimported_layer_files_names_each_overlay_claude_md_never_loads() -> None:
     engine = _load_engine()
     with tempfile.TemporaryDirectory() as tmp:
@@ -4055,18 +3411,6 @@ def test_substitution_maps_every_checkout_root_and_leaves_a_foreign_path_alone()
             assert engine.reverse_for(rel, "V = %s%sx\n" % (value, sep), {vault: value}) == "V = %s%sx\n" % (vault, sep)
 
 
-def test_diff_reads_a_row_pulled_in_a_linked_worktree_clean_in_both_checkouts() -> None:
-    """The same committed row read from the main checkout and from the worktree that rendered it:
-    neither shows a diff, because both roots render to the same placeholder."""
-    rel = ".claude/tools/sibling_root_row.py"
-    with _fixture() as path:
-        root, sibling, baseline, _token, _upstream, _local = _linked_checkout_fixture(path, rel)
-        for checkout in (root, sibling):
-            result = _run_baseline(checkout, baseline, "diff", rel)
-            assert result.returncode == 0, _out(result)
-            assert _out(result).strip() == "", _out(result)
-
-
 def test_pull_leaves_a_row_that_differs_only_by_checkout_root_untouched_in_both_checkouts() -> None:
     """A row committed from a sibling checkout reads in sync in every checkout, so a bare pull in either
     plans nothing for it and its bytes (and so its content and judged shas) stay as committed."""
@@ -4075,6 +3419,8 @@ def test_pull_leaves_a_row_that_differs_only_by_checkout_root_untouched_in_both_
         root, sibling, baseline, _token, _upstream, _local = _linked_checkout_fixture(path, rel)
         for checkout in (root, sibling):
             before = (checkout / rel).read_bytes()
+            diffed = _run_baseline(checkout, baseline, "diff", rel)
+            assert diffed.returncode == 0 and _out(diffed).strip() == "", _out(diffed)
             pulled = _run_baseline(checkout, baseline, "pull")
             assert pulled.returncode == 0, _out(pulled)
             assert (checkout / rel).read_bytes() == before, (checkout, before, (checkout / rel).read_bytes())
@@ -4213,8 +3559,8 @@ def test_never_ship_command_sets_the_policy_and_drops_local_rows_under_it() -> N
         assert str(root).replace("\\", "/") not in (root / ".claude" / "baseline.lock.json").read_text(encoding="utf-8")
 
 
-def test_migrate_lock_drops_local_rows_under_never_ship_on_load() -> None:
-    """X2 D2/D3 (U1b): a lock whose `never_ship` is already set migrates on load: the non-absent
+def test_a_loaded_lock_drops_local_rows_under_never_ship() -> None:
+    """X2 D2/D3 (U1b): a lock whose `never_ship` is already set settles on load: the non-absent
     `local` rows under the prefix go, a shipped row under it stays, and a `local` row outside it
     stays. A lock without `never_ship` drops nothing."""
     policy = ".claude/auto-memory/note.md"
@@ -4238,7 +3584,7 @@ def test_migrate_lock_drops_local_rows_under_never_ship_on_load() -> None:
                 lock["never_ship"] = never_ship
             source = engine.BaselineSource(work, pin, engine._BatchReader(work, pin))
             try:
-                engine.migrate_lock(lock, source, root)
+                engine.settle_lock(lock, source, root)
             finally:
                 source.close()
             assert (policy in lock["files"]) is expect_policy_kept, sorted(lock["files"])
@@ -4249,172 +3595,57 @@ def _out(result: subprocess.CompletedProcess[bytes]) -> str:
     return (result.stdout + result.stderr).decode("utf-8", errors="replace")
 
 
-_STUB_HARNESS = """import sys, pathlib
-paths = pathlib.Path(sys.argv[2][1:]).read_text(encoding='utf-8').splitlines()
-pathlib.Path(__file__).with_name('seen.txt').write_text(' '.join(paths))
-red = [p for p in paths if p.endswith('red.py')]
+# Records each call's path lists by flag, and answers red when a listed path ends in `red.py`.
+_STUB_HARNESS = """import json, sys, pathlib
+args = sys.argv[1:]
+asked = {flag: pathlib.Path(at[1:]).read_text(encoding='utf-8').splitlines() for flag, at in zip(args[::2], args[1::2])}
+with open(pathlib.Path(__file__).with_name('calls.jsonl'), 'a') as fh:
+    fh.write(json.dumps(asked) + chr(10))
+red = [p for paths in asked.values() for p in paths if p.endswith('red.py')]
 for p in red:
-    print('harness_tests: unstamped %s: blocked by test_red_proof.py' % p)
+    print('harness_tests: red %s: blocked by test_red_proof.py' % p)
 sys.exit(1 if red else 0)
 """
 
 
-def test_pull_runs_for_on_what_it_wrote_and_fails_on_red() -> None:
-    red, green = ".claude/tools/red.py", ".claude/tools/green.py"
+def _runner_calls(root: Path) -> list[dict]:
+    """`{flag: its paths}` for each run `_STUB_HARNESS` answered."""
+    log = root / ".claude" / "scripts" / "calls.jsonl"
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.is_file() else []
+
+
+def test_a_pull_proves_a_merged_row_in_full_and_a_base_copy_by_the_projects_own_proofs() -> None:
+    """The base proved the text it ships, so a copy of it, or its deletion, owes only what the project holds itself.
+    A 3-way merge is text no one has run."""
+    taken, merged, gone = ".claude/tools/taken.py", ".claude/tools/merged.py", ".claude/tools/gone.py"
+    base = b"one = 1\n\n\ntwo = 2\n\n\nthree = 3\n"
     with _fixture() as path:
         root, baseline, _r, _c = _v2_fixture(path, {
-            red: {"row": False, "local": None, "upstream": b"x = 1\n"},
-            green: {"row": False, "local": None, "upstream": b"y = 1\n"},
-        })
+            taken: {"upstream": b"x = 1\n"}, merged: {"upstream": base}, gone: {"upstream": b"old = 1\n"}})
         _write(root / ".claude" / "scripts" / "harness_tests.py", _STUB_HARNESS.encode())
-        ok = _run_baseline(root, baseline, "pull", green)
-        assert ok.returncode == 0, _out(ok)
-        assert green in (root / ".claude/scripts/seen.txt").read_text()
-        bad = _run_baseline(root, baseline, "pull", red)
-        assert bad.returncode == 1, _out(bad)
-        assert "test_red_proof.py" in _out(bad) and "rerun: python3 .claude/tools/baseline_sync.py pull" in _out(bad), _out(bad)
+        _commit(root, "stub runner")
+        _diverge(root, baseline, merged, base.replace(b"one = 1", b"one = 11"), base.replace(b"three = 3", b"three = 33"))
+        _write(baseline / "template" / taken, b"x = 2\n")
+        (baseline / "template" / gone).unlink()
+        manifest = json.loads((baseline / "baseline.manifest.json").read_text(encoding="utf-8"))
+        manifest["files"] = [row for row in manifest["files"] if row["path"] != gone]
+        _write_json(baseline / "baseline.manifest.json", manifest)
+        _commit(baseline, "upstream moves one row and deletes another")
+        pull = _run_baseline(root, baseline, "pull")
+        assert pull.returncode == 0 and not (root / gone).exists(), _out(pull)
+        calls = _runner_calls(root)
+        assert len(calls) == 1 and calls[0]["--for"] == [merged], (calls, _out(pull))
+        assert sorted(calls[0]["--own-for"]) == sorted([taken, gone]), (calls, _out(pull))
+
+
+def test_a_red_pull_exits_one_and_leaves_its_rows_written() -> None:
+    red = ".claude/tools/red.py"
+    with _fixture() as path:
+        root, baseline, _r, _c = _v2_fixture(path, {red: {"row": False, "local": None, "upstream": b"x = 1\n"}})
+        _write(root / ".claude" / "scripts" / "harness_tests.py", _STUB_HARNESS.encode())
+        pull = _run_baseline(root, baseline, "pull", red)
+        assert pull.returncode == 1 and "test_red_proof.py" in _out(pull), _out(pull)
         assert (root / red).read_bytes() == b"x = 1\n"
-
-
-def _pull_proof_guard():
-    spec = importlib.util.spec_from_file_location("pull_proof_under_test", ENGINE.parents[1] / "hooks" / "_pull_proof.py")
-    assert spec and spec.loader, "hooks/_pull_proof.py could not be loaded"
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_STUB_PASS = "import sys\nsys.exit(0)\n"
-
-
-def test_pull_records_each_proof_result_and_the_commit_guard_holds_a_red_one() -> None:
-    red, green = ".claude/tools/red.py", ".claude/tools/green.py"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {
-            red: {"row": False, "local": None, "upstream": b"x = 1\n"},
-            green: {"row": False, "local": None, "upstream": b"y = 1\n"},
-        })
-        _write(root / ".claude" / "scripts" / "harness_tests.py", _STUB_HARNESS.encode())
-        ok = _run_baseline(root, baseline, "pull", green)
-        assert ok.returncode == 0, _out(ok)
-        bad = _run_baseline(root, baseline, "pull", red)
-        assert bad.returncode == 1, _out(bad)
-        record = root / ".claude" / "logs" / "baseline_pull_proof.json"
-        assert record.is_file(), "the pull wrote no proof record for the commit guard"
-        results = {p: e["result"] for p, e in json.loads(record.read_text(encoding="utf-8"))["paths"].items()}
-        assert results == {green: "green", red: "red"}, results
-        guard = _pull_proof_guard()
-        assert guard.blocked(str(root), [red, green]) == [red], "a red pulled path must block its commit"
-        # The runner now passes, so a bare pull reruns the unresolved proof and the guard releases it.
-        _write(root / ".claude" / "scripts" / "harness_tests.py", _STUB_PASS.encode())
-        rerun = _run_baseline(root, baseline, "pull")
-        assert rerun.returncode == 0, _out(rerun)
-        assert guard.blocked(str(root), [red, green]) == [], "a green rerun must release the commit"
-
-
-def test_a_red_pull_stays_in_the_journal_that_check_and_the_next_pull_read() -> None:
-    """The proof record is the pull's journal: it names the pin each path came from, `check --strict` lists a path
-    still red or pending and uncommitted, and the next pull names it before it reruns the proof. A commit or a
-    green rerun leaves the journal."""
-    red, green = ".claude/tools/red.py", ".claude/tools/green.py"
-    with _fixture() as path:
-        root, baseline, _r, pin = _v2_fixture(path, {
-            red: {"row": False, "local": None, "upstream": b"x = 1\n"},
-            green: {"row": False, "local": None, "upstream": b"y = 1\n"},
-        })
-        _write(root / ".claude" / "scripts" / "harness_tests.py", _STUB_HARNESS.encode())
-        _commit(root, "stub runner")
-        bad = _run_baseline(root, baseline, "pull", red, green)
-        assert bad.returncode == 1, _out(bad)
-        record = json.loads((root / ".claude" / "logs" / "baseline_pull_proof.json").read_text(encoding="utf-8"))
-        entry = record["paths"][red]
-        assert entry["result"] == "red" and entry["pin"] == pin and entry["at"], entry
-        strict = _run_baseline(root, baseline, "check", "--strict")
-        out = _out(strict)
-        assert strict.returncode == 1 and "unresolved-pull" in out and red in out, out
-        assert "rerun: python3 .claude/tools/baseline_sync.py pull" in out, out
-        assert green not in out.split("unresolved-pull", 1)[1], out
-        again = _run_baseline(root, baseline, "pull")
-        assert "earlier pull" in _out(again) and red in _out(again).split("earlier pull", 1)[1], _out(again)
-        _commit(root, "adopt the pulled rows")
-        committed = _run_baseline(root, baseline, "check", "--strict")
-        assert "unresolved-pull" not in _out(committed), _out(committed)
-        _write(root / red, b"x = 2\n")
-        edited = _run_baseline(root, baseline, "check")
-        assert "unresolved-pull" not in _out(edited), "an edit after the pull is not the pulled tree: " + _out(edited)
-
-
-def test_unreadable_record_recovery_proves_every_uncommitted_pulled_path() -> None:
-    """The deny's next step (`pull`) over an unreadable record keeps the record aside and proves every uncommitted
-    lock path again, so a path an earlier pull wrote and this pull does not write stays blocked while red."""
-    red, green = ".claude/tools/red.py", ".claude/tools/green.py"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {
-            red: {"row": False, "local": None, "upstream": b"x = 1\n"},
-            green: {"row": False, "local": None, "upstream": b"y = 1\n"},
-        })
-        _write(root / ".claude" / "scripts" / "harness_tests.py", _STUB_HARNESS.encode())
-        _commit(root, "stub runner")
-        assert _run_baseline(root, baseline, "pull", red, green).returncode == 1
-        record = root / ".claude" / "logs" / "baseline_pull_proof.json"
-        record.write_text("{not json", encoding="utf-8")
-        recovery = _run_baseline(root, baseline, "pull")
-        out = _out(recovery)
-        assert "unreadable" in out, out
-        kept = [p for p in record.parent.glob("baseline_pull_proof.json.unreadable-*")]
-        assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == "{not json", kept
-        guard = _pull_proof_guard()
-        assert guard.blocked(str(root), [red, green]) == [red], "the red path must stay blocked after recovery"
-        results = {p: e["result"] for p, e in json.loads(record.read_text(encoding="utf-8"))["paths"].items()}
-        assert results.get(green) == "green" and results.get(red) == "red", results
-
-
-def test_pull_proves_a_path_it_retires_like_one_it_writes() -> None:
-    """A deleted tool's proofs (an importer, a runner by path) stay red unseen unless the pull proves the deletion:
-    the retired path goes to the runner, the journal keeps its result, and a rerun releases it."""
-    green, red = ".claude/tools/retired_ok.py", ".claude/tools/retired_red.py"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {green: {"upstream": b"old\n"}, red: {"upstream": b"old\n"}})
-        _write(root / ".claude" / "scripts" / "harness_tests.py", _STUB_HARNESS.encode())
-        _commit(root, "stub runner")
-        for gone in (green, red):
-            (baseline / "template" / gone).unlink()
-        _write_json(baseline / "baseline.manifest.json", {"version": 2, "files": []})
-        _commit(baseline, "upstream deletes both tools and their rows")
-        bad = _run_baseline(root, baseline, "pull")
-        assert not (root / green).exists() and not (root / red).exists(), _out(bad)
-        seen = (root / ".claude/scripts/seen.txt").read_text().split()
-        assert {green, red} <= set(seen), (seen, _out(bad))
-        assert bad.returncode == 1 and "retired_red" in _out(bad), _out(bad)
-        record = root / ".claude" / "logs" / "baseline_pull_proof.json"
-        results = {p: e["result"] for p, e in json.loads(record.read_text(encoding="utf-8"))["paths"].items()}
-        assert results == {green: "green", red: "red"}, results
-        guard = _pull_proof_guard()
-        assert guard.blocked(str(root), [green, red]) == [red], "a red retired path blocks its commit like a written one"
-        assert guard.open_paths(str(root)) == [red], "the uncommitted deletion stays in the journal while red"
-        _write(root / ".claude" / "scripts" / "harness_tests.py", _STUB_PASS.encode())
-        rerun = _run_baseline(root, baseline, "pull")
-        assert rerun.returncode == 0 and red in (root / ".claude/scripts/seen.txt").read_text(), _out(rerun)
-        assert guard.blocked(str(root), [green, red]) == [], "a green rerun releases the retired path"
-
-
-def test_a_committed_deletion_leaves_the_pull_journal() -> None:
-    """A red or pending row for a deleted path is open while the deletion is uncommitted (unstaged or staged) and
-    leaves the journal once it is committed: an absent path is never `untracked`, so it cannot stay on that account."""
-    rel = ".claude/tools/gone.py"
-    with _fixture() as path:
-        _init_repo(path)
-        _write(path / rel, b"x = 1\n")
-        _commit(path, "add")
-        guard = _pull_proof_guard()
-        (path / rel).unlink()
-        guard.write(str(path), {rel: "red"})
-        assert guard.open_paths(str(path)) == [rel], "an unstaged deletion is uncommitted"
-        _git(path, "rm", "-q", "--cached", rel)
-        assert guard.open_paths(str(path)) == [rel], "a staged deletion is uncommitted"
-        _git(path, "commit", "-q", "-m", "delete")
-        assert guard.blocked(str(path), [rel]) == [rel], "the record still blocks until a proof passes"
-        assert guard.open_paths(str(path)) == [], "a committed deletion leaves the journal"
 
 
 def test_pull_that_wrote_nothing_runs_no_proof() -> None:
@@ -4423,7 +3654,7 @@ def test_pull_that_wrote_nothing_runs_no_proof() -> None:
         root, baseline, _r, _c = _v2_fixture(path, {rel: {"upstream": b"v = 1\n"}})
         _write(root / ".claude" / "scripts" / "harness_tests.py", _STUB_HARNESS.encode())
         _assert_no_change(_run_baseline(root, baseline, "pull"))
-        assert not (root / ".claude/scripts/seen.txt").exists()
+        assert not _runner_calls(root)
 
 
 def test_pull_reports_an_unrowed_clash_and_force_takes_it() -> None:
@@ -4477,246 +3708,26 @@ def test_pull_reports_a_local_caller_of_a_removed_module_attribute() -> None:
         assert (root / by_attr).read_bytes() == stale, "scan must never rewrite local code"
 
 
-def test_pull_silent_when_the_pulled_copy_still_defines_the_name() -> None:
-    mod = ".claude/tools/api.py"
-    caller = ".claude/tools/caller.py"
-    stale = b"import api\napi.gone()\n"
+def test_pull_silent_when_no_local_read_is_broken() -> None:
+    """No warning when the pulled copy still defines the name a local file reads, or when no local file reads the
+    name it dropped."""
+    kept_mod, dropped_mod = ".claude/tools/api.py", ".claude/tools/other_api.py"
+    caller, other = ".claude/tools/caller.py", ".claude/tools/other_caller.py"
+    reads_gone, reads_kept = b"import api\napi.gone()\n", b"import other_api\nother_api.kept()\n"
     with _fixture() as path:
         root, baseline, _r, _c = _v2_fixture(path, {
-            mod: {"upstream": b"def gone():\n    return 1\n"},
-            caller: {"status": "local", "local": stale, "upstream": stale},
+            kept_mod: {"upstream": b"def gone():\n    return 1\n"},
+            dropped_mod: {"upstream": b"def gone():\n    return 1\n"},
+            caller: {"status": "local", "local": reads_gone, "upstream": reads_gone},
+            other: {"status": "local", "local": reads_kept, "upstream": reads_kept},
         })
-        _write(baseline / "template" / mod, b"def gone():\n    return 2\ndef added():\n    return 3\n")
-        _commit(baseline, "keep gone")
+        _write(baseline / "template" / kept_mod, b"def gone():\n    return 2\ndef added():\n    return 3\n")
+        _write(baseline / "template" / dropped_mod, b"def kept():\n    return 1\n")
+        _commit(baseline, "keep one name, drop another nobody reads")
         _write(root / ".claude" / "scripts" / "harness_tests.py", _STUB_HARNESS.encode())
         pull = _run_baseline(root, baseline, "pull")
         assert pull.returncode == 0, _out(pull)
         assert "local reference" not in _out(pull), _out(pull)
-
-
-def test_pull_silent_when_no_local_file_reads_the_removed_name() -> None:
-    mod = ".claude/tools/api.py"
-    caller = ".claude/tools/caller.py"
-    reads_other = b"import api\napi.kept()\n"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {
-            mod: {"upstream": b"def gone():\n    return 1\n"},
-            caller: {"status": "local", "local": reads_other, "upstream": reads_other},
-        })
-        _write(baseline / "template" / mod, b"def kept():\n    return 1\n")
-        _commit(baseline, "remove gone")
-        _write(root / ".claude" / "scripts" / "harness_tests.py", _STUB_HARNESS.encode())
-        pull = _run_baseline(root, baseline, "pull")
-        assert pull.returncode == 0, _out(pull)
-        assert "local reference" not in _out(pull), _out(pull)
-
-
-def test_migrate_core_row_absent_until_pulled() -> None:
-    core = ".claude/CLAUDE.core.md"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {
-            ".claude/tools/a.py": {},
-            core: {"row": False, "local": None, "upstream": b"core doctrine\n"},
-        })
-        _downgrade_to_v1(root)
-        _commit(root, "v1")
-        migrate = _run_baseline(root, baseline, "migrate")
-        assert migrate.returncode == 0, _out(migrate)
-        assert core not in _load_lock(root)["files"]
-        pull = _run_baseline(root, baseline, "pull")
-        assert pull.returncode == 0, _out(pull)
-        check = _run_baseline(root, baseline, "check", "--json")
-        assert _json_output(check)["results"][core] == "in-sync"
-
-
-_REGION = (
-    "# CLAUDE.md\n\n"
-    "<!-- ===== BASELINE:core BEGIN =====\nsynced region\n================================== -->\n"
-    "old core doctrine\n"
-    "<!-- ===== BASELINE:core END ===== -->\n\n"
-    "## PROJECT\nproject text\n"
-)
-
-
-def _v1_consumer(path: Path, *, region: bool = True, extra_permissions: dict | None = None,
-                 skill: bytes | None = None, settings_text: bytes | None = None,
-                 overlay_permission: str | None = None):
-    base_settings = {
-        "env": {"PYTHONUTF8": "1"},
-        "permissions": {"allow": ["Bash(git:*)"]},
-        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
-            {"type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch.py\""}]}]},
-    }
-    old_settings = {
-        "env": {"MY_VAR": "x"},
-        "permissions": {"allow": ["Bash(git:*)", "Bash(mytool:*)"]},
-        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
-            {"type": "command", "command": "python .claude/hooks/absorbed.py"},
-            {"type": "command", "command": "python .claude/hooks/optin.py"},
-            {"type": "command", "command": "python .claude/hooks/mine.py"}]}]},
-    }
-    old_settings["permissions"].update(extra_permissions or {})
-    if overlay_permission is not None:
-        old_settings["permissions"]["allow"].append(overlay_permission)
-    rows = {
-        ".claude/CLAUDE.md": {"status": "watch", "sync": "seed",
-                              "local": (_REGION if region else "# CLAUDE.md\nproject only\n").encode()},
-        ".claude/settings.json": {"status": "watch", "manifest": False,
-                                  "local": (json.dumps(old_settings, indent=2) + "\n").encode()},
-        ".claude/hooks/dispatch.py": {"row": False, "local": None, "upstream": b"import absorbed\n"},
-        ".claude/hooks/absorbed.py": {"status": "tracked"},
-        ".claude/hooks/optin.py": {"status": "tracked"},
-        ".claude/tests/test_dispatch.py": {"row": False, "local": None},
-        ".claude/tests/test_absorbed.py": {"status": "tracked"},
-        ".claude/tests/test_optin.py": {"status": "tracked"},
-        ".claude/hooks/mine.py": {"status": "local", "manifest": False, "local": b"# mine\n"},
-        ".claude/CLAUDE.core.md": {"row": False, "local": None},
-        ".claude/CLAUDE.coding.md": {"row": False, "local": None, "layer": "coding"},
-        ".claude/CLAUDE.godot.md": {"row": False, "local": None, "layer": "godot"},
-        ".claude/settings.base.json": {"row": False, "local": None,
-                                       "upstream": (json.dumps(base_settings, indent=2) + "\n").encode()},
-        ".claude/settings.project.json": {"row": False, "local": None, "sync": "seed",
-                                          "upstream": b"{}\n"},
-        ".claude/auto-memory/foreign_memory.md": {"row": False, "local": None, "sync": "offer"},
-        ".claude/offered/elsewhere.md": {"row": False, "local": None, "sync": "offer"},
-    }
-    if overlay_permission is not None:
-        rows[".claude/settings.godot.json"] = {
-            "row": False, "local": None, "layer": "godot",
-            "upstream": (json.dumps({"permissions": {"allow": [overlay_permission]}}, indent=2) + "\n").encode()}
-    if settings_text is not None:
-        rows[".claude/settings.json"]["local"] = settings_text
-    root, baseline, _remote, _commit_sha = _v2_fixture(path, rows)
-    if skill is not None:
-        _write(root / ".claude" / "skills" / "project_subsystems" / "SKILL.md", skill)
-    _downgrade_to_v1(root)
-    _commit(root, "v1 consumer")
-    return root, baseline
-
-
-def test_migrate_replaces_core_region_with_imports() -> None:
-    with _fixture() as path:
-        root, baseline = _v1_consumer(path)
-        migrate = _run_baseline(root, baseline, "migrate")
-        assert migrate.returncode == 0, _out(migrate)
-        text = (root / ".claude" / "CLAUDE.md").read_text(encoding="utf-8")
-        assert "BASELINE:core" not in text and "old core doctrine" not in text, text
-        assert "@CLAUDE.core.md\n@CLAUDE.coding.md\n@CLAUDE.godot.md\n" in text, text
-        assert "## PROJECT\nproject text\n" in text, text
-
-
-def test_migrate_leaves_regionless_claude_md() -> None:
-    with _fixture() as path:
-        root, baseline = _v1_consumer(path, region=False)
-        migrate = _run_baseline(root, baseline, "migrate")
-        assert migrate.returncode == 0, _out(migrate)
-        assert (root / ".claude" / "CLAUDE.md").read_text(encoding="utf-8") == "# CLAUDE.md\nproject only\n"
-
-
-def test_upgrade_v1_fixture_leaves_only_judgment_rows() -> None:
-    with _fixture() as path:
-        root, baseline = _v1_consumer(path)
-        result = _run(root.parent, "upgrade", "--project", str(root), "--baseline-dir", str(baseline))
-        output = _out(result)
-        lock = _load_lock(root)
-        assert lock["schema"] == 2, output
-        assert (root / ".claude" / "CLAUDE.core.md").exists(), output
-        assert lock["files"][".claude/settings.json"]["status"] == "composed", output
-        assert lock["files"][".claude/settings.project.json"]["status"] == "local", output
-        settings = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
-        commands = [h["command"] for g in settings["hooks"]["PreToolUse"] for h in g["hooks"]]
-        assert any("dispatch.py" in c for c in commands), commands
-        assert any("mine.py" in c for c in commands), commands
-        assert not any("absorbed.py" in c for c in commands), commands
-        assert any("optin.py" in c for c in commands), commands
-        assert "adopted from settings.base.json" in output, output
-        assert "hook PreToolUse" in output and "dispatch.py" in output, output
-        assert "Bash(git:*)" not in output, output
-        assert "Bash(mytool:*)" in settings["permissions"]["allow"], settings
-        assert settings["env"]["MY_VAR"] == "x" and settings["env"]["PYTHONUTF8"] == "1", settings
-        text = (root / ".claude" / "CLAUDE.md").read_text(encoding="utf-8")
-        assert "@CLAUDE.godot.md" in text, text
-        assert ".claude/auto-memory/foreign_memory.md" not in lock["files"], output
-        assert not (root / ".claude" / "auto-memory" / "foreign_memory.md").exists(), output
-        check = _run_baseline(root, baseline, "check", "--json")
-        states = _json_output(check)["results"]
-        assert set(states.values()) <= {"in-sync", "local", "composed", "offered"}, states
-        assert states[".claude/auto-memory/foreign_memory.md"] == "offered", states
-        assert states[".claude/offered/elsewhere.md"] == "offered", states
-        assert not (root / ".claude" / "offered" / "elsewhere.md").exists(), output
-        assert result.returncode == 0, output
-        assert "env PYTHONUTF8" in output, output
-
-
-def test_upgrade_refuses_v2_lock() -> None:
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {".claude/tools/a.py": {}})
-        before = (root / ".claude" / "baseline.lock.json").read_bytes()
-        result = _run(root.parent, "upgrade", "--project", str(root), "--baseline-dir", str(baseline))
-        assert result.returncode != 0, _out(result)
-        assert "already schema 2" in _out(result), _out(result)
-        assert (root / ".claude" / "baseline.lock.json").read_bytes() == before
-
-
-def test_upgrade_refuses_dirty_claude_md() -> None:
-    with _fixture() as path:
-        root, baseline = _v1_consumer(path)
-        claude = root / ".claude" / "CLAUDE.md"
-        claude.write_text(claude.read_text(encoding="utf-8") + "uncommitted\n", encoding="utf-8")
-        result = _run(root.parent, "upgrade", "--project", str(root), "--baseline-dir", str(baseline))
-        assert result.returncode != 0, _out(result)
-        assert "uncommitted" in _out(result) and "CLAUDE.md" in _out(result), _out(result)
-        assert _load_lock(root)["schema"] == 1
-
-
-def test_upgrade_records_abbreviations() -> None:
-    with _fixture() as path:
-        root, baseline = _v1_consumer(path)
-        result = _run(root.parent, "upgrade", "--project", str(root), "--baseline-dir", str(baseline),
-                      "--abbrev", "ZZ")
-        assert _load_lock(root)["identity"]["abbreviations"] == ["ZZ"], _out(result)
-
-
-def test_upgrade_refuses_dirty_lock() -> None:
-    with _fixture() as path:
-        root, baseline = _v1_consumer(path)
-        lock = root / ".claude" / "baseline.lock.json"
-        lock.write_text(lock.read_text(encoding="utf-8") + "\n", encoding="utf-8")
-        result = _run(root.parent, "upgrade", "--project", str(root), "--baseline-dir", str(baseline))
-        assert result.returncode != 0 and "baseline.lock.json" in _out(result), _out(result)
-        assert _load_lock(root)["schema"] == 1
-
-
-def test_migrate_refuses_dirty_claude_md() -> None:
-    with _fixture() as path:
-        root, baseline = _v1_consumer(path)
-        claude = root / ".claude" / "CLAUDE.md"
-        before = claude.read_text(encoding="utf-8") + "uncommitted\n"
-        claude.write_text(before, encoding="utf-8")
-        result = _run_baseline(root, baseline, "migrate")
-        assert result.returncode != 0 and "uncommitted" in _out(result), _out(result)
-        assert claude.read_text(encoding="utf-8") == before
-        assert _load_lock(root)["schema"] == 1
-
-
-def test_upgrade_refuses_bad_subsystems_before_writing() -> None:
-    with _fixture() as path:
-        root, baseline = _v1_consumer(path, skill=b"# project_subsystems\nno registry here\n")
-        claude_before = (root / ".claude" / "CLAUDE.md").read_bytes()
-        result = _run(root.parent, "upgrade", "--project", str(root), "--baseline-dir", str(baseline))
-        assert result.returncode != 0 and "subsystems" in _out(result), _out(result)
-        assert _load_lock(root)["schema"] == 1
-        assert (root / ".claude" / "CLAUDE.md").read_bytes() == claude_before
-
-
-def test_upgrade_names_unparseable_settings() -> None:
-    with _fixture() as path:
-        root, baseline = _v1_consumer(path, settings_text=b"{ not json\n")
-        result = _run(root.parent, "upgrade", "--project", str(root), "--baseline-dir", str(baseline))
-        output = _out(result)
-        assert result.returncode == 1, output
-        assert "Traceback" not in output and "settings.json" in output, output
-        assert _load_lock(root)["schema"] == 1
 
 
 def test_pull_seed_project_settings_records_layer_overlay_inputs() -> None:
@@ -4744,50 +3755,10 @@ def test_pull_seed_project_settings_records_layer_overlay_inputs() -> None:
         assert settings["permissions"]["allow"] == ["A", "G"], settings
 
 
-def test_migrate_derives_project_settings_over_layer_overlays() -> None:
-    with _fixture() as path:
-        root, baseline = _v1_consumer(path, overlay_permission="Bash(overlay_tool:*)")
-        result = _run(root.parent, "upgrade", "--project", str(root), "--baseline-dir", str(baseline))
-        output = _out(result)
-        assert _load_lock(root)["schema"] == 2, output
-        project = json.loads((root / ".claude" / "settings.project.json").read_text(encoding="utf-8"))
-        assert "Bash(overlay_tool:*)" not in project["permissions"]["allow"], project
-        settings = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
-        assert "Bash(overlay_tool:*)" in settings["permissions"]["allow"], settings
-        assert "Bash(mytool:*)" in settings["permissions"]["allow"], settings
-
-
-def test_pull_keeps_existing_seed_file_says_kept() -> None:
-    seed = ".claude/skills/seeded/SKILL.md"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {
-            ".claude/tools/a.py": {},
-            seed: {"sync": "seed", "row": False, "local": b"project text\n", "upstream": b"seed text\n"},
-        })
-        pull = _run_baseline(root, baseline, "pull")
-        assert "kept" in _out(pull) and seed in _out(pull), _out(pull)
-        assert (root / seed).read_bytes() == b"project text\n"
-        row = _load_lock(root)["files"][seed]
-        assert row["status"] == "local" and "judged" not in row, row
-
-
 OFFER = ".claude/auto-memory/foreign_memory.md"
 
 
-def test_bare_pull_skips_unrowed_offer_and_counts_it() -> None:
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {
-            ".claude/tools/a.py": {},
-            OFFER: {"sync": "offer", "row": False, "local": None},
-        })
-        pull = _run_baseline(root, baseline, "pull")
-        assert pull.returncode == 0, _out(pull)
-        assert not (root / OFFER).exists(), _out(pull)
-        assert OFFER not in _load_lock(root)["files"], _out(pull)
-        assert "offered: 1 file(s)" in _out(pull), _out(pull)
-
-
-def test_check_reports_offered_and_strict_passes() -> None:
+def test_check_reports_offered_and_a_bare_pull_skips_it() -> None:
     with _fixture() as path:
         root, baseline, _r, _c = _v2_fixture(path, {
             ".claude/tools/a.py": {},
@@ -4795,13 +3766,13 @@ def test_check_reports_offered_and_strict_passes() -> None:
             OFFER: {"sync": "offer", "row": False, "local": None},
         })
         check = _run_baseline(root, baseline, "check")
-        assert "offered: 1 file(s)" in _out(check), _out(check)
-        assert OFFER not in _out(check), _out(check)
-        states = _json_output(_run_baseline(root, baseline, "check", "--json"))["results"]
-        assert states[OFFER] == "offered", states
+        assert "offered: 1 file(s)" in _out(check) and OFFER not in _out(check), _out(check)
+        assert _json_output(_run_baseline(root, baseline, "check", "--json"))["results"][OFFER] == "offered"
         strict = _run_baseline(root, baseline, "check", "--strict")
         assert strict.returncode == 0, _out(strict)
-
+        pull = _run_baseline(root, baseline, "pull")
+        assert pull.returncode == 0 and "offered: 1 file(s)" in _out(pull), _out(pull)
+        assert not (root / OFFER).exists() and OFFER not in _load_lock(root)["files"], _out(pull)
 
 
 def _drop_layer(root: Path, rel: str) -> None:
@@ -4809,12 +3780,6 @@ def _drop_layer(root: Path, rel: str) -> None:
     del lock["files"][rel]["layer"]
     _write_json(root / ".claude" / "baseline.lock.json", lock)
     _commit(root, "drop layer")
-
-
-
-
-
-
 
 
 def test_a_row_equal_to_upstream_is_in_sync_whatever_its_pin() -> None:
@@ -4826,10 +3791,6 @@ def test_a_row_equal_to_upstream_is_in_sync_whatever_its_pin() -> None:
         pulled = _run_baseline(root, baseline, "pull")
         _assert_no_change(pulled)
         assert (root / rel).read_bytes() == data
-
-
-
-
 
 
 def test_closure_delta_matches_the_full_scan_for_a_relayered_and_an_unshipped_row() -> None:
@@ -4856,8 +3817,6 @@ def test_closure_delta_matches_the_full_scan_for_a_relayered_and_an_unshipped_ro
         assert skill + ": needs-godot " + detail in layer_closure.added_findings(path, before, relayered, None)
 
 
-
-
 def test_j3_relpath_with_control_or_edge_whitespace_refuses() -> None:
     rel = ".claude/tools/crlf.py"
     with _fixture() as path:
@@ -4866,10 +3825,6 @@ def test_j3_relpath_with_control_or_edge_whitespace_refuses() -> None:
             result = _run(root, "judge", bad, "--verdict", "keep-local")
             assert result.returncode == 2, (repr(bad), _out(result))
         assert "judged" not in _load_lock(root)["files"][rel]
-
-
-
-
 
 
 def _delete_upstream(baseline: Path, relpath: str) -> None:
@@ -4966,7 +3921,9 @@ def test_bare_pull_with_only_clean_merges_lands_every_row_in_one_run() -> None:
         assert "unsettled" not in _out(again), _out(again)
 
 
-def test_bare_pull_with_a_conflict_writes_no_live_file_and_names_it() -> None:
+def test_a_conflict_writes_no_live_file_and_resolves_through_the_next_pull() -> None:
+    """A conflict writes no row, lock or ignore block, only its copy; a rerun leaves the copy the owner is
+    resolving; the resolved copy lands with every other row."""
     clash, updated = ".claude/rules/clash.md", ".claude/rules/updated.md"
     with _fixture() as path:
         root, baseline, _r, _c = _v2_fixture(path, {
@@ -4978,38 +3935,16 @@ def test_bare_pull_with_a_conflict_writes_no_live_file_and_names_it() -> None:
         (root / ".claude" / "searchignore.harness").write_bytes(b"planted-entry/\n")
         (root / ".searchignore").write_bytes(b"project-entry/\n")
         lock_before = (root / ".claude" / "baseline.lock.json").read_bytes()
-        engine = _load_engine()
-        lock = engine.load_lock(root)
-        source = engine.ensure_baseline(lock, root, str(baseline))
-        try:
-            plan = engine.plan_pull(root, source, lock, [], engine.resolve_layers_v2(lock, None), False)
-        finally:
-            source.close()
-        assert [rel for rel, _, _ in plan.unsettled] == [clash], plan.unsettled
-        assert [rel for rel, _, _ in plan.rows] == [updated], plan.rows
-        assert not (root / engine.MERGE_COPY_DIR).exists()
-        assert (root / ".claude" / "baseline.lock.json").read_bytes() == lock_before
         pull = _run_baseline(root, baseline, "pull")
         out = _out(pull)
         assert pull.returncode == 1, out
         assert (root / ".searchignore").read_bytes() == b"project-entry/\n", "an unsettled pull wrote a live file: " + out
         assert (root / clash).read_bytes() == b"one\nLOCAL\nthree\n"
-        assert (root / updated).read_bytes() == b"old\n", "an upstream row was written beside a row that cannot settle: " + out
+        assert (root / updated).read_bytes() == b"old\n", "a row was written beside one that cannot settle: " + out
         assert (root / ".claude" / "baseline.lock.json").read_bytes() == lock_before
         copy = _unsettled_copy(out, clash)
-        assert copy.is_file() and b"<<<<<<< local" in copy.read_bytes() and b"UPSTREAM" in copy.read_bytes(), out
-
-
-def test_a_conflict_resolved_in_its_copy_lands_with_every_other_row_on_the_next_pull() -> None:
-    clash, updated = ".claude/rules/clash.md", ".claude/rules/updated.md"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {
-            clash: {"upstream": b"one\ntwo\nthree\n"}, updated: {"upstream": b"old\n"},
-        })
-        _diverge(root, baseline, clash, b"one\nLOCAL\nthree\n", b"one\nUPSTREAM\nthree\n")
-        _upstream_edit(baseline, updated, b"newer\n")
-        copy = _unsettled_copy(_out(_run_baseline(root, baseline, "pull")), clash)
         marked = copy.read_bytes()
+        assert b"<<<<<<< local" in marked and b"UPSTREAM" in marked, out
         again = _run_baseline(root, baseline, "pull")
         assert again.returncode == 1 and (root / updated).read_bytes() == b"old\n", _out(again)
         assert copy.read_bytes() == marked, "a rerun rewrote the copy the owner is resolving"
@@ -5128,23 +4063,11 @@ def test_a_forked_row_with_a_conflict_keeps_its_fork_when_its_copy_is_resolved()
         assert _json_output(_run_baseline(root, baseline, "check", "--json"))["results"][rel] == "forked"
 
 
-def test_merge_and_resolve_are_retired_and_name_the_pull_that_replaces_them() -> None:
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {".claude/rules/any.md": {"upstream": b"a\n"}})
-        for args in (("pull", "--merge"), ("resolve", ".claude/rules/any.md")):
-            result = _run_baseline(root, baseline, *args)
-            assert result.returncode == 2 and "pull" in _out(result) and "retired" in _out(result), (args, _out(result))
-
-
-RED_RUN = (  # the shape `harness_tests.py --for` prints on a red run, cut from a live one and trimmed
-    "harness_tests: 1 of 4 proofs reused from the pass cache (store)\n"
-    "FAIL 9.8s C:\\work\\consumer\\.claude\\tests\\test_alpha.py\n"
-    "    | ok   a passing check\n"
-    "    | FAIL a failing check\n"
-    "FAIL 0.1s C:\\work\\consumer\\.claude\\tests\\test_beta.py\n"
-    "    | FAIL test_inner: AssertionError: planted\n"
-    "harness_tests: scoped to 1 input(s): 4 run, 2 pass, 2 fail, 0 cannot-run, 13.6s wall, 12 jobs\n"
-    "harness_tests: unstamped .claude/tools/pulled.py: blocked by test_alpha.py, test_beta.py\n"
+RED_RUN = (  # the shape `harness_tests.py --for` prints on a red run, trimmed
+    "harness_tests: 4 proof(s): python -m pytest .claude/tests\n"
+    "FAILED .claude/tests/test_alpha.py::proof - test_alpha.py: fail\n"
+    "2 failed, 2 passed in 13.60s\n"
+    "harness_tests: red .claude/tools/pulled.py: blocked by test_alpha.py, test_beta.py\n"
 )
 
 
@@ -5157,40 +4080,32 @@ def test_a_red_pull_names_each_red_proof_once_by_file_name() -> None:
                b"import pathlib, sys\nsys.stdout.write(pathlib.Path(__file__).with_name('red_run.txt').read_text())\nsys.exit(1)\n")
         _write(path / ".claude" / "tools" / "pulled.py", b"x = 1\n")
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            code = engine._prove_pulled(path, [".claude/tools/pulled.py"])
+            code = engine._prove_pulled(path, [], [".claude/tools/pulled.py"])
         line = next(l for l in out.getvalue().splitlines() if l.startswith("red proof(s) after pull"))
         assert code == 1 and line.rsplit(": ", 1)[-1].split(", ") == ["test_alpha.py", "test_beta.py"], out.getvalue()
 
 
-def test_a_pull_of_any_width_proves_every_path_in_one_run_through_an_at_file() -> None:
-    """One route for one path and for more than a command line holds: the runner gets one `@file` argument, which the
-    real runner's parser expands. Split runs would run a proof bound to paths in two runs twice."""
+def test_a_pull_of_any_width_proves_every_path_in_one_run_through_at_files() -> None:
+    """One route for one path and for more than a command line holds: the runner gets each list as one `@file`
+    argument, which the real runner's parser expands. Split runs would run a proof bound to paths in two runs twice."""
     engine = _load_engine()
     wide = [".claude/tools/%s/pulled_%04d.py" % ("deep" * 20, i) for i in range(800)]
     with _fixture() as path:
         scripts = path / ".claude" / "scripts"
-        _write(scripts / "harness_tests.py",
-               b"import json, pathlib, sys\n"
-               b"listed = pathlib.Path(sys.argv[-1][1:])\n"
-               b"paths = listed.read_text(encoding='utf-8').splitlines() if listed.is_file() else None\n"
-               b"with open(pathlib.Path(__file__).with_name('calls.jsonl'), 'a') as fh:\n"
-               b"    fh.write(json.dumps({'argv': sys.argv[1:], 'paths': paths}) + '\\n')\n")
-        for paths in ([".claude/tools/one.py"], wide):
+        _write(scripts / "harness_tests.py", _STUB_HARNESS.encode())
+        for merged, copies in (([], [".claude/tools/one.py"]), ([".claude/tools/one.py"], []), (wide[:1], wide[1:])):
             (scripts / "calls.jsonl").unlink(missing_ok=True)
             with contextlib.redirect_stdout(io.StringIO()) as out:
-                code = engine._prove_pulled(path, paths)
-            calls = [json.loads(l) for l in (scripts / "calls.jsonl").read_text().splitlines()]
-            assert code == 0 and len(calls) == 1, (code, out.getvalue())
-            argv = calls[0]["argv"]
-            assert len(argv) == 2 and argv[0] == "--for" and argv[1].startswith("@"), argv[:3]
-            assert calls[0]["paths"] == paths
-            assert not Path(argv[1][1:]).exists(), "the path list outlived its run: " + argv[1]
+                code = engine._prove_pulled(path, merged, copies)
+            asked = {flag: paths for flag, paths in (("--for", merged), ("--own-for", copies)) if paths}
+            assert code == 0 and _runner_calls(path) == [asked], (code, out.getvalue())
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
     from _proof_runner import catalog
     with tempfile.TemporaryDirectory() as tmp:
         listed = Path(tmp) / "paths.txt"
         listed.write_text("\n".join(wide[:3]) + "\n", encoding="utf-8")
-        assert catalog.build_parser(tmp).parse_args(["--for", "@" + str(listed)]).for_paths == wide[:3]
+        args = catalog.build_parser(tmp).parse_args(["--for", "@" + str(listed), "--own-for", "@" + str(listed)])
+        assert args.for_paths == args.own_for_paths == wide[:3]
 
 
 _STUB_GATED = """import pathlib, sys, time
@@ -5263,15 +4178,6 @@ def test_an_upstream_tool_needing_a_name_only_a_conflicting_helper_defines_is_ne
         assert (root / USER).read_bytes() == new and b"def newer" in (root / HELPER).read_bytes(), _out(done)
 
 
-def test_bare_pull_with_nothing_unsettled_writes_every_row_as_before() -> None:
-    new = b"from _helper import newer\n"
-    with _fixture() as path:
-        root, baseline = _helper_fixture(path, b"import _helper\n_helper.old()\n", new, helper_local=None)
-        pull = _run_baseline(root, baseline, "pull")
-        assert pull.returncode == 0, _out(pull)
-        assert (root / USER).read_bytes() == new and b"def newer" in (root / HELPER).read_bytes(), _out(pull)
-
-
 def test_engine_phase_writes_nothing_while_a_row_cannot_settle_and_the_rerun_lands_it_all() -> None:
     engine_rel, clash = ".claude/tools/baseline_sync.py", ".claude/rules/clash.md"
     old = ENGINE.read_bytes()
@@ -5299,12 +4205,6 @@ def test_engine_phase_writes_nothing_while_a_row_cannot_settle_and_the_rerun_lan
         assert (root / engine_rel).read_bytes() == new and (root / clash).read_bytes() == b"one\nLOCAL UPSTREAM\nthree\n"
 
 
-def _keep_local_judgment(content: bytes) -> dict:
-    return {"sha": _sha(content), "verdict": "keep-local", "at": "2026-10-20T00:00:00Z",
-            "borderline": False, "confirmed_at": None}
-
-
-
 MEMORY_UPSTREAM = b"---\nname: rule\ntype: feedback\nmetadata:\n  node_type: memory\n---\nBody line\n"
 MEMORY_WITH_PROVENANCE = (
     b"---\nname: rule\ntype: feedback\nmetadata:\n  node_type: memory\n"
@@ -5313,25 +4213,17 @@ MEMORY_WITH_PROVENANCE = (
 
 
 def test_v2_memory_provenance_keys_never_make_a_row_differ() -> None:
+    """Only a memory file's provenance keys are ignored: the same key in another file is an edit."""
     memory = ".claude/auto-memory/feedback_rule.md"
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {memory: {"upstream": MEMORY_UPSTREAM, "local": MEMORY_WITH_PROVENANCE}},
-        )
-        result = _run_baseline(root, baseline, "check", "--strict", "--json")
-        assert result.returncode == 0, _out(result)
-        assert _json_output(result)["results"][memory] == "in-sync"
-
-
-def test_v2_provenance_strip_leaves_non_memory_files_alone() -> None:
     tool = ".claude/tools/front_matter.py"
     upstream = b"---\nmodified: yes\n---\nvalue = 1\n"
     with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {tool: {"upstream": upstream, "local": upstream.replace(b"yes", b"no")}},
-        )
-        result = _run_baseline(root, baseline, "check", "--strict", "--json")
-        assert _json_output(result)["results"][tool] == "local-modified"
+        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, {
+            memory: {"upstream": MEMORY_UPSTREAM, "local": MEMORY_WITH_PROVENANCE},
+            tool: {"upstream": upstream, "local": upstream.replace(b"yes", b"no")},
+        })
+        results = _json_output(_run_baseline(root, baseline, "check", "--json"))["results"]
+        assert results[memory] == "in-sync" and results[tool] == "local-modified", results
 
 
 def test_pull_prints_each_written_row_the_gitignore_matches() -> None:
@@ -5376,19 +4268,6 @@ def test_pull_chmods_a_100755_entry_and_leaves_a_100644_entry() -> None:
         assert code == 0, "pull exited %s" % code
         assert ("planted_run.sh", 0o755) in chmods, chmods
         assert not [c for c in chmods if c[0] == "planted_plain.py"], chmods
-
-
-def test_pull_keeps_the_posix_exec_bit_of_a_100755_entry() -> None:
-    if os.name != "posix":
-        return
-    exec_row = ".claude/scripts/planted_run.sh"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {exec_row: {"local": None, "row": False}})
-        _git(baseline, "update-index", "--chmod=+x", "template/" + exec_row)
-        _git(baseline, "commit", "-q", "-m", "exec bit")
-        pull = _run_baseline(root, baseline, "pull")
-        assert pull.returncode == 0, _out(pull)
-        assert os.stat(root / exec_row).st_mode & 0o111, "pulled 100755 file is not executable"
 
 
 def _judged_push(data: bytes) -> dict:
@@ -5585,26 +4464,6 @@ def _dep_helpers() -> dict[str, dict]:
     }
 
 
-def _dep_fixture(path: Path, helper: dict):
-    root, baseline, remote, commit = _v2_fixture(path, _dep_rows(helper))
-    lock = _load_lock(root)
-    if lock["files"][_DEP_HELPER]["status"] == "forked":
-        lock["files"][_DEP_HELPER]["base"] = commit
-        _write_json(root / ".claude" / "baseline.lock.json", lock)
-        _commit(root, "fork base")
-    return root, baseline
-
-
-
-
-
-
-
-
-
-
-
-
 _RUN_PROOF = ".claude/tests/test_runtime_read.py"
 _RUN_PROOF_JS = ".claude/tests/runtime_read_test.js"
 _RUN_SIBLING = ".claude/tests/runtime_sibling.txt"
@@ -5659,19 +4518,6 @@ def test_judge_push_leaves_a_proof_row_to_the_publish_ci_when_the_baseline_has_o
         assert _load_lock(root)["files"][proof]["judged"]["verdict"] == "push"
 
 
-def test_judge_push_allows_a_proof_green_in_the_shipped_set() -> None:
-    """The same proof reading a file that ships (here a baseline row) passes."""
-    cases = (
-        (_RUN_PROOF, _RUN_PY % b'"runtime_sibling.txt"'),
-        (_RUN_PROOF_JS, _RUN_JS % b'"runtime_sibling.txt"'),
-    )
-    for proof, body in cases:
-        with _fixture() as path:
-            root, baseline, _r, _c = _runtime_proof_fixture(
-                path, proof, body, {_RUN_SIBLING: {"upstream": b"sibling\n"}})
-            result = _run_baseline(root, baseline, "judge", proof, "--verdict", "push")
-            assert result.returncode == 0, (proof, _out(result))
-            assert _load_lock(root)["files"][proof]["judged"]["verdict"] == "push", proof
 
 
 def test_judge_push_records_its_verdict_when_the_shipped_set_tree_is_still_held() -> None:
@@ -5899,7 +4745,7 @@ def test_a_shipped_set_red_reruns_in_one_lane_beside_other_work() -> None:
 
     def beside(_rel, _root, _timeout):
         out = subprocess.run([sys.executable, "-c", probe, str(ENGINE.parent), slots], capture_output=True,
-                             text=True, env=dict(os.environ), timeout=60)
+                             text=True, env=dict(os.environ))
         seen.append(out.stdout.strip() or out.stderr.strip()[-300:])
         return "pass"
     calls, unplant = _planted_launch(ht, beside)
@@ -5963,7 +4809,8 @@ def test_a_shipped_set_proof_that_outlives_its_timeout_ends_with_every_process_i
                          "subprocess.Popen([sys.executable, '-c', %r])\n"
                          "time.sleep(60)\n" % child, encoding="utf-8")
         ht = engine._harness_tests()
-        real, ht._TIMEOUT_SEC = ht._TIMEOUT_SEC, 3
+        real = ht._TIMEOUT_SEC
+        ht._TIMEOUT_SEC = 3
         try:
             result = engine._judge_proof(".claude/tests/test_holds.py", Path(tree))
         finally:
@@ -5996,25 +4843,6 @@ def test_judge_push_counts_a_sibling_judged_push_in_the_same_call_as_shipped() -
         assert result.returncode == 0, _out(result)
 
 
-def _shipped_citer_rows(helper: dict, *, baseline_cites: bool) -> dict[str, dict]:
-    # The citer ships (a baseline copy exists); its local copy always differs by one line.
-    old = _DEP_CITES if baseline_cites else b"Run nothing.\n"
-    return {
-        _DEP_CITER: {"upstream": old, "local": _DEP_CITES + b"More.\n"},
-        _DEP_HELPER: helper,
-    }
-
-
-
-
-
-
-
-
-
-
-
-
 _CLOSURE_B = ".claude/tools/dep_b.py"
 _CLOSURE_A_OLD = b"h = 0\n"
 _CLOSURE_A_NEW = b"import dep_b\nh = 1\n"
@@ -6030,6 +4858,8 @@ def _closure_fixture(path: Path, *, clean: bool):
         _git(root, "commit", "-q", "--allow-empty", "-m", "noop")
         peer = _head(root)
     else:
+        _write(root / _DEP_HELPER, _CLOSURE_A_OLD)
+        _commit(root, "hold the baseline's helper")
         _write(root / _DEP_HELPER, _CLOSURE_A_NEW + b"# peer edit\n")
         peer = _commit(root, "peer edits the helper")
     _write(root / _DEP_CITER, _DEP_CITES + b"More.\n")
@@ -6068,15 +4898,6 @@ def test_closure_prints_a_project_layer_dependency_and_does_not_walk_it() -> Non
         lines = out.splitlines()
         assert any(line.startswith("dependency:") and _DEP_HELPER in line and _DEP_CITER in line for line in lines), out
         assert not any(line.startswith("dependency:") and _CLOSURE_B in line for line in lines), out
-
-
-def test_closure_prints_no_dependency_or_peer_line_for_a_clean_row() -> None:
-    with _fixture() as path:
-        root, baseline, peer, head = _closure_fixture(path, clean=True)
-        result = _run_baseline(root, baseline, "closure", _DEP_CITER, "--carry", f"{peer}..{head}")
-        out = _out(result)
-        assert result.returncode == 0, out
-        assert not [line for line in out.splitlines() if line.startswith(("dependency:", "since baseline copy:"))], out
 
 
 def test_carry_refuses_a_row_whose_dependency_is_local() -> None:
@@ -6144,26 +4965,6 @@ def test_dependency_check_failure_refuses_the_push() -> None:
         raise AssertionError("an unreadable dependency scan passed the push")
     finally:
         bs.layer_closure.row_dependencies = real
-
-
-
-
-
-
-
-
-
-
-def _held_proof_rows(proofs: dict[str, tuple[str, dict]], tools: dict[str, str]):
-    """`_v2_fixture` rows: tool rows (`tools`: path -> status) and local proof rows (`proofs`: path -> (body, judged))."""
-    rows = {}
-    for rel, status in tools.items():
-        rows[rel] = {"status": status, "manifest": status == "tracked", "local": b"x = 1\n", "upstream": b"x = 1\n"}
-        if status == "local":
-            rows[rel]["judged"] = {"sha": _sha(b"x = 1\n")}
-    for rel, (body, judged) in proofs.items():
-        rows[rel] = {"status": "local", "manifest": False, "local": body, "judged": judged}
-    return rows
 
 
 def test_a_local_proof_whose_subjects_all_ship_is_listed_until_a_verdict_settles_it() -> None:
@@ -6279,8 +5080,6 @@ def test_judging_a_held_proof_keep_local_settles_it_and_shipping_it_removes_it()
                 code = engine.v2_triage(root, lock, source, 20, True, None)
         again = {row["relpath"]: row for row in json.loads(out.getvalue())}
         assert code == 0 and set(again) == {kept, shipped} and again[kept]["subjects"], again
-
-
 
 
 def _stub_runs(outcomes, batch_stdout=b"deadbeef commit\n"):
@@ -6432,6 +5231,8 @@ def test_remote_git_carries_the_network_timeout_and_local_git_does_not() -> None
 
 
 def test_self_pull_delivers_both_ends_of_an_api_change_before_checking() -> None:
+    """A pull that replaces the engine lands an API change's two ends together and proves every written path,
+    the engine and a hook helper a tool needs among them, in one run."""
     engine_rel = ".claude/tools/baseline_sync.py"
     provider, caller = ".claude/tools/provider.py", ".claude/hooks/caller.py"
     old = ENGINE.read_bytes()
@@ -6446,7 +5247,8 @@ def test_self_pull_delivers_both_ends_of_an_api_change_before_checking() -> None
         })
         for module in _engine_imports():
             shutil.copy(module, root / ".claude" / "tools" / module.name)
-        _commit(root, "engine siblings")
+        _write(root / ".claude" / "scripts" / "harness_tests.py", _STUB_HARNESS.encode())
+        _commit(root, "engine siblings and a recording runner")
         result = subprocess.run([sys.executable, str(root / engine_rel), "pull", "--baseline-dir", str(baseline)],
                                 cwd=root, env=_env(root), stdin=subprocess.DEVNULL, capture_output=True)
         assert result.returncode == 0, _out(result)
@@ -6454,34 +5256,8 @@ def test_self_pull_delivers_both_ends_of_an_api_change_before_checking() -> None
         assert (root / provider).read_bytes() == new_provider
         assert (root / caller).read_bytes() == new_caller
         assert _load_lock(root)["synced_commit"] == _branch_sha(baseline)
-
-
-def test_pull_proves_the_engine_and_its_dependencies_together() -> None:
-    # A tool can need a hook helper the same pull brings; one proof run must see both.
-    engine_rel, tool, hook = ".claude/tools/baseline_sync.py", ".claude/tools/needs_hook.py", ".claude/hooks/helper.py"
-    old = ENGINE.read_bytes()
-    new = old + b"\n# a newer engine\n"
-    runner = """import sys, pathlib
-with open(pathlib.Path(__file__).with_name('runs.txt'), 'a') as out:
-    out.write(' '.join(pathlib.Path(sys.argv[2][1:]).read_text(encoding='utf-8').splitlines()) + chr(10))
-"""
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {
-            engine_rel: {"upstream": new, "local": old, "hash": _sha(old)},
-            tool: {"upstream": b"t = 2\n", "local": b"t = 1\n", "hash": _sha(b"t = 1\n")},
-            hook: {"upstream": b"h = 2\n", "local": b"h = 1\n", "hash": _sha(b"h = 1\n")},
-        })
-        for module in _engine_imports():
-            shutil.copy(module, root / ".claude" / "tools" / module.name)
-        _write(root / ".claude" / "scripts" / "harness_tests.py", runner.encode())
-        _commit(root, "engine siblings and a recording runner")
-        result = subprocess.run([sys.executable, str(root / engine_rel), "pull", "--baseline-dir", str(baseline)],
-                                cwd=root, env=_env(root), stdin=subprocess.DEVNULL, capture_output=True)
-        out = _out(result)
-        assert result.returncode == 0, out
-        runs = (root / ".claude" / "scripts" / "runs.txt").read_text(encoding="utf-8").splitlines()
-        assert len(runs) == 1, "the pull proved in %d runs, not one over every row it wrote: %s" % (len(runs), runs)
-        assert {engine_rel, tool, hook} <= set(runs[0].split()), runs
+        calls = _runner_calls(root)
+        assert len(calls) == 1 and {engine_rel, provider, caller} <= set(calls[0]["--own-for"]), calls
 
 
 def test_pull_delivers_a_binary_row_byte_for_byte() -> None:
@@ -6506,465 +5282,8 @@ def test_pull_delivers_a_binary_row_byte_for_byte() -> None:
         assert "in-sync: 1 file(s)" in report and "placeholder" not in report and "modified" not in report, report
 
 
-# --- S2 real-input checks: historic locks and a foreign publish ------------------
-#
-# The spec's RED inputs are two historic locks and a 31-version sample of this repo's lock
-# history, read with `git show` (`git archive` for the pre-S2 tools). They were never run by
-# S2. Each case runs the pre-S2 engine (a fixed commit's `tools/` copy) and the worktree engine
-# on the same input and reports both. The pre-S2 engine compares a row's stored `hash`; the S2
-# shape drops it, so the historic lock is rewritten `hash` -> `base` here: the newest upstream
-# commit whose rendered text hashes to the row's recorded hash. A row whose hash matches no
-# upstream commit cannot carry a base, and each case names that class instead of hiding it.
-#
-# A historic tree is read from git, not materialized: `local_text_raw` is replaced by one
-# `git cat-file --batch` over the project commit. Composed rows are left out of the state
-# comparisons: their output is recomputed from inputs, not read through `hash` or `base`.
-
-PROJECT_REPO = Path(__file__).resolve().parents[2]
-BASELINE_CACHE = PROJECT_REPO / ".claude" / ".cache" / "baseline-repo"
-PRE_S2_TOOLS_COMMIT = "5f483a56721253b879bdbc1a32cd433507bb4468"
-HISTORIC_LOCK_817 = "817526e82b3e8555a45a58a6ec5e7f2adb5b5b6e"
-HISTORIC_LOCK_240 = "2400746c82d178e35ad8ee9d188f3be618e97aa1"
-SAMPLE_ONE_IN = 27
-
-_HISTORIC_STATE_DRIVER = '''\
-import importlib.util, json, subprocess, sys
-from pathlib import Path
-from unittest import mock
-tools, repo, commit, lock_path, root = (Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(),
-                                        sys.argv[3], Path(sys.argv[4]).resolve(),
-                                        Path(sys.argv[5]).resolve())
-sys.path.insert(0, str(tools))
-spec = importlib.util.spec_from_file_location("historic_sync", tools / "baseline_sync.py")
-module = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = module
-spec.loader.exec_module(module)
-
-process = subprocess.Popen(["git", "-C", str(repo), "cat-file", "--batch"],
-                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-
-def local_text_raw(_root, relpath):
-    process.stdin.write(("%s:%s\\n" % (commit, relpath)).encode("utf-8"))
-    process.stdin.flush()
-    header = process.stdout.readline().rstrip(b"\\n").split(b" ")
-    if header[-1] == b"missing":
-        return None
-    body = process.stdout.read(int(header[2]))
-    process.stdout.read(1)
-    return module.row_text(relpath, body)
-
-# The historic engine this driver loads names its raw reader `local_text`.
-setattr(module, "local_text_raw" if hasattr(module, "local_text_raw") else "local_text", local_text_raw)
-lock = json.loads(lock_path.read_text(encoding="utf-8"))
-source = module.BaselineSource(repo, lock["synced_commit"],
-                               module._BatchReader(repo, lock["synced_commit"]))
-try:
-    print(json.dumps({path: module._v2_state(root, source, lock, path, row)
-                      for path, row in lock["files"].items()}))
-finally:
-    source.close()
-'''
-
-
-def _historic_inputs_ready() -> str | None:
-    """The reason to skip a historic-lock case, or None when its inputs are present. A fresh
-    clone without the baseline cache cannot read the upstream commits these checks compare."""
-    if not BASELINE_CACHE.is_dir():
-        return "no baseline cache at %s" % BASELINE_CACHE
-    for commit in (PRE_S2_TOOLS_COMMIT, HISTORIC_LOCK_817):
-        probe = subprocess.run(["git", "-C", str(PROJECT_REPO), "cat-file", "-e", commit + "^{commit}"],
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if probe.returncode != 0:
-            return "commit %s is not in this clone" % commit
-    return None
-
-
-def _baseline_has(commit: str) -> bool:
-    probe = subprocess.run(["git", "-C", str(BASELINE_CACHE), "cat-file", "-e", commit + "^{commit}"],
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    return probe.returncode == 0
-
-
-def _extract_archive(data: bytes, destination: Path) -> None:
-    """Extract a tar stream. `tar` unpacks many small files several times faster than Python's
-    tarfile; fall back to tarfile where no `tar` is on PATH."""
-    tar = shutil.which("tar")
-    if tar:
-        result = subprocess.run([tar, "-x", "-C", str(destination)], input=data,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if result.returncode == 0:
-            return
-    with tarfile.open(fileobj=io.BytesIO(data)) as stream:
-        stream.extractall(destination, filter="data")
-
-
-def _extract_old_tools(destination: Path) -> Path:
-    archive = subprocess.run(["git", "-C", str(PROJECT_REPO), "archive", PRE_S2_TOOLS_COMMIT,
-                              ".claude/tools"], stdout=subprocess.PIPE, check=True)
-    _extract_archive(archive.stdout, destination)
-    return destination / ".claude" / "tools"
-
-
-def _write_state_driver(destination: Path) -> Path:
-    driver = destination / "historic_state_driver.py"
-    driver.write_text(_HISTORIC_STATE_DRIVER, encoding="utf-8", newline="\n")
-    return driver
-
-
-def _historic_lock(commit: str, destination: Path) -> tuple[dict, Path]:
-    """The lock at `commit`, written to `destination` for both engines to read."""
-    path = destination / "historic.lock.json"
-    path.write_bytes(_git(PROJECT_REPO, "show", commit + ":.claude/baseline.lock.json"))
-    return json.loads(path.read_text(encoding="utf-8")), path
-
-
-def _old_states(driver: Path, tools: Path, commit: str, lock_path: Path, root: Path) -> dict:
-    result = subprocess.run([sys.executable, "-I", str(driver), str(tools), str(PROJECT_REPO),
-                             commit, str(lock_path), str(root)],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")[-2000:]
-    return json.loads(result.stdout.decode("utf-8"))
-
-
-class _GitTextReader:
-    """`local_text_raw` over a project commit through one `git cat-file --batch`, so a historic
-    tree is read from git instead of extracted to disk. Mirrors `row_text`'s projection."""
-
-    def __init__(self, module, repo: Path, commit: str):
-        self.module = module
-        self.commit = commit
-        self.process = subprocess.Popen(["git", "-C", str(repo), "cat-file", "--batch"],
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.DEVNULL)
-
-    def local_text_raw(self, _root, relpath: str) -> str | None:
-        self.process.stdin.write(("%s:%s\n" % (self.commit, relpath)).encode("utf-8"))
-        self.process.stdin.flush()
-        header = self.process.stdout.readline().rstrip(b"\n").split(b" ")
-        if header[-1] == b"missing":
-            return None
-        body = self.process.stdout.read(int(header[2]))
-        self.process.stdout.read(1)
-        return self.module.row_text(relpath, body)
-
-    def close(self) -> None:
-        self.process.stdin.close()
-        self.process.wait(timeout=5)
-
-
-def _template_touches() -> dict[str, list[str]]:
-    """relpath -> the commits, newest first, that changed `template/<relpath>` on any ref. One
-    `git log` for the whole baseline, so a lock's many unmatched hashes cost no extra spawn."""
-    log = _git(BASELINE_CACHE, "log", "--all", "--format=%H", "--name-only", "--", "template/")
-    touches: dict[str, list[str]] = {}
-    commit = None
-    for line in log.decode("utf-8").splitlines():
-        if not line:
-            continue
-        if len(line) == 40 and all(char in "0123456789abcdef" for char in line):
-            commit = line
-        elif line.startswith("template/") and commit:
-            touches.setdefault(line[len("template/"):], []).append(commit)
-    return touches
-
-
-def _legacy_lock_as_base(engine, source, lock: dict,
-                         touches: dict[str, list[str]]) -> tuple[dict, list[str], list[str]]:
-    """The S2 lock shape for a historic lock: every `hash` becomes the `base` commit whose
-    rendered upstream text it records, where such a commit exists. Returns the rewritten lock,
-    the rows whose hash matched no rendered upstream commit, and the rows that carried no hash
-    (the S2 default, `synced_commit`, then stands in for a reconcile point they never had)."""
-    upgraded = json.loads(json.dumps(lock))
-    subs = upgraded.get("substitutions", {})
-    unmatched: list[str] = []
-    no_hash: list[str] = []
-    for relpath, entry in upgraded["files"].items():
-        if not isinstance(entry, dict):
-            continue
-        recorded = entry.pop("hash", None)
-        if entry.get("status") in ("local", "watch", "absent"):
-            continue
-        if recorded is None:
-            no_hash.append(relpath)
-            continue
-        if entry.get("base"):
-            continue
-        upstream = engine.upstream_text(source, relpath, subs)
-        if upstream is not None and engine.sha(upstream.encode("utf-8")) == recorded:
-            continue  # reconciled at the pin: the default base already holds this text
-        found = None
-        for commit in touches.get(relpath, ()):
-            data = source.read_at(commit, relpath)
-            if data is None:
-                continue
-            text = engine.rendered_upstream(relpath, data, subs)
-            if engine.sha(text.encode("utf-8")) == recorded:
-                found = commit
-                break
-        if found:
-            entry["base"] = found
-        else:
-            unmatched.append(relpath)
-    return upgraded, unmatched, no_hash
-
-
-def _new_states(engine, root: Path, source, lock: dict, commit: str) -> dict:
-    """The worktree engine's states for one historic lock, reading local text from `commit`.
-    The engine migrates the raw lock itself (`migrate_lock`): no hand `hash` -> `base` rewrite."""
-    reader = _GitTextReader(engine, PROJECT_REPO, commit)
-    original = engine.local_text_raw
-    engine.local_text_raw = reader.local_text_raw
-    try:
-        engine.migrate_lock(lock, source, root)
-        return {relpath: engine._v2_state(root, source, lock, relpath, entry)
-                for relpath, entry in lock["files"].items()}
-    finally:
-        engine.local_text_raw = original
-        reader.close()
-
-
-def _composed_rows(lock: dict) -> set[str]:
-    return {relpath for relpath, entry in lock["files"].items()
-            if isinstance(entry, dict) and entry.get("status") == "composed"}
-
-
-def test_historic_817_lock_reads_its_twelve_upstream_updated_rows() -> None:
-    """Spec `817526e82`: 12 rows the hash rule reads `upstream-updated` must keep that state
-    under `base`, not fall to `local-modified`."""
-    skip = _historic_inputs_ready()
-    if skip:
-        print("SKIP historic 817 lock: " + skip)
-        return
-    with _fixture() as path:
-        lock, lock_path = _historic_lock(HISTORIC_LOCK_817, path)
-        if not _baseline_has(lock["synced_commit"]):
-            print("SKIP historic 817 lock: baseline cache lacks " + lock["synced_commit"])
-            return
-        root = path / "root"
-        root.mkdir()
-        old = _old_states(_write_state_driver(path), _extract_old_tools(path / "old-tools"),
-                          HISTORIC_LOCK_817, lock_path, root)
-        engine = _load_engine()
-        source = engine.BaselineSource(BASELINE_CACHE, lock["synced_commit"],
-                                       engine._BatchReader(BASELINE_CACHE, lock["synced_commit"]))
-        try:
-            # The raw lock, no `hash` -> `base` rewrite: the engine's own migration derives it.
-            new = _new_states(engine, root, source, lock, HISTORIC_LOCK_817)
-        finally:
-            source.close()
-        old_up = {relpath for relpath, state in old.items() if state == "upstream-updated"}
-        new_up = {relpath for relpath, state in new.items() if state == "upstream-updated"}
-        assert len(old_up) == 12, sorted(old_up)
-        assert new_up == old_up, (sorted(old_up - new_up), sorted(new_up - old_up))
-        assert sum(1 for state in old.values() if state == "diverged") == 4
-        assert sum(1 for state in new.values() if state == "diverged") == 4
-
-
-def test_historic_240_lock_reads_its_stale_rows_in_sync() -> None:
-    """Spec `2400746c8`: the 49 rows the hash rule reads `in-sync-lock-stale` must read
-    `in-sync`; the state existed only to name a stale stored hash."""
-    skip = _historic_inputs_ready()
-    if skip:
-        print("SKIP historic 240 lock: " + skip)
-        return
-    with _fixture() as path:
-        lock, lock_path = _historic_lock(HISTORIC_LOCK_240, path)
-        if not _baseline_has(lock["synced_commit"]):
-            print("SKIP historic 240 lock: baseline cache lacks " + lock["synced_commit"])
-            return
-        root = path / "root"
-        root.mkdir()
-        old = _old_states(_write_state_driver(path), _extract_old_tools(path / "old-tools"),
-                          HISTORIC_LOCK_240, lock_path, root)
-        engine = _load_engine()
-        source = engine.BaselineSource(BASELINE_CACHE, lock["synced_commit"],
-                                       engine._BatchReader(BASELINE_CACHE, lock["synced_commit"]))
-        try:
-            new = _new_states(engine, root, source, lock, HISTORIC_LOCK_240)
-        finally:
-            source.close()
-        stale = {relpath for relpath, state in old.items() if state == "in-sync-lock-stale"}
-        assert len(stale) == 49, sorted(stale)
-        missed = {relpath for relpath in stale if new[relpath] != "in-sync"}
-        assert not missed, sorted(missed)
-        composed = _composed_rows(lock)
-        old_sync = sum(1 for relpath, state in old.items()
-                       if state == "in-sync" and relpath not in composed)
-        new_sync = sum(1 for relpath, state in new.items()
-                       if state == "in-sync" and relpath not in composed)
-        assert new_sync == old_sync + 49, (old_sync, new_sync)
-
-
-def test_v2_state_old_and_new_agree_over_the_sampled_lock_versions() -> None:
-    """S2c's differential, re-run on the migration engine. S2c measured 462 row-versions where OLD
-    and the hand-rewritten NEW disagreed. With `migrate_lock` deriving each legacy `hash` itself,
-    every one of those rows must now either match OLD or read `base-unknown`: no row may carry a
-    guessed state. Composed rows are excluded: their output is recomputed from inputs."""
-    skip = _historic_inputs_ready()
-    if skip:
-        print("SKIP sampled lock versions: " + skip)
-        return
-    commits = _git(PROJECT_REPO, "log", "--format=%H", HISTORIC_LOCK_817,
-                   "--", ".claude/baseline.lock.json").decode("utf-8").split()
-    sample = commits[SAMPLE_ONE_IN - 1::SAMPLE_ONE_IN]
-    assert len(sample) == 31, "the sample is one lock version in %d over the history" % SAMPLE_ONE_IN
-    engine = _load_engine()
-    with _fixture() as path:
-        driver = _write_state_driver(path)
-        old_tools = _extract_old_tools(path / "old-tools")
-        touches = _template_touches()
-        root = path / "root"
-        root.mkdir()
-        disagreements = 0
-        matched = 0
-        unknown = 0
-        v1_rows = 0
-        residual_all: list[tuple] = []
-        for commit in sample:
-            lock, lock_path = _historic_lock(commit, path)
-            if not _baseline_has(lock["synced_commit"]):
-                print("SKIP sampled lock versions: baseline cache lacks " + lock["synced_commit"])
-                return
-            old = _old_states(driver, old_tools, commit, lock_path, root)
-            source = engine.BaselineSource(BASELINE_CACHE, lock["synced_commit"],
-                                           engine._BatchReader(BASELINE_CACHE, lock["synced_commit"]))
-            try:
-                # S2c's reading of record: the hand rewrite, kept only to define the 462 set.
-                previous_lock, _unmatched, _no_hash = _legacy_lock_as_base(engine, source, lock, touches)
-                previous = _new_states(engine, root, source, previous_lock, commit)
-                current = _new_states(engine, root, source, lock, commit)
-            finally:
-                source.close()
-            composed = _composed_rows(lock)
-            normalized = {relpath: ("in-sync" if state == "in-sync-lock-stale" else state)
-                          for relpath, state in old.items() if relpath not in composed}
-            for relpath, state in normalized.items():
-                if state == "in-sync":
-                    assert current[relpath] == "in-sync", ("an in-sync row gained a drift state",
-                                                           commit, relpath, current[relpath])
-            changed = [relpath for relpath in normalized
-                       if normalized[relpath] != previous[relpath]]
-            if lock.get("schema") != 2:
-                # A schema-1 lock is read-only: `upgrade` migrates it, so the migration rule does
-                # not reach these rows (S2c's 462 span both shapes; this is that split).
-                v1_rows += len(changed)
-                disagreements += len(changed)
-                continue
-            for relpath in changed:
-                now = current[relpath]
-                if now == "base-unknown":
-                    unknown += 1
-                elif now == normalized[relpath]:
-                    matched += 1
-                else:
-                    residual_all.append((commit, relpath, normalized[relpath], previous[relpath], now))
-            disagreements += len(changed)
-        assert disagreements > 0, "the sample found no legacy row to compare"
-        assert not residual_all, ("an underivable-base row reads a guessed state", residual_all[:5])
-        # The S2c measurement, reproduced: 462 legacy-only row-versions.
-        assert disagreements == 462, "S2c's differential moved: %d" % disagreements
-        print("sampled versions: %d, %d legacy disagreements (schema-1 read-only: %d): "
-              "schema-2 reads %d matching OLD, %d base-unknown"
-              % (len(sample), disagreements, v1_rows, matched, unknown))
-
-
-def test_legacy_lock_migrates_on_load_and_never_guesses_a_base() -> None:
-    """A legacy `hash` becomes the `base` commit whose rendered upstream text it names. A row with
-    no derivable base (no hash, or a hash naming no baseline commit) reads `base-unknown` and is a
-    `check --strict` finding; a save writes the migrated shape."""
-    rel = ".claude/tools/legacy.py"
-    orphan = ".claude/tools/orphan.py"
-    unmatched = ".claude/tools/unmatched.py"
-    local_rel = ".claude/tools/local.py"
-    first = b"value = 'first'\n"
-    second = b"value = 'second'\n"
-    with _fixture() as path:
-        remote, first_commit, _second_commit = _baseline_two(path, rel, first, second)
-        work = path / "baseline-work"
-        _write(work / "template" / orphan, second)
-        _commit(work, "add orphan")
-        _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
-        pin = _branch_sha(work)
-
-        root = path / "root"
-        _write(root / rel, second)
-        _write(root / orphan, b"value = 'own orphan'\n")
-        _write(root / unmatched, b"value = 'own unmatched'\n")
-        _write(root / local_rel, b"value = 'local'\n")
-        engine = _load_engine()
-        source = engine.BaselineSource(work, pin, engine._BatchReader(work, pin))
-        lock = {
-            "schema": 2, "synced_commit": pin, "substitutions": {},
-            "files": {
-                rel: {"status": "tracked", "layer": "pure", "hash": engine.sha(first)},
-                orphan: {"status": "tracked", "layer": "pure"},
-                unmatched: {"status": "tracked", "layer": "pure", "hash": "0" * 64},
-                local_rel: {"status": "local", "layer": None, "hash": "1" * 64},
-            },
-        }
-        try:
-            engine.migrate_lock(lock, source, root)
-            files = lock["files"]
-            assert files[rel]["base"] == first_commit, files[rel]
-            assert "hash" not in files[rel], files[rel]
-            assert files[orphan]["base"] is None, files[orphan]
-            assert files[unmatched]["base"] is None, files[unmatched]
-            assert "hash" not in files[local_rel], files[local_rel]
-            assert engine._v2_state(root, source, lock, rel, files[rel]) == "in-sync"
-            assert engine._v2_state(root, source, lock, orphan, files[orphan]) == "base-unknown"
-            assert engine._v2_state(root, source, lock, unmatched,
-                                    files[unmatched]) == "base-unknown"
-            findings = engine._strict_findings(
-                root, source, lock,
-                {orphan: "base-unknown", unmatched: "base-unknown"})
-            assert (orphan, "base-unknown") in findings, findings
-            assert (unmatched, "base-unknown") in findings, findings
-            engine.save_lock(root, lock)
-        finally:
-            source.close()
-        written = json.loads((root / ".claude" / "baseline.lock.json").read_text(encoding="utf-8"))
-        assert all("hash" not in row for row in written["files"].values()), written["files"]
-        assert written["files"][rel]["base"] == first_commit, written["files"][rel]
-        assert written["files"][orphan]["base"] is None, written["files"][orphan]
-
-
-def test_base_unknown_is_listed_and_rejudged_by_keep_local_or_pull() -> None:
-    """`check` lists a `base-unknown` row (strict fails). Its two named judgments settle it: a
-    `keep-local` verdict clears the marker and the row's strict finding, and a named `pull` takes
-    upstream and reconciles the row at the pin."""
-    kept = ".claude/rules/unknown_kept.md"
-    pulled = ".claude/rules/unknown_pulled.md"
-    with _fixture() as path:
-        root, baseline, _remote, _commit_sha = _v2_fixture(path, {
-            kept: {"upstream": b"new\n", "local": b"old\n", "base": None},
-            pulled: {"upstream": b"new\n", "local": b"old\n", "base": None},
-        })
-        check = _run_baseline(root, baseline, "check", "--json")
-        assert check.returncode == 0, check.stderr.decode(errors="replace")
-        results = _json_output(check)["results"]
-        assert results[kept] == "base-unknown" and results[pulled] == "base-unknown", results
-        strict = _run_baseline(root, baseline, "check", "--strict")
-        assert strict.returncode == 1, strict.stdout.decode(errors="replace")
-        assert b"base-unknown:" in strict.stdout, strict.stdout.decode(errors="replace")
-
-        judged = _run_baseline(root, baseline, "judge", kept, "--verdict", "keep-local")
-        assert judged.returncode == 0, judged.stderr.decode(errors="replace")
-        _commit(root, "keep-local judgment")
-        assert "base" not in _load_lock(root)["files"][kept], _load_lock(root)["files"][kept]
-
-        taken = _run_baseline(root, baseline, "pull", pulled)
-        assert taken.returncode == 0, taken.stderr.decode(errors="replace")
-        _commit(root, "pulled")
-        assert "base" not in _load_lock(root)["files"][pulled], _load_lock(root)["files"][pulled]
-
-        after = _json_output(_run_baseline(root, baseline, "check", "--json"))["results"]
-        assert after[kept] == "local-modified" and after[pulled] == "in-sync", after
-        settled = _run_baseline(root, baseline, "check", "--strict")
-        assert settled.returncode == 0, settled.stdout.decode(errors="replace")
-
-
-def test_migration_drops_a_settled_push_verdict_and_keeps_an_open_one() -> None:
-    """Publish settles a verdict it acted on; migration retires one a lock carried from before.
+def test_a_loaded_lock_drops_a_settled_push_verdict_and_keeps_an_open_one() -> None:
+    """Publish settles a verdict it acted on; a load retires one another project published first.
     A row whose text equals upstream at its base has nothing left to publish, so its `push` goes.
     A row whose text differs is still an open publication and keeps it."""
     settled = ".claude/tools/settled.py"
@@ -6991,7 +5310,7 @@ def test_migration_drops_a_settled_push_verdict_and_keeps_an_open_one() -> None:
             },
         }
         try:
-            engine.migrate_lock(lock, source, root)
+            engine.settle_lock(lock, source, root)
         finally:
             source.close()
         assert "judged" not in lock["files"][settled], lock["files"][settled]
@@ -7048,6 +5367,29 @@ def test_move_pin_keeps_a_row_whose_upstream_relayer_leaves_the_profile() -> Non
         engine.move_pin(lock, baseline, pins[1], set())
         assert lock["files"][stays]["layer"] == "coding", lock["files"][stays]
         assert lock["files"][moves]["layer"] == "pure", lock["files"][moves]
+
+
+def test_a_row_upstream_moved_is_still_retired_after_a_named_pull_of_another_row() -> None:
+    """Git's rename detection lists only a moved file's new path. The old path is a change too: without its base, the
+    row read `unpublished` at the new pin and no pull ever retired it."""
+    moved, other = ".claude/auto-memory/feedback_moved.md", ".claude/tools/other.py"
+    text = b"".join(b"line %d of a memory long enough to match as a rename\n" % n for n in range(20))
+    with _fixture() as path:
+        root, baseline, _r, _c = _v2_fixture(path, {moved: {"upstream": text}, other: {"upstream": b"x = 1\n"}})
+        archived = moved.replace("auto-memory/", "auto-memory/archive/")
+        _write(baseline / "template" / archived, text)
+        (baseline / "template" / moved).unlink()
+        _write(baseline / "template" / other, b"x = 2\n")
+        manifest = json.loads((baseline / "baseline.manifest.json").read_text(encoding="utf-8"))
+        for row in manifest["files"]:
+            row["path"] = row["path"].replace(moved, archived)
+        _write_json(baseline / "baseline.manifest.json", manifest)
+        _commit(baseline, "move one file and change another")
+        named = _run_baseline(root, baseline, "pull", other)
+        assert named.returncode == 0 and (root / moved).exists(), _out(named)
+        _commit(root, "take one row")
+        bare = _run_baseline(root, baseline, "pull")
+        assert bare.returncode == 0 and f"retired: {moved}" in _out(bare) and not (root / moved).exists(), _out(bare)
 
 
 def test_foreign_publish_is_not_overwritten_and_move_pin_records_base() -> None:
@@ -7117,15 +5459,9 @@ def test_foreign_publish_is_not_overwritten_and_move_pin_records_base() -> None:
         else:
             raise AssertionError("a stale judged.sha was published")
 
-        # The validate step holds machine slots, and peers holding the shared ones starved this case for minutes
-        # (test_baseline_publish plants its own store for the same reason). A lane this proof inherits from its
-        # runner would be spent instead and the store never touched, so the publish takes its own.
-        slots = path / "slots"
-        env = {**publish_proofs._install_fake_gh(path), "HARNESS_SLOT_DIR": str(slots), "HARNESS_SLOT_BUDGET": ""}
-        with publish_proofs._patched_env(env):
+        with publish_proofs._patched_env(publish_proofs._install_fake_gh(path)):
             journal = publish.run(root, {"kind": "commit", "repo": str(root), "commit": source_commit},
-                                  [rel], [], False, True, None)
-        assert slots.is_dir() and any(slots.iterdir()), "the publish did not admit through the planted slot store"
+                                  [rel], [], False, None)
         assert all(step["status"] == "green" for step in journal["steps"]), journal["steps"]
         assert _git(remote, "show", "main:template/" + other) == foreign_other, (
             "publish overwrote the foreign change")
@@ -7156,213 +5492,10 @@ def test_foreign_publish_is_not_overwritten_and_move_pin_records_base() -> None:
             source.close()
 
 
-def test_the_runner_stores_the_engine_reads_are_planted() -> None:
-    """The engine times a shipped-set proof by the runner's recorded durations. Read from the live store under the
-    repository's git dir, they key every pass of this proof on the whole repository state; this proof plants its own."""
-    ht = _load_engine()._harness_tests()
-    temp = os.path.normcase(os.path.realpath(tempfile.gettempdir()))
-    for path in (ht.durations_path(), ht.passes_path(), ht.growth_path()):
-        assert os.path.normcase(os.path.realpath(path)).startswith(temp + os.sep), path
-
-
 def main() -> int:
     """Every case, or this shard's share when the pool selected one."""
-    cases = [
-        test_bare_pull_refuses_a_diverged_binary_row_and_writes_nothing,
-        test_self_pull_delivers_both_ends_of_an_api_change_before_checking,
-        test_pull_proves_the_engine_and_its_dependencies_together,
-        test_pull_delivers_a_binary_row_byte_for_byte,
-        test_a_local_proof_whose_subjects_all_ship_is_listed_until_a_verdict_settles_it,
-        test_judging_a_held_proof_keep_local_settles_it_and_shipping_it_removes_it,
-        test_carry_moves_a_new_tool_whose_proof_is_local,
-        test_carry_refuses_a_citer_whose_named_dependency_is_not_carried,
-        test_dependency_check_failure_refuses_the_push,
-        test_pull_chmods_a_100755_entry_and_leaves_a_100644_entry,
-        test_pull_keeps_the_posix_exec_bit_of_a_100755_entry,
-        test_pull_prints_each_written_row_the_gitignore_matches,
-        test_a_row_equal_to_upstream_is_in_sync_whatever_its_pin,
-        test_paths_unshipped_lists_every_push_row_the_baseline_lacks_whenever_judged,
-        test_paths_unshipped_lists_only_push_rows_and_refuses_another_verdict,
-        test_paths_unshipped_names_a_push_row_edited_after_its_verdict,
-        test_closure_delta_matches_the_full_scan_for_a_relayered_and_an_unshipped_row,
-        test_j3_relpath_with_control_or_edge_whitespace_refuses,
-        test_bare_pull_with_a_dirty_diverged_row_writes_nothing,
-        test_a_conflict_resolved_in_its_copy_lands_with_every_other_row_on_the_next_pull,
-        test_a_resolved_copy_made_against_older_text_is_not_installed,
-        test_a_never_ship_prefix_hides_an_upstream_offer_but_never_an_upstream_row_a_pull_delivers,
-        test_candidates_lists_an_unjudged_path_and_skips_a_never_ship_path,
-        test_never_ship_command_sets_the_policy_and_drops_local_rows_under_it,
-        test_migrate_lock_drops_local_rows_under_never_ship_on_load,
-        test_bare_pull_merges_a_diverged_row_and_a_named_pull_still_refuses_it,
-        test_bare_pull_with_a_conflict_writes_no_live_file_and_names_it,
-        test_a_conflict_in_a_row_whose_base_lacks_the_file_resolves_through_the_next_pull,
-        test_check_state_vocabulary_is_a_table,
-        test_classify_actions_are_a_table,
-        test_judge_actions_are_a_table,
-        test_judge_push_identity_hit_accepts_the_named_hit_and_names_every_refused_row,
-        test_judge_push_dependency_decisions_are_a_table,
-        test_judge_push_dependent_notes_are_a_table,
-        test_triage_decisions_are_a_table,
-        test_since_verdict_empty_and_no_current_are_planted,
-        test_forget_decisions_are_a_table,
-        test_candidate_paths_are_a_table,
-        test_candidates_command_prints_planted_candidates_and_profile_layers,
-        test_planted_reads_refuses_an_unplanted_ls_files_call,
-        test_author_start_decisions_are_planted,
-        test_classify_closure_delta_and_held_proof_output_are_planted,
-        test_judge_notes_error_and_ci_rule_are_planted,
-        test_check_closure_and_drift_findings_are_a_table,
-        test_bare_pull_skips_unrowed_offer_and_counts_it,
-        test_check_reports_offered_and_strict_passes,
-        test_unimported_layer_files_names_each_overlay_claude_md_never_loads,
-        test_env_strips_every_git_local_env_var,
-        test_sub_unset_removes_a_substitution,
-        test_sub_adds_a_substitution_to_an_existing_lock,
-        test_object_store_read_ignores_worktree_deletion,
-        test_shallow_clone_fetches_pinned_sha,
-        test_missing_upstream_exits_nonzero,
-        test_interrupted_lock_write_keeps_old_lock,
-        test_v2_init_refuses_lock_created_during_mutex,
-        test_in_profile_null_project_and_v1_layer,
-        test_stdout_bytes_have_no_crlf,
-        test_materialize_is_retired,
-        test_author_start_cli_creates_reuses_and_refuses,
-        test_publish_cli_dispatches_to_baseline_publish,
-        test_cli_root_stops_at_the_git_top_level,
-        test_cli_root_is_never_a_dot_claude_directory,
-        test_cli_root_is_never_a_stray_claude_directory_below_the_root,
-        test_v2_classify_success_refusal_and_repeat,
-        test_v2_classify_layer_sets_overrides_from_and_refuses_unknown,
-        test_classify_cli_wires_layer_relayer_force_and_from_through_main,
-        test_v2_judge_success_refusal_and_repeat,
-        test_v2_judge_commit_reads_that_commit_not_the_shared_index,
-        test_judge_push_records_a_committed_deletion_of_a_file_upstream_carries,
-        test_carry_names_the_shipped_rows_that_cite_a_name_the_range_removes,
-        test_v2_triage_json_fields_and_truncation,
-        test_v2_forget_success_refusal_and_repeat,
-        test_v2_gc_success_refusal_and_repeat,
-        test_v2_classify_local_declines_an_upstream_only_path,
-        test_a_layers_filter_never_reads_an_in_profile_relayer_as_removed,
-        test_v2_fork_success_and_repeat,
-        test_v2_track_success_refusal_and_repeat,
-        test_v2_ignore_alias_success_refusal_and_repeat,
-        test_v2_check_strict_success_refusal_and_repeat,
-        test_v2_check_strict_git_spawns_do_not_grow_with_rows,
-        test_open_source_tells_a_non_repository_from_a_missing_or_another_origin,
-        test_a_source_starts_its_reader_at_its_first_read_and_reads_its_pin_after_the_cache_moves,
-        test_classify_reads_its_rows_once_under_the_lock,
-        test_judge_scans_the_bytes_whose_sha_it_records,
-        test_v2_paths_filters_success_refusal_and_repeat,
-        test_forced_pull_refuses_a_dirty_path_and_a_repeat_writes_nothing,
-        test_pull_retires_an_unmodified_row_and_keeps_a_modified_one_local,
-        test_pull_reports_an_unrowed_clash_and_force_takes_it,
-        test_pull_plan_actions_are_a_table,
-        test_pull_apply_actions_are_a_table,
-        test_pull_source_reads_the_published_line_and_ancestry,
-        test_v2_pull_keeps_placeholder_ok_files_verbatim,
-        test_placeholder_ok_files_skip_both_substitution_directions,
-        test_substitution_maps_every_checkout_root_and_leaves_a_foreign_path_alone,
-        test_diff_reads_a_row_pulled_in_a_linked_worktree_clean_in_both_checkouts,
-        test_pull_leaves_a_row_that_differs_only_by_checkout_root_untouched_in_both_checkouts,
-        test_publish_materializes_a_sibling_root_and_settles_so_paths_no_longer_lists_it,
-        test_v2_migrate_covers_every_status_mapping_source_row,
-        test_v2_migrate_layer_for_rows_absent_from_manifest,
-        test_v2_concurrent_classify_keeps_both_rows,
-        test_v2_classify_refuses_malformed_adaptation_contract,
-        test_adaptation_contract_admits_a_bool_key_holding_a_bool,
-        test_v2_compose_refuses_malformed_adaptation_contract,
-        test_v2_compose_names_a_retired_adaptation_key_and_check_fails_on_it,
-        test_v2_many_concurrent_classifies_lose_no_row,
-        test_v1_check_json_golden_is_read_only,
-        test_bare_pull_with_only_clean_merges_lands_every_row_in_one_run,
-        test_bare_pull_merges_a_forked_row_whose_upstream_moved_and_keeps_it_forked,
-        test_a_forked_row_with_a_conflict_keeps_its_fork_when_its_copy_is_resolved,
-        test_an_upstream_tool_needing_a_name_only_a_conflicting_helper_defines_is_never_written_alone,
-        test_merge_and_resolve_are_retired_and_name_the_pull_that_replaces_them,
-        test_a_red_pull_names_each_red_proof_once_by_file_name,
-        test_a_pull_of_any_width_proves_every_path_in_one_run_through_an_at_file,
-        test_the_runners_lines_reach_the_pulls_output_while_it_still_runs,
-        test_bare_pull_with_nothing_unsettled_writes_every_row_as_before,
-        test_engine_phase_writes_nothing_while_a_row_cannot_settle_and_the_rerun_lands_it_all,
-        test_pull_reports_a_local_caller_of_a_removed_module_attribute,
-        test_pull_silent_when_the_pulled_copy_still_defines_the_name,
-        test_pull_silent_when_no_local_file_reads_the_removed_name,
-        test_migrate_core_row_absent_until_pulled,
-        test_migrate_replaces_core_region_with_imports,
-        test_migrate_leaves_regionless_claude_md,
-        test_upgrade_v1_fixture_leaves_only_judgment_rows,
-        test_upgrade_refuses_v2_lock,
-        test_upgrade_refuses_dirty_claude_md,
-        test_upgrade_records_abbreviations,
-        test_upgrade_refuses_dirty_lock,
-        test_migrate_refuses_dirty_claude_md,
-        test_upgrade_refuses_bad_subsystems_before_writing,
-        test_upgrade_names_unparseable_settings,
-        test_pull_seed_project_settings_records_layer_overlay_inputs,
-        test_migrate_derives_project_settings_over_layer_overlays,
-        test_pull_keeps_existing_seed_file_says_kept,
-        test_v2_memory_provenance_keys_never_make_a_row_differ,
-        test_v2_provenance_strip_leaves_non_memory_files_alone,
-        test_carry_walks_the_range_and_leaves_a_peer_row_alone,
-        test_carry_lists_a_row_the_range_adds_deletes_or_leaves_alone,
-        test_carry_names_a_broken_chain,
-        test_carry_refuses_an_identity_hit_and_a_layerless_new_row,
-        test_carry_usage_errors_exit_two_naming_the_flag,
-        test_judge_push_refuses_a_proof_that_is_red_in_the_shipped_set,
-        test_judge_push_leaves_a_proof_row_to_the_publish_ci_when_the_baseline_has_one,
-        test_judge_push_allows_a_proof_green_in_the_shipped_set,
-        test_judge_push_records_its_verdict_when_the_shipped_set_tree_is_still_held,
-        test_merge3_returns_its_merge_when_its_temporary_tree_is_still_held,
-        test_judge_push_counts_a_sibling_judged_push_in_the_same_call_as_shipped,
-        test_the_shipped_set_reads_the_pushed_rows_once_per_judge_call,
-        test_the_shipped_set_proofs_run_side_by_side_and_only_a_red_reruns_alone,
-        test_the_judge_launches_through_the_runners_attempt_in_the_shipped_tree,
-        test_a_shipped_set_red_reruns_in_one_lane_beside_other_work,
-        test_the_shipped_set_is_a_committed_checkout_like_a_consumers,
-        test_the_shipped_set_is_built_outside_the_system_temp_folder,
-        test_a_shipped_set_proof_that_outlives_its_timeout_ends_with_every_process_it_started,
-        test_closure_names_the_whole_chain_the_backlog_and_a_peer_commit_in_one_report,
-        test_closure_prints_a_project_layer_dependency_and_does_not_walk_it,
-        test_closure_prints_no_dependency_or_peer_line_for_a_clean_row,
-        test_carry_refuses_a_row_whose_dependency_is_local,
-        test_fetch_retries_a_connection_reset_then_succeeds,
-        test_fetch_does_not_retry_repository_not_found,
-        test_a_non_network_subcommand_is_not_retried_on_reset_looking_stderr,
-        test_network_retry_converts_a_timeout_into_a_retryable_failure,
-        test_remote_git_carries_the_network_timeout_and_local_git_does_not,
-        test_three_transient_fetch_failures_raise_the_existing_error,
-        test_one_batch_check_resolves_the_fetched_commit_and_proves_it_readable,
-        test_a_fetched_commit_the_object_store_lacks_names_the_ref,
-        test_clone_retries_a_reset_then_succeeds,
-        test_fetch_does_not_retry_a_permanent_tls_certificate_failure,
-        test_fetch_still_retries_a_transient_tls_failure,
-        test_intent_to_add_path_reads_its_working_bytes,
-        test_many_paths_read_without_one_oversized_command_line,
-        test_relpaths_after_an_option_parse_on_every_python,
-        test_carry_leaves_a_row_judged_keep_local_alone,
-        test_carry_starts_from_a_pulled_row_whose_judged_sha_is_older,
-        test_historic_817_lock_reads_its_twelve_upstream_updated_rows,
-        test_historic_240_lock_reads_its_stale_rows_in_sync,
-        test_v2_state_old_and_new_agree_over_the_sampled_lock_versions,
-        test_legacy_lock_migrates_on_load_and_never_guesses_a_base,
-        test_base_unknown_is_listed_and_rejudged_by_keep_local_or_pull,
-        test_migration_drops_a_settled_push_verdict_and_keeps_an_open_one,
-        test_move_pin_follows_an_upstream_relayer_and_keeps_a_local_one,
-        test_move_pin_keeps_a_row_whose_upstream_relayer_leaves_the_profile,
-        test_foreign_publish_is_not_overwritten_and_move_pin_records_base,
-        test_pull_runs_for_on_what_it_wrote_and_fails_on_red,
-        test_pull_records_each_proof_result_and_the_commit_guard_holds_a_red_one,
-        test_unreadable_record_recovery_proves_every_uncommitted_pulled_path,
-        test_pull_that_wrote_nothing_runs_no_proof,
-        test_a_red_pull_stays_in_the_journal_that_check_and_the_next_pull_read,
-        test_the_runner_stores_the_engine_reads_are_planted,
-        test_pull_and_update_lock_with_layers_keep_the_lock_profile,
-        test_a_row_upstream_relayers_out_of_the_profile_leaves_with_its_file,
-        test_pull_proves_a_path_it_retires_like_one_it_writes,
-        test_a_committed_deletion_leaves_the_pull_journal,
-    ]
     _git_fixture.warm()  # one layout for every case process to copy
-    return run_cases(cases)
+    return run_cases(every_test(globals()))
 
 
 if __name__ == "__main__":

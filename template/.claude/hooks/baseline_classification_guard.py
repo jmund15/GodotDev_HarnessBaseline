@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Hook: PreToolUse on Bash|PowerShell -- deny a `git commit` that would lose a baseline lock row:
+Commit judge: refuse a commit that would lose a baseline lock row:
 a dropped HEAD row whose file still exists (`_dropped_lock_rows`), or a repeated row key
 (`_repeated_lock_rows`).
 
@@ -9,33 +9,19 @@ committing that lock reverts the peer's rows. A new `.claude/` file needs no row
 row is unjudged, `candidates` lists it, and a `never_ship` match means `local` (X2 D1). So this
 guard judges only what a commit would lose, never what it adds.
 
-Scope: the invocations that publish the index -- `git commit`, and the `merge` / `cherry-pick` /
-`revert` `--continue` that closes one. A bare `merge`/`cherry-pick`/`revert` only re-commits
-content judged on its source ref. Commit detection reuses `_git_commit.commit_invocations`, so a
-quoted mention (`git log --grep="git commit"`), a heredoc body, or an adjacent subcommand
-(`git commit-graph write`) is never treated as a commit.
-
-Target repository: resolved via `git rev-parse --show-toplevel` against the invocation's own
-cwd (payload cwd + any `cd`/`-C` the command carries). The guard acts only when that top level
-holds `.claude/baseline.lock.json` -- so a commit made inside a baseline author worktree under
-`.claude/.cache/baseline-worktrees/<id>/` is never judged: that worktree mirrors the baseline
-repo's own layout (`template/`, `tools/`, `tests/`), which has no `.claude/` at its root.
-A call whose repository the parser cannot prove (an unexpanded `-C`, a call behind env/sudo/xargs)
-carries no cwd and is not judged here: git run for it would read the hook process's own repository,
-an unrelated one. `dangerous_shell_guard` denies every such publish (`UNPROVED_TARGET`).
+Scope: the index git is writing, judged from git's commit-msg hook (`pre_bash_dispatch.commit_time`), in a repository
+whose top level holds `.claude/baseline.lock.json`. A commit made inside a baseline author worktree under
+`.claude/.cache/baseline-worktrees/<id>/` is never judged: that worktree mirrors the baseline repo's own layout
+(`template/`, `tools/`, `tests/`), which has no `.claude/` at its root.
 
 Fail-closed: a `baseline.lock.json` that cannot be read denies, whether it is the working copy or
 the copy the commit would publish. A HEAD copy that cannot be read holds no row to lose, so the
-commit that repairs it passes. A crash is left to raise: `pre_bash_dispatch` denies the call for a
-`FAIL_CLOSED` member and prints the traceback, which names the broken file (often a shared parser).
-`pre_bash_dispatch.py` wraps the IMPORT of this module in its own try/except: a broken guard
-that cannot even import registers a stub that denies every `git commit` and names the import
-error, so a broken guard can never fail open.
+commit that repairs it passes. A crash or a failed import refuses the commit too: `commit_time` names the file to
+repair.
 
 No bypass variable -- nothing needs one: a dropped row has a documented home (`never_ship`).
 
-Wired in: settings.json hooks.PreToolUse, matcher "Bash|PowerShell|Monitor", via
-`pre_bash_dispatch.HOOKS`.
+Wired in: `pre_bash_dispatch.COMMIT_JUDGES`.
 """
 from __future__ import annotations
 
@@ -52,8 +38,7 @@ for _p in (_HOOKS_DIR, _TOOLS_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from _git_commit import commit_invocations, resolve_index, run_git, unexpanded_hint  # noqa: E402
-from _commit_scope import publication, publishes_index  # noqa: E402
+from _git_commit import resolve_index, run_git, staged_paths  # noqa: E402
 import baseline_sync  # noqa: E402
 
 
@@ -62,21 +47,14 @@ def _repo_root_for(cwd: str) -> str | None:
     return root.strip() if root else None
 
 
-def _committed_lock_text(rest: list, cwd: str, root: str, env: dict | None = None):
-    """`(text, None)`, `("", None)` when the commit does not carry the lock, or `(None, failing-step)`.
-    The committed copy is the working tree's for `-a` or a pathspec naming the lock, else the index's."""
-    published = publication("commit", rest, cwd, env)
-    committed, failed_cmd = published.selection
+def _committed_lock_text(cwd: str, env: dict | None = None):
+    """The index's lock: `(text, None)`, `("", None)` when the commit does not change it, or `(None, failing-step)`."""
+    committed, failed_cmd = staged_paths(cwd, env)
     if committed is None:
         return None, failed_cmd
     lock = baseline_sync.LOCK_RELPATH
     if lock not in committed:
         return "", None
-    source = published.sources.get(lock, "unknown")
-    if source == "unknown":
-        return None, "read published source of " + lock
-    if source == "worktree":
-        return (Path(root) / lock).read_text(encoding="utf-8"), None
     new_text = run_git(["show", ":" + lock], cwd, env)
     return (new_text, None) if new_text is not None else (None, "show :" + lock)
 
@@ -99,7 +77,7 @@ def _repeated_lock_rows(new_text: str) -> list:
     return sorted(key for key, count in Counter(keys).items() if count > 1)
 
 
-def _dropped_lock_rows(rest: list, cwd: str, root: str, env: dict | None = None):
+def _dropped_lock_rows(cwd: str, root: str, env: dict | None = None):
     """`(rows, None) | (None, failing-step)` -- rows HEAD's lock holds that the committed lock
     lacks while their file still exists. A peer's temp-index commit moves HEAD but leaves the
     shared working-tree lock behind, so committing that lock reverts the peer's rows. A row whose
@@ -107,7 +85,7 @@ def _dropped_lock_rows(rest: list, cwd: str, root: str, env: dict | None = None)
     A declined row also left upstream when the same commit moves `synced_commit`: the engine is
     consuming a baseline publication that deleted the declined file. A `local` row under the
     committed lock's `never_ship` is project policy, not a decision a drop could revert."""
-    new_text, failed_cmd = _committed_lock_text(rest, cwd, root, env)
+    new_text, failed_cmd = _committed_lock_text(cwd, env)
     if new_text is None:
         return None, failed_cmd
     if new_text == "":
@@ -134,8 +112,8 @@ def _dropped_lock_rows(rest: list, cwd: str, root: str, env: dict | None = None)
         or (isinstance(entry, dict) and entry.get("absent") and not pin_moved))), None
 
 
-def _judge_commit(rest: list, cwd: str, env: dict | None = None) -> str | None:
-    """The deny message for one `git commit` invocation, or `None` to let it through."""
+def judge(cwd: str, env: dict | None = None) -> str | None:
+    """Why the commit of the index `env` names is refused, or None."""
     root = _repo_root_for(cwd)
     if root is None:
         return None  # not inside a git repository at all -- nothing to judge
@@ -155,7 +133,7 @@ def _judge_commit(rest: list, cwd: str, env: dict | None = None) -> str | None:
             "(%s: %s). Fix the lock before committing." % (type(exc).__name__, exc)
         )
 
-    lock_text, failed_cmd = _committed_lock_text(rest, cwd, root, env)
+    lock_text, failed_cmd = _committed_lock_text(cwd, env)
     if lock_text and _lock_doc(lock_text) is None:
         return ("BLOCKED git commit -- the .claude/baseline.lock.json this commit would publish is not a JSON object "
                 "holding a `files` object. Fix it, stage it, then commit.")
@@ -166,11 +144,11 @@ def _judge_commit(rest: list, cwd: str, env: dict | None = None) -> str | None:
         lines.append("A text merge re-added rows HEAD already holds. Keep one copy of each, then commit.")
         return "\n".join(lines)
 
-    dropped, failed_cmd = _dropped_lock_rows(rest, cwd, root, env)
+    dropped, failed_cmd = _dropped_lock_rows(cwd, root, env)
     if dropped is None:
         return (
             "BLOCKED git commit -- `git %s` failed; cannot verify baseline.lock.json keeps HEAD's rows."
-            % failed_cmd + unexpanded_hint(failed_cmd)
+            % failed_cmd
         )
     if dropped:
         lines = ["BLOCKED git commit -- baseline.lock.json drops row(s) HEAD holds while the file exists:"]
@@ -180,32 +158,3 @@ def _judge_commit(rest: list, cwd: str, env: dict | None = None) -> str | None:
         return "\n".join(lines)
 
     return None
-
-
-def main() -> int:
-    raw = sys.stdin.read()
-    try:
-        payload = json.loads(raw)
-    except (json.JSONDecodeError, ValueError):
-        return 0
-    if not isinstance(payload, dict) or payload.get("tool_name") not in ("Bash", "PowerShell"):
-        return 0
-
-    command = (payload.get("tool_input") or {}).get("command") or ""
-    cwd = payload.get("cwd") or "."
-    for invocation in commit_invocations(command, cwd):
-        if invocation.cwd is None or not publishes_index(invocation.sub, invocation.rest):
-            continue
-        reason = _judge_commit(invocation.rest, invocation.cwd, invocation.git_env)
-        if reason:
-            print(reason, file=sys.stderr)
-            return 2
-    return 0
-
-
-# A floor guard: pre_bash_dispatch blocks the call when it crashes.
-FAIL_CLOSED = True
-
-
-if __name__ == "__main__":
-    sys.exit(main())

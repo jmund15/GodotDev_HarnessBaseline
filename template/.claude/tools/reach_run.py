@@ -28,11 +28,6 @@ Paths default to `git diff --name-only <merge-base with main>...HEAD` plus uncom
 files; `--base` replaces the merge-base ref, `--paths` replaces collection and is passed as given. Commands run from the
 repo root through the platform shell. Exit 0 on pass, 1 on any failed command, 2 when the table is absent or
 malformed, or the arguments are refused.
-
-A command `gate_cadence.wide` classifies as wide runs only where a wide run may start (`hooks/_wide_runs.py`
-`gate_caller`: the session or a `gate` sidecar). In any other sidecar job it is printed as `owed to the gate` and not
-run, and the verdict line names it: the wide guard reads the Bash command, never the table's commands this tool runs,
-so the tool applies the same classifier itself (`orchestration` reference `brief_checks.md`).
 """
 import os
 import posixpath
@@ -51,7 +46,6 @@ from source_text import mask_comments as _mask_lines, template_parts  # noqa: E4
 
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "hooks"))
 import _git_run  # noqa: E402
-import _wide_runs  # noqa: E402
 
 CLAUDE_DIR = os.path.dirname(HERE)
 ROOT = os.path.dirname(CLAUDE_DIR)
@@ -288,13 +282,6 @@ def plan(table, paths):
     return steps, loose
 
 
-def owed(cmd):
-    """The wide runs `cmd` starts when this process may not start one (a dispatched job that is not a gate), else []."""
-    if _wide_runs.gate_caller({}, os.environ):
-        return []
-    return _wide_runs.classify(cmd, ROOT, ROOT)
-
-
 def execute(name, cmd, count):
     started = time.time()
     sys.stdout.flush()
@@ -333,7 +320,7 @@ def main(argv):
         print("reach: not configured (%d path(s) match no entry and no reach_fallback is set: %s)"
               % (len(loose), ", ".join(loose)))
         return 2
-    failed, left = [], []
+    failed = []
     for name, cmd, hit, why, skipped in steps:
         for reader, pairs in sorted(why.items()):
             for word, folder in pairs:
@@ -347,28 +334,21 @@ def main(argv):
             print("reach: %s %d path(s) -> skipped (all deleted)" % (name, len(hit)))
             continue
         run_cmds = commands(cmd, live)
-        if any(owed(run_cmd) for run_cmd in run_cmds):
-            print("reach: %s %d path(s) -> owed to the gate (a wide run; this job is not a gate)" % (name, len(hit)))
-            left.append(name)
-        elif args.dry_run:
+        if args.dry_run:
             for run_cmd in run_cmds:
                 print("reach: plan %s %d path(s): %s" % (name, len(hit), run_cmd))
         elif any([execute(name, run_cmd, len(hit)) != 0 for run_cmd in run_cmds]):
             failed.append(name)
     if loose:
         print("reach: %d path(s) match no entry: %s -> fallback" % (len(loose), ", ".join(loose)))
-        if owed(fallback):
-            print("reach: fallback %d path(s) -> owed to the gate (a wide run; this job is not a gate)" % len(loose))
-            left.append("fallback")
-        elif args.dry_run:
+        if args.dry_run:
             print("reach: plan fallback %d path(s): %s" % (len(loose), fallback))
         elif execute("fallback", fallback, len(loose)) != 0:
             failed.append("fallback")
     if args.dry_run:
         print("reach: dry run, nothing ran")
         return 0
-    due = " (owed to the gate: %s)" % ", ".join(left) if left else ""
-    print("reach: fail (%s)%s" % (", ".join(failed), due) if failed else "reach: pass" + due)
+    print("reach: fail (%s)" % ", ".join(failed) if failed else "reach: pass")
     return 1 if failed else 0
 
 

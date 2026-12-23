@@ -39,8 +39,7 @@ class WinPathTests(unittest.TestCase):
     def test_callers_apply_converter(self):
         sys.path.insert(0, str(REPO / ".claude" / "tools"))
         cases = (
-            ("foreground_wait_guard", "drive_path", lambda m: m._resolved("/c/arm", "", "")),
-            ("kill_guard", "native_path", lambda m: m._local_path("/c/arm", "")),
+            ("kill_guard", "native_path", lambda m: m._read_script("/c/arm", "")),
             ("_logins", "drive_path", lambda m: m.expand_login_dir("/c/arm")),
             ("reap", "native_path", lambda m: m._resolve("/c/arm")),
             ("reap", "drive_path", lambda m: m._same_path("/c/arm", "C:/arm")),
@@ -54,7 +53,7 @@ class WinPathTests(unittest.TestCase):
 
     def test_callers_share_converter(self):
         sys.path.insert(0, str(REPO / ".claude" / "tools"))
-        for name in ("foreground_wait_guard", "kill_guard", "_logins", "reap"):
+        for name in ("kill_guard", "_logins", "reap"):
             with self.subTest(caller=name):
                 module = importlib.import_module(name)
                 self.assertTrue(any(value is win.drive_path or value is win.native_path

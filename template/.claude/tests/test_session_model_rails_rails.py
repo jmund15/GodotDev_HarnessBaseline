@@ -16,6 +16,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 # The owner-path cases run as a session a person drives: a proof launched from a delegate (entrypoint sdk-cli) must not
@@ -37,6 +38,9 @@ smr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(smr)
 
 import model_registry  # noqa: E402
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+import _hook_entry  # noqa: E402
 
 CODEX = smr.provider_rails("codex", "env", {"model": "gpt-5.6-luna"})
 SUFFIXED = smr.provider_rails("codex", "env", {"model": "gpt-6-sol[1m]"})
@@ -77,24 +81,6 @@ def broken_registry():
 BROKEN = broken_registry()
 
 
-def _profile_env(tier, ai_worker):
-    """This machine's tier and ai-worker registration, planted where the hook reads them live."""
-    import json
-    import tempfile
-    root = tempfile.mkdtemp(prefix="smrprofile_")
-    cfg = os.path.join(root, "cfg")
-    os.makedirs(os.path.join(cfg, "plugins"))
-    servers = {"ai-worker": {"command": "python"}} if ai_worker == "present" else {}
-    with open(os.path.join(cfg, ".claude.json"), "w", encoding="utf-8") as fh:
-        json.dump({"mcpServers": servers}, fh)
-    profile = os.path.join(root, "workstation_profile.json")
-    if tier is not None:
-        with open(profile, "w", encoding="utf-8") as fh:
-            json.dump({"schema": 1, "local_tier": tier}, fh)
-    return {"WORKSTATION_PROFILE_PATH": profile, "CLAUDE_CONFIG_DIR": cfg,
-            "SC_WORKDIR": os.path.join(root, "nowhere")}
-
-
 def _session_output(model, delegate=False, planted=None, extra=None, spawned=False):
     import json
     env = dict(os.environ)
@@ -109,20 +95,12 @@ def _session_output(model, delegate=False, planted=None, extra=None, spawned=Fal
     payload = dict({"model": model}, **(extra or {}))
     if spawned:
         return subprocess.run([sys.executable, MOD], input=json.dumps(payload), capture_output=True, text=True,
-                              env=env, timeout=30).stdout
+                              env=env).stdout
     return _hook_call.call(MOD, payload, env=env)[1]  # the hook's `main()` in this process
 
 
 def _delegate_output(model, planted=None):
     return _session_output(model, delegate=True, planted=planted)
-
-
-def _grant_block(transport, kind):
-    """The delegate tool grant a child on `transport` running `kind` is shown, on a machine that registers ai-worker."""
-    out = _delegate_output("claude-opus-5-5", dict(_profile_env("full", "present"),
-                                                    CLAUDE_CODE_TRANSPORT=transport, CLAUDE_CODE_SIDECAR_KIND=kind))
-    head = out.index("[delegate tool grant")
-    return out[head:out.index("Verify a tool exists", head)]
 
 
 # What the live registry actually says codex lacks -- the assertion below compares against this
@@ -162,7 +140,7 @@ def _registered_commands():
     found = []
     for group in groups:
         for hook in group["hooks"]:
-            m = re.search(r"session_model_rails\.py\"(.*)$", hook["command"])
+            m = re.search(r"session_model_rails\.py\"(.*)$", _hook_entry.line(hook))
             if m:
                 found.append(m.group(1).split())
     return found
@@ -218,7 +196,7 @@ def _overflow_with_one_part():
     os.environ.update(_a_delegate_env("author"))
     real_parts = smr.PARTS
     try:
-        whole = smr.build_text({"model": UNREGISTERED}, write_tier=False)
+        whole = smr.build_text({"model": UNREGISTERED})
         # A profile lane's rails can be shorter than the hook cap; pad past it so the overflow path is reached.
         if len(whole.encode("utf-8")) <= HOOK_TEXT_CAP:
             whole += "\n" + "padding line for the overflow case\n" * 400
@@ -233,19 +211,11 @@ def _overflow_with_one_part():
             and 0 < len(kept) < len(whole) and "guard_text.py" in note)
 
 
-def _later_parts_are_empty_and_write_no_tier():
-    """Only part 1 caches the session tier, and a text that fits part 1 leaves later parts empty."""
+def _later_parts_are_empty():
+    """A text that fits part 1 leaves later parts empty, and part 1 carries the tier line."""
     import _hook_parts
-    with tempfile.TemporaryDirectory() as state:
-        planted = {"HARNESS_HOOK_STATE_DIR": state}
-        extra = {"session_id": "parts0001"}
-        for n in range(2, smr.PARTS + 1):
-            _run_args(["--part", str(n)], None, planted=planted, extra=extra)
-        wrote_early = os.path.exists(os.path.join(state, "parts000.json"))
-        first = _run_args(["--part", "1"], None, planted=planted, extra=extra)
-        wrote = os.path.exists(os.path.join(state, "parts000.json"))
-    short_p2 = _hook_parts.part_of("short line\n", 2, smr.PARTS)
-    return short_p2 == "" and not wrote_early and wrote and "[session] Session tier" in first
+    first = _run_args(["--part", "1"], None, extra={"session_id": "parts0001"})
+    return _hook_parts.part_of("short line\n", 2, smr.PARTS) == "" and "[session] Session tier" in first
 
 
 def _pack_cases():
@@ -356,6 +326,7 @@ CASES = [
      lambda: "{" not in CODEX and "}" not in CODEX
              and "{" not in BROKEN and "{" not in OPENCODE),
     # CLAUDE_CODE_SIDECAR_KIND carries the launcher's -G kind; the table maps it to the guard file set.
+    ("a delegate is shown the tool grant", lambda: "[delegate tool grant" in _delegate_output("claude-opus-5-5")),
     ("a scout delegate gets the survey rails", lambda: "shape 'survey'" in _delegate_output(
         "claude-opus-5-5", {"CLAUDE_CODE_SIDECAR_KIND": "scout"})),
     ("a reviewer delegate gets the review rails", lambda: "shape 'review'" in _delegate_output(
@@ -377,37 +348,6 @@ CASES = [
                  < _session_output("gpt-6-luna").index("[anthropic session")),
     ("a delegate whose model has no notes gets no driver-notes heading",
      lambda: "Driver notes (" not in _delegate_output("claude-opus-5-5")),
-    # C7: the delegate tool grant names the worker MCP, so on a machine without it the grant must
-    # name the route that IS there. The grant block itself still prints either way.
-    ("a delegate on a machine with no ai-worker is granted the local route instead",
-     lambda: (lambda out: "[delegate tool grant" in out and "mcp__ai-worker__" not in out
-                          and "bounded Read" in out)(
-         _delegate_output("claude-opus-5-5", _profile_env("full", "absent")))),
-    ("a delegate on a machine with ai-worker keeps the worker grant",
-     lambda: "mcp__ai-worker__read_files" in _delegate_output(
-         "claude-opus-5-5", _profile_env("full", "present"))),
-    ("...and no profile keeps it too",
-     lambda: "mcp__ai-worker__read_files" in _delegate_output(
-         "claude-opus-5-5", _profile_env(None, "present"))),
-    # The grant block follows the child's MCP delivery (guards/tool_profiles.json transportMcp): a child whose
-    # schemas are deferred is told to load one before calling it, and a child whose ai-worker is not granted is
-    # told to route nowhere to it.
-    ("an anthropic delegate is told to load a deferred schema with ToolSearch",
-     lambda: "ToolSearch" in _grant_block("anthropic", "scout")),
-    ("a codex delegate is told the same way: load with ToolSearch when it is among its tools",
-     lambda: "ToolSearch" in _grant_block("codex", "scout")),
-    ("the granted bullets read the same on every route, so a lookup that fails cannot change them",
-     lambda: _grant_block("anthropic", "scout") == _grant_block("codex", "scout")
-             == _grant_block("go", "author") == _grant_block("nosuch-transport", "scout")),
-    ("a delegate whose route policy cannot be read still gets the ToolSearch clause for both servers",
-     lambda: (lambda g: all("ToolSearch" in line for line in g.splitlines()
-                            if line.startswith(("- semantic-search", "- ai-worker"))) and "- ai-worker IS" in g
-                        and "- semantic-search IS" in g)(_grant_block("nosuch-transport", "scout"))),
-    ("a codex delegate still routes to ai-worker", lambda: "mcp__ai-worker__read_files" in _grant_block("codex", "scout")),
-    ("a local delegate is granted no ai-worker, whatever the machine registers",
-     lambda: (lambda g: "mcp__ai-worker__" not in g and "bounded Read" in g)(_grant_block("local", "author"))),
-    ("a deferred anthropic delegate keeps the ai-worker route, loaded first",
-     lambda: (lambda g: "mcp__ai-worker__read_files" in g and "ToolSearch" in g)(_grant_block("anthropic", "author"))),
     # Driver notes: registry data, keyed to the model that DRIVES the session.
     ("a fable driver gets the F12 note from the registry, with its evidence",
      lambda: "Recognizing a name" in smr.driver_notes_block("claude-fable-5-1")
@@ -427,16 +367,15 @@ CASES = [
              and "translate" not in smr.ANTHROPIC_RAILS),
     # The tier line carries no output-shape clause: that belongs to the output style.
     ("an open tier line is the tier alone",
-     lambda: smr.tier_line("condensed") == "[session] Session tier: `condensed` — skip `## detailed` sections."
-             and smr.tier_line("minimal") == "[session] Session tier: `minimal` — skip `## detailed` sections."),
+     lambda: smr.tier_line("condensed") == "[session] Session tier: `condensed` — skip `## detailed` sections."),
     ("the detailed tier line names the detailed sections",
      lambda: "read every `## detailed` section" in smr.tier_line("detailed")),
     # Compaction drops the ladder from context; the resumed session learns at start where it is,
     # before it chooses a pin.
     ("a compact start names the owed ladder read by its absolute path",
      lambda: "model_ladder_evidence.md" in _session_output("claude-opus-5-5", extra={"source": "compact"})
-             and os.path.isabs(next(w.strip("`") for w in _session_output(
-                 "claude-opus-5-5", extra={"source": "compact"}).split() if "model_ladder_evidence.md" in w))),
+             and str(Path(MOD).resolve().parents[1] / "reference" / "model_ladder_evidence.md").replace("\\", "/").lower()
+             in _session_output("claude-opus-5-5", extra={"source": "compact"}).replace("\\", "/").lower()),
     ("a fresh start does not name a compaction ladder read",
      lambda: not any(l.startswith("[compaction]") for l in _startup_lines())),
     ("a delegate's compact start does not name a ladder read",
@@ -468,8 +407,7 @@ CASES = [
     ("the longest rails still fit the registered parts without the overflow notice",
      lambda: all(_text_fits_the_registered_parts(k) for k in KINDS)),
     ("a text past the last part says what did not fit and keeps a whole-line prefix", _overflow_with_one_part),
-    ("a fitting session prints in part 1 only, and only part 1 caches the session tier",
-     _later_parts_are_empty_and_write_no_tier),
+    ("a fitting session prints in part 1 only", _later_parts_are_empty),
     ("the helper packs whole lines by bytes", _pack_cases),
     # ---- E3: interactive layer in top-level sessions only -------------------------------------------------
     ("a top-level payload's joined parts contain # Working with the owner",
@@ -482,7 +420,7 @@ CASES = [
     ("with CLAUDE.interactive.md absent the hook still exits 0",
      lambda: (lambda saved: (
          setattr(smr, "INTERACTIVE", os.path.join(REPO, ".claude", "NO_SUCH_INTERACTIVE.md")),
-         len(smr.build_text({"model": "claude-opus-5-5"}, write_tier=False)) > 0,
+         len(smr.build_text({"model": "claude-opus-5-5"})) > 0,
          setattr(smr, "INTERACTIVE", saved),
      )[1])(smr.INTERACTIVE)),
     ("a top-level start prints the sweep fact line when recorded rows are unswept",
@@ -544,7 +482,7 @@ def _sweep_text(payload, swept=None, ledger=True, sidecar=None):
     else:
         os.environ["CLAUDE_CODE_SIDECAR"] = sidecar
     try:
-        return smr.build_text(payload, write_tier=False)
+        return smr.build_text(payload)
     finally:
         smr._outcomes.DEFAULT_FILE = saved
         if prev_sidecar is None:

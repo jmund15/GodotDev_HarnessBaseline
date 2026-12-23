@@ -155,24 +155,6 @@ class LedgerAndAnchor(Case):
                                                                    if k in {m["index"] for m in fewer}})
 
 
-class MetricsLaunchScan(Case):
-    def test_launch_readers_warm_equal_cold(self):
-        session = str(self.path)[:-len(".jsonl")]
-        self.write(LINES[:SPLIT])
-        om._sidecar_record_launches(session)
-        self.write(LINES[SPLIT:], "a")
-        warm = (om._fanout_jobs_paths(str(self.path)), om._sidecar_record_launches(session),
-                om.uncaptured_fanout_jobs(session))
-        self.assertGreater(last_stat("metrics_launches")["resumed_at"], 0)
-        self.fresh_state()
-        before = len(ts.STATS)
-        cold = (om._fanout_jobs_paths(str(self.path)), om._sidecar_record_launches(session),
-                om.uncaptured_fanout_jobs(session))
-        self.assertEqual([s for s in ts.STATS[before:] if s["scanner"] == "metrics_launches"][0]["resumed_at"], 0)
-        self.assertEqual(warm, cold)
-        self.assertTrue(cold[1], "fixture must reach a sidecar launch")
-
-
 class ScannerMechanics(Case):
     def collector(self, source):
         return ts.Scanner("collect_probe", lambda: {"rows": []},
@@ -231,7 +213,7 @@ class HookRunLog(Case):
         payload = {"hook_event_name": event, "source": "compact", "transcript_path": str(self.path),
                    "session_id": self.path.stem, "cwd": str(project)}
         proc = subprocess.run([sys.executable, str(CLAUDE / "hooks" / name)], input=json.dumps(payload).encode(),
-                              capture_output=True, env=env, timeout=120)
+                              capture_output=True, env=env)
         self.assertEqual(proc.returncode, 0, proc.stderr.decode(errors="replace"))
         self.assertNotIn(b"Traceback", proc.stderr)
         return proc.stdout, project / "logs" / "compaction_hooks.jsonl"

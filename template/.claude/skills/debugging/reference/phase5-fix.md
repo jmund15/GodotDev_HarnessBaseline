@@ -1,4 +1,4 @@
-# Phase 5 — Fix + Verify
+# Phases 5 and 6 — Fix, Verify, Clean Up
 
 Read at Phase 5 of [`../SKILL.md`](../SKILL.md).
 
@@ -42,3 +42,15 @@ For a "shallow module / leaky abstraction" smell, the **Deletion Test** in `arch
 ## After one plausibility fix fails
 
 [`../SKILL.md`](../SKILL.md) §Red Flags & Rationalizations owns the stop-and-question-the-design exit. The presumption inverts by who proposed the fix: when the *user* says "do the recommended fix," default to shipping (`feedback_recommended_fix_means_implement.md`); when *you* have proposed the fixes, default to stopping and asking.
+
+## Phase 6: clean up
+
+Required before declaring done:
+
+- [ ] **Original repro no longer reproduces**: re-run the Phase 1 loop.
+- [ ] **Regression test passes** (or absence of seam is documented in the Worklog).
+- [ ] **All `[DIAG-...]` instrumentation removed**: `Grep` pattern `\[DIAG-` across source files, delete each line. Restore the Debug switch if you flipped it.
+- [ ] **Throwaway fixtures / harnesses deleted** (or moved to a clearly-marked fixtures location with a comment).
+- [ ] **The hypothesis that turned out correct is stated in the commit / PR message**, so the next debugger learns.
+
+**Post-mortem to auto-memory (mandatory if non-obvious).** If the correct hypothesis surfaced a non-obvious gotcha that would bite again, save it: memory is the project's durable searched surface, commit messages are not. **Litmus:** *"Would forgetting this cause another debugging session like this one?"* What to save and where it goes: `CLAUDE.core.md` *Memory*; `/codify` owns placement.

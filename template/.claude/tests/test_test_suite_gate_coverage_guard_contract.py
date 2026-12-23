@@ -48,7 +48,7 @@ class TestSuiteGateCoverageContract(unittest.TestCase):
 
     def run_guard(self):
         return subprocess.run([sys.executable, str(self.guard)], cwd=self.temp,
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace")
 
     def test_suite_under_a_gated_prefix_passes(self):
         self.plant_suite("Logic", "Logic.Widgets", "WidgetTests")

@@ -17,6 +17,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+import _hook_entry  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 CLAUDE = ROOT / ".claude"
@@ -81,7 +83,7 @@ class PromptDispatchComposition(unittest.TestCase):
         return self.bc.compose_settings(self.base, self.project, hooks, overlays=overlays)
 
     def user_prompt_commands(self, merged):
-        return [h["command"] for group in merged.get("hooks", {}).get("UserPromptSubmit", [])
+        return [_hook_entry.line(h) for group in merged.get("hooks", {}).get("UserPromptSubmit", [])
                 for h in group.get("hooks", [])]
 
     def assert_dispatcher_once_and_no_standalone_member(self, merged):

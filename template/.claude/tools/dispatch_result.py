@@ -25,6 +25,10 @@ Per job it prints one line: `wrote <path>`, `kept <path>` (the file exists: the 
 earlier pass wrote it), `spill-missing <label> <path>` (the job's digest names a spill file that
 does not exist; the digest is not the deliverable, so nothing is written), or `no-result <label>`.
 
+`consume`, `take` and `check` are the calls that hand a result over, so each first names every claim in it that is
+not VERIFIED (`claim_verdicts`) and fails on a false quote. The check runs there only for claims that carry no verdict
+yet; a result with no claims runs nothing.
+
 `check` validates a report the parent reads or parses by script. With no `--block` it passes a report
 that exists, is not blank (`EMPTY report` otherwise) and, when it fences a `claims` block, holds one JSON object
 per non-blank row of it. Each `--block` adds a fenced block (a fence opened with the name) and the keys every
@@ -35,8 +39,7 @@ rows), `MISSING block <name>` for a block that was never fenced, and `<name>: <n
 EXIT 0 every job has its `<label>.md` (`check`: every block present and every row holds its keys);
 1 some job has none (`check`: a block is missing or a row is bad); 2 the input is unusable.
 
-`consume` runs one label of a Workflow run (a dispatch.js run or a dispatch_chains.js run, whose label is any job of any
-lane), a sidecar fan-out out dir or a `-R` record (pass `--brief` when the source names no brief: a `-R` record never does): it writes
+`consume` runs one label of a Workflow run (a dispatch.js run), a sidecar fan-out out dir or a `-R` record (pass `--brief` when the source names no brief: a `-R` record never does): it writes
 `<label>.md`, prints a bounded digest, reads the brief's one `task` block, runs each `check` in order from the repo root
 under a deadline and stops at the first failure, so later checks print NOT-RUN, lists changed paths (`git status`
 over `writeSet` and the deliverable's `changedPaths:` line, flagging paths outside `writeSet`, and a gitignored
@@ -66,6 +69,7 @@ REPO = Path(__file__).resolve().parents[2]
 HOOKS = REPO / ".claude" / "hooks"
 sys.path.insert(0, str(HOOKS))
 import _git_run  # noqa: E402
+from _checkout_root import harness_root  # noqa: E402
 from _shell_lex import is_python  # noqa: E402
 try:
     from _hook_state import replace_path  # noqa: E402
@@ -82,10 +86,9 @@ def _consume_deps():
         if path not in sys.path:
             sys.path.insert(0, path)
     from _bounded_run import run_bounded
-    from _commit_scope import publication, writes_index
-    from _git_commit import git_invocations
-    from sidecar_launch import git_bash
-    return run_bounded, publication, writes_index, git_invocations, git_bash
+    from _git_commit import git_invocations, reads_only
+    from _msys import require_bash
+    return run_bounded, reads_only, git_invocations, require_bash
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 _FULL_LINE = re.compile(r"^FULL:\s*(\S.*?)\s*$")
@@ -143,7 +146,7 @@ def write_deliverable(out_dir, label, text):
 def final_message(stdout_text):
     """The final message of one sidecar run's captured stdout, or None.
 
-    Selects the same event `sc_write_record` in `scripts/lib/sidecar_common.sh` builds the `-R`
+    Selects the same event `tools/run_record.py` builds the `-R`
     record from: a codex run's last `agent_message` item; otherwise the last `result` event, where
     a trailing synthetic usage-limit event yields to the child's own last result.
     A schema's structured_output takes precedence over result prose.
@@ -527,20 +530,20 @@ def _kills_process(command):
 
 
 def floor_reason(command):
-    """Why `command` matches a floor guard's predicate (an index write, a commit, a push, a discard
-    `dangerous_shell_guard` blocks, a process kill outside tools/reap.py), or None. The guards do not see a check run
-    here, so this replays them."""
-    _run, publication, writes_index, git_invocations, _bash = _consume_deps()
+    """Why `command` matches a floor guard's predicate (a loss `dangerous_shell_guard` judges, a commit, a push, a
+    git write, a process kill outside tools/reap.py), or None. The guards do not see a check run here, so this replays
+    them."""
+    _run, reads_only, git_invocations, _bash = _consume_deps()
     import dangerous_shell_guard
+    if dangerous_shell_guard.verdict(command, str(REPO)):
+        return "discards work dangerous_shell_guard blocks"
     for inv in git_invocations(command, str(REPO)):
-        if dangerous_shell_guard.verdict([inv.sub, *inv.rest], cwd=inv.cwd, git_env=inv.git_env):
-            return "discards work dangerous_shell_guard blocks"
-        if publication(inv.sub, inv.rest, inv.cwd, inv.git_env).publishes:
+        if inv.sub == "commit":
             return "writes a commit"
-        if writes_index([inv.sub, *inv.rest]):
-            return "writes the index"
         if inv.sub == "push":
             return "pushes"
+        if not reads_only([inv.sub, *inv.rest]):
+            return "writes the repository"
     if _kills_process(command):
         return "kills a process outside tools/reap.py"
     return None
@@ -557,12 +560,8 @@ def _record_args(record):
 
 
 def _record_jobs(args):
-    """Every job row of a run's args: dispatch.js's `jobs` and dispatch_chains.js's `chains[].jobs`."""
-    rows = list(args.get("jobs") or [])
-    for chain in args.get("chains") or []:
-        if isinstance(chain, dict):
-            rows += chain.get("jobs") or []
-    return [j for j in rows if isinstance(j, dict)]
+    """Every job row of a run's args (`dispatch.js`'s `jobs`)."""
+    return [j for j in args.get("jobs") or [] if isinstance(j, dict)]
 
 
 def _run_start_ms(record, label):
@@ -668,11 +667,13 @@ def _tail(text):
 
 
 def _sidecar_source(source, label):
-    """(record, captured stdout, out dir) for a sidecar source, or None. A fan-out out dir holds
-    `<label>.record.json` and `<label>.out.json`; a `-R` record is read with its `<record>.out`."""
+    """(record, captured stdout, out dir) for a sidecar source, or None. A fan-out out dir holds the record of
+    `label`'s latest attempt and `<label>.out.json`; a `-R` record is read with its `<record>.out`."""
     src = Path(source)
     if src.is_dir():
-        return src / f"{label}.record.json", src / f"{label}.out.json", src
+        import sidecar_fanout  # it imports this module
+        record = sidecar_fanout.latest_attempt_record_path(src, label) or src / f"{label}.record.json"
+        return Path(record), src / f"{label}.out.json", src
     if src.is_file() and src.name.endswith(".record.json"):
         return src, Path(str(src) + ".out"), src.parent
     return None
@@ -733,9 +734,9 @@ def _inventory_job(out_dir, label):
 
 
 def _sidecar_ended(record_path):
-    """True when the launcher recorded the end (`watch_records.ended_code`: the journal's `ended` row, else `.exit`)."""
-    import watch_records
-    return watch_records.ended_code(str(record_path)) is not None
+    """True when the launcher recorded the end (`job_state.ended_code`)."""
+    import job_state
+    return job_state.ended_code(str(record_path)) is not None
 
 
 def _is_native_label(out_dir, label):
@@ -744,8 +745,7 @@ def _is_native_label(out_dir, label):
         spec = json.loads((Path(out_dir) / "native.args.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    units = spec.get("jobs") or [j for c in spec.get("chains") or [] if isinstance(c, dict)
-                                 for j in c.get("jobs") or []] if isinstance(spec, dict) else []
+    units = spec.get("jobs") or [] if isinstance(spec, dict) else []
     return any(isinstance(j, dict) and j.get("label") == label for j in units)
 
 
@@ -768,12 +768,12 @@ def _sidecar_origin(root, source, label, brief):
     if not isinstance(record, dict) or record.get("label") != label:
         raise Refused(f"sidecar record {record_path.name} does not hold label {label}")
     if not _sidecar_ended(record_path):
-        raise Refused(f"sidecar {label} is not terminal (no ended row in {record_path.name}.journal.jsonl or {record_path.name}.exit)")
+        raise Refused(f"sidecar {label} is not terminal (no ended row in {record_path.name}.journal.jsonl)")
     pid = Path(str(record_path) + ".pid")
     if not pid.is_file():
         raise Refused(f"sidecar {label} has no {pid.name}, so its run start is unknown")
     return {"out_dir": out_dir, "value": final_message_of(stdout_path), "start_s": pid.stat().st_mtime,
-            "stdout": stdout_path,
+            "record": record_path, "stdout": stdout_path,
             "brief": _brief_path(root, brief),
             "seed_jobs": [{"label": label, "model": record.get("requestedModel"), "effort": record.get("effort")}],
             "session": None, "record_dir": record_path.parent, "run": None,
@@ -801,9 +801,9 @@ def _read_task(brief_file):
     return task
 
 
-def _write_manifest(root, label, origin):
+def _write_manifest(label, origin):
     """Write `<label>.seed.json` and `<label>.manifest.json` beside the deliverable. Returns (manifest path,
-    None) or (None, refusal reason). The rating is the parent's; the manifest only joins evidence."""
+    None) or (None, refusal reason). A rating is the parent's; the manifest only joins evidence."""
     import orchestration_metrics as om
     stem = _UNSAFE.sub("_", str(label))
     out_dir = origin["out_dir"]
@@ -811,11 +811,9 @@ def _write_manifest(root, label, origin):
     seed = om.seed_from_jobs(origin["seed_jobs"])
     with open(seed_path, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(seed, fh, indent=2)
-    verdicts = Path(root) / ".claude" / "orchestration_verdicts.json"
     try:
         om.write_manifest(str(seed_path), str(manifest_path), session=origin["session"],
-                          sidecar_record_dir=origin["record_dir"],
-                          verdicts_path=str(verdicts) if verdicts.is_file() else None)
+                          sidecar_record_dir=origin["record_dir"])
     except (OSError, ValueError, om.ManifestError) as exc:
         return None, str(exc)
     return manifest_path, None
@@ -853,8 +851,96 @@ def _run_check(run_bounded, argv, check_timeout, cwd):
     import uuid
     import machine_slots
     tag = "consume-" + uuid.uuid4().hex
-    env = dict(os.environ, **{machine_slots.WAIT_TAG_ENV: tag})
+    env = machine_slots.add_wait_tag(dict(os.environ), tag)
     return run_bounded(argv, check_timeout, cwd=cwd, env=env, waiting=lambda: tag in machine_slots.waiting_tags())
+
+
+def _verdicts(path):
+    """(verification block, claim rows) a verdict file holds, else (None, []). The file is a job's `.claims.json`, a
+    run's `review_close.json` or a `post_check.py claims` report; a bounded block's verdicts are in its report."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, []
+    block = data.get("verification", data) if isinstance(data, dict) else None
+    if not isinstance(block, dict) or block.get("status") not in ("pass", "fail"):
+        return None, []
+    if "verdicts" not in block and block.get("report"):
+        block = _verdicts(block["report"])[0] or block
+    return block, data.get("claims") or []
+
+
+def _run_verdicts(run):
+    """The verdicts a Workflow run already carries: its review close's, an earlier read's recheck, else the ones its
+    engine returned in the run record. None when it carries none."""
+    for name in ("review_close.json", "verification_rerun.json"):
+        block = _verdicts(run / name)[0]
+        if block:
+            return block
+    try:
+        value = json.loads(_run_record_path(run).read_text(encoding="utf-8")).get("result")
+        value = json.loads(value) if isinstance(value, str) else value
+        block = value.get("verification")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(block, dict) or block.get("status") not in ("pass", "fail"):
+        return None
+    if "verdicts" not in block and block.get("report"):
+        block = _verdicts(block["report"])[0] or block
+    return block
+
+
+def _claim_key(row):
+    return json.dumps([row.get("claim"), row.get("evidence")], sort_keys=True, default=str)
+
+
+def claim_verdicts(label, text, *, root, record=None, run=None, written=None):
+    """(lines, clean) for the claims `text` is about to hand its reader: the counts, then each claim that is not
+    VERIFIED. Not clean on an UNVERIFIED claim (a false quote) or a claims block that does not read; a claim with
+    no evidence is named UNCHECKED and left to the reader. The check runs here only when they carry no verdict yet: a process job's launcher wrote them beside its
+    record (`record`), a Workflow run's engine returned them (`run`). `written` is the file `text` came from, whose
+    rewrite makes a stored verdict old. A text with no claims is ([], True) and runs nothing."""
+    import contextlib
+    import io
+    import post_check
+    import sidecar_completion
+    rows, errors = sidecar_completion.source_rows(label, text or "")
+    if not rows and not errors:
+        return [], True
+    seen = []
+    if run is not None:
+        block = _run_verdicts(run)
+        if block is None:
+            out = run / "verification_rerun.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                post_check.main(["claims", "--workflow-dir", str(run), "--root", str(root), "--out", str(out)])
+            block = _verdicts(out)[0]
+    else:
+        stored = Path(str(record) + ".claims.json")
+        block, seen = _verdicts(stored)
+        held = {_claim_key(row) for row in seen}
+        old = written is not None and block is not None and Path(written).stat().st_mtime > stored.stat().st_mtime
+        if block is None or old or any(_claim_key(row) not in held for row in rows):
+            with contextlib.redirect_stdout(io.StringIO()):
+                sidecar_completion.complete_text(text, record, root=root)
+            block, seen = _verdicts(stored)
+    if block is None:
+        return ["CLAIMS not checked: no verdict could be written, so treat every claim as unverified"], False
+    verdicts = {key: value.get("verdict") if isinstance(value, dict) else value
+                for key, value in (block.get("verdicts") or {}).items()}
+    if run is not None:  # one run's check covers every job; name this job's claims when its keys say which they are
+        errors = errors + [e for e in block.get("errors") or [] if str(e).startswith((label + ":", label + "#"))]
+        verdicts = {key: v for key, v in verdicts.items() if key.startswith(label + "#")} or verdicts
+    said = {row.get("sourceKey") or row.get("id"): row.get("claim") or "" for row in [*rows, *seen]}
+    counts = " ".join(f"{name}={list(verdicts.values()).count(name)}"
+                      for name in ("VERIFIED", "UNVERIFIED", "UNCHECKED"))
+    bad = [f"CLAIM {verdict} {key} {' '.join(str(said.get(key, '')).split())[:200]}".rstrip()
+           for key, verdict in verdicts.items() if verdict != "VERIFIED"]
+    bad += [f"CLAIM ERROR {error}" for error in errors]
+    failed = bool(errors) or "UNVERIFIED" in verdicts.values()
+    if not bad and run is None and block["status"] != "pass":
+        bad, failed = [f"CLAIM ERROR the check failed: {record}.post_check.json"], True
+    return [f"CLAIMS {counts}", *bad], not failed
 
 
 def _judge(root, label, origin, check_timeout, result):
@@ -873,6 +959,10 @@ def _judge(root, label, origin, check_timeout, result):
         raise Refused(f"label {label} has no deliverable ({status} {path or ''})".rstrip())
     deliverable = deliverable_path(out_dir, label)
     text = deliverable.read_text(encoding="utf-8", errors="replace")
+    checkout = origin.get("workdir")
+    result["claims"], result["claims_clean"] = claim_verdicts(
+        label, text, root=checkout if checkout and Path(checkout).is_dir() else root,
+        record=origin.get("record"), run=origin["run"])
     returned = []
     for raw in _RETURNED.findall(text):
         try:
@@ -918,13 +1008,13 @@ def _judge(root, label, origin, check_timeout, result):
         diff += _git(work, "diff", "--no-index", "--", "/dev/null", path)
     if diff:
         result["diff"] = diff[:DIFF_CHARS]
-    manifest, refused = _write_manifest(root, label, origin)
+    manifest, refused = _write_manifest(label, origin)
     result.update(manifest=manifest.as_posix() if manifest else None, manifest_refused=refused)
     if brief and brief.stat().st_mtime > origin["start_s"]:
         result["checks"] = [{"n": n, "verdict": "HELD", "command": c, "tail": ""}
                             for n, c in enumerate(commands, 1)]
         return result
-    run_bounded, _pub, _writes, _inv, git_bash = _consume_deps()
+    run_bounded, _writes, _inv, git_bash = _consume_deps()
     try:
         bash = git_bash()
     except RuntimeError as exc:
@@ -966,7 +1056,7 @@ def consume(source, label, root, check_timeout, brief=None):
     no check ran when there is no task block to read (no brief, or a brief without one), else None."""
     result = {"digest": "", "deliverable": None, "checks": [], "changed": [], "diff": "", "manifest": None,
               "manifest_refused": None, "refused": None, "no_task": None, "returned_unreadable": None,
-              "commit_messages": []}
+              "commit_messages": [], "claims": [], "claims_clean": True}
     try:
         return _consume(source, label, Path(root), check_timeout, brief, result)
     except Refused as exc:
@@ -988,6 +1078,8 @@ def main_consume(argv):
     if res["refused"]:
         print("refused: " + res["refused"], file=sys.stderr)
         return 2
+    for line in res["claims"]:
+        print(line)
     print("DIGEST")
     print(res["digest"])
     print(f"DELIVERABLE {res['deliverable']}")
@@ -1012,7 +1104,7 @@ def main_consume(argv):
     print("DIFF")
     print(res["diff"])
     print(f"MANIFEST {res['manifest']}" if res["manifest"] else f"MANIFEST refused: {res['manifest_refused']}")
-    unjudged = res["no_task"] or res["returned_unreadable"]
+    unjudged = res["no_task"] or res["returned_unreadable"] or not res["claims_clean"]
     return 1 if unjudged or any(row["verdict"] in ("FAIL", "TIMEOUT", "HELD", "UNCHECKED") for row in res["checks"]) else 0
 
 
@@ -1032,7 +1124,7 @@ def _spill_path(spill):
     if path.is_absolute() or path.exists():
         return path
     try:
-        from _checkout_root import harness_root, linked_main_copy
+        from _checkout_root import linked_main_copy
         import review_snapshot
     except ImportError:
         return path
@@ -1049,11 +1141,14 @@ def main_check(argv):
                     metavar="NAME=KEY,KEY", help="a fenced block and the keys each row must hold")
     args = ap.parse_args(argv)
     try:
-        text = _spill_path(args.spill).read_text(encoding="utf-8")
+        path = _spill_path(args.spill)
+        text = path.read_text(encoding="utf-8")
     except OSError as exc:
         print(f"{args.spill}: {exc}", file=sys.stderr)
         return 2
     lines, bad = check_spill(text, dict(args.block))
+    claims, clean = claim_verdicts(path.stem, text, root=harness_root(), record=path, written=path)
+    lines, bad = claims + lines, bad + (0 if clean else 1)
     print("\n".join(lines))
     print("OK" if bad == 0 else f"BAD {bad}")
     return 1 if bad else 0

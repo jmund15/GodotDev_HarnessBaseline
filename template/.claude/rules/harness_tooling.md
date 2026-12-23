@@ -12,7 +12,6 @@ paths:
   - ".claude/settings.*.json"
   - ".mcp.json"
   - ".claude/cloud-setup.sh"
-  - ".claude/reference/project_stack.md"
 ---
 
 # Harness Tooling (fires when authoring a hook or a harness script)
@@ -38,10 +37,10 @@ A shell a program spawns differs from an interactive one (WSL Bash versus Git Ba
 Each arrives whole, once per context window, at a Read of a file named below.
 
 - Land and the main check: `reference/rules/harness_land_and_close.md`, injected when `scripts/land_run.ps1`, `scripts/main_check.py`, `tools/gate_cadence.py`, a land or main-check workflow or the main check's report is read.
-- Reading a close result, `--for` and `--proofs-for`: `reference/rules/harness_close_results.md`, injected when `scripts/harness_tests.py` is read.
-- Machine slot lanes, reserve, queue and pool: `reference/rules/harness_machine_slots.md`, injected when `tools/machine_slots.py`, a file under `scripts/_slot_bootstrap/` or `tests/test_machine_slots.py` is read.
-- A proof's cost, time bound, quarantine and fixture size: `reference/rules/harness_proof_cost.md`, injected when a file under `tests/` or `scripts/_proof_runner/`, or `tools/gate_growth.py`, is read.
-- Windows client-shell text, PowerShell and launcher scripts: `reference/rules/harness_windows_scripts.md`, injected when a `.ps1` or `.sh` script, a file under `workflows/`, `hooks/bash_backslash_fidelity.py` or `hooks/workflow_script_lf_guard.py` is read.
+- Running the bound proofs (`--for`, `--proofs-for`, `--range`): `reference/rules/harness_close_results.md`, injected when `scripts/harness_tests.py` is read.
+- Machine slot lanes, queue and pool: `reference/rules/harness_machine_slots.md`, injected when `tools/machine_slots.py` or `tests/test_machine_slots.py` is read.
+- A proof's cost, time limit, quarantine and fixture size: `reference/rules/harness_proof_cost.md`, injected when a file under `tests/` or `scripts/_proof_runner/` is read.
+- Windows client-shell text, PowerShell and launcher scripts: `reference/rules/harness_windows_scripts.md`, injected when a `.ps1` or `.sh` script, a file under `workflows/` or `hooks/workflow_script_lf_guard.py` is read.
 - Git paths a tool reads and shared state a hook or tool writes: `reference/rules/harness_python_state_and_paths.md`, injected when a `.py` under `hooks/`, `tools/` or `scripts/` is read.
 
 ## A guard matches the ACTION, never the noun
@@ -55,13 +54,6 @@ The binding shape is the **invocation**:
 
 *Litmus:* write down three commands that mention the target without executing it. If the regex matches
 any of them, it matches the noun.
-
-Once a guard holds a resolved reading of the call (the shell walk's segments, words and effects), every check
-reads that reading, and no pattern over the raw text decides whether a check runs. A quoted, escaped or held
-spelling (`ha""sh`, `r""m`, `G=git; $G`) runs the same program and slips past any raw-text gate, so the
-check behind it never sees the call. A check skips work only on a fact the reading reports (a word's resolved value,
-the subcommand git runs); a cost bound belongs inside the reading, never in front of it. *Litmus:* respell the
-program word with an empty quote pair (`ha""sh`); if any check's verdict changes, a raw-text gate decides it.
 
 ## Every guard has a re-runnable proof, or it is a hope
 
@@ -91,9 +83,9 @@ classifies an exit code outside {0, 2}, or a traceback, as CRASH — never as al
 import passes a proof that only asks "was it denied?". A fixture must reach the guarded condition: a
 case that passes on a path the guard never inspects is untested. A plant proves only the mutation it plants, and an expected value derived from production's own expression proves nothing (an identity). A stub of a project function returns the caller's assumption about it, so a contract mismatch passes green: drive every stubbed project seam with the real function in some proof. A hand-written copy of what a tool, engine or run writes (a journal, transcript, result or record) holds the author's belief about its format: cut the fixture from a captured live output, trimmed, before the proof counts. A capture carries the machine's paths, the owner's name and typed words, real session ids and the project's terms, so a cut fixture is scrubbed of them (H14): the owner's words become synthetic text and an id an authored one (`00000000-0000-4000-8000-...`), because the publish leak gate refuses a shared file that holds either. A new file a shipped row reads or imports (a proof's fixture, plant helper or tool, a module a hook or tool imports) takes a lock row at that row's layer or lower in the same commit, or the row cannot ship.
 
-**A proof asserts the decision, never the wording or the clock.** Assert what the unit decides or does: its exit code, allow or deny, the output channel, which item it picked, what it wrote and where. A message, docstring or doc sentence is its author's to reword: assert at most the one token a reader acts on in it (a path, a command, an id), never a phrase. A proof that greps a doc for a rule's sentence enforces nothing. A time the case measures belongs to the machine, and load stretches it. Order two events by a marker one side writes and the other waits for, never by a sleep. Prove a bound by setting it in the case (small, or over work that never ends) and asserting what the unit decided when it fired (the timeout exit, the row it wrote, which bound it applied), never an elapsed time under a ceiling. A unit that computes from time reads a clock the case plants. When a valid edit that changes no decision, or a slower machine, turns a proof red, the proof is the defect: cut the pin or reduce it to the decision, never copy the new words into it or raise the ceiling.
+**A proof asserts the decision, never the wording or the clock.** Assert what the unit decides or does: its exit code, allow or deny, the output channel, which item it picked, what it wrote and where. A message, docstring or doc sentence is its author's to reword: assert at most the one token a reader acts on in it (a path, a command, an id), never a phrase. A proof that greps a doc for a rule's sentence enforces nothing. A time the case measures belongs to the machine, and load stretches it. Order two events by a marker one side writes and the other waits for, never by a sleep. Prove a bound by setting it in the case (small, or over work that never ends) and asserting what the unit decided when it fired (the timeout exit, the row it wrote, which bound it applied), never an elapsed time under a ceiling. A case puts no time limit of its own on a child or a wait to guard against a hang, because the runner's one limit ends a hang while a smaller number turns a busy machine into a red; it sets a limit only where the expiry is what the case decides. A unit that computes from time reads a clock the case plants. When a valid edit that changes no decision, or a slower machine, turns a proof red, the proof is the defect: cut the pin or reduce it to the decision, never copy the new words into it or raise the ceiling.
 
-**Planted cases prove the logic, never the feature.** Before a change that alters a harness tool, guard, gate or cache's verdict or output counts as done, run it on the real input it will meet, and put the observation in the commit message: a gate's verdict on the current HEAD, a guard's verdict on the repo's recent real commits or recorded calls with every deny read for a false block (the shell floor: `python3 .claude/tools/floor_replay.py --base <rev>`; the worktree guard: the same command with `--guard worktree`), a cache's reuse on a second real run, a parser over a real file it reads. Use the existing state as it is, never a built replica of it. This is an observation at landing, not a proof: a proof that reads live repo state asserts its invariant, never a value the harness's growth will change (a count, a row, a file's text). Litmus: name the real input no case of yours has met (`reference/mechanism_litmus.md` *Holds where it runs*: the values your runs held fixed that vary in use); when one exists, run it.
+**Planted cases prove the logic, never the feature.** Before a change that alters a harness tool, guard, gate or cache's verdict or output counts as done, run it on the real input it will meet, and put the observation in the commit message: a gate's verdict on the current HEAD, a guard's verdict on a few recent real calls of the shape it changed, a cache's reuse on a second real run, a parser over a real file it reads. Use the existing state as it is, never a built replica of it. This is an observation at landing, not a proof: a proof that reads live repo state asserts its invariant, never a value the harness's growth will change (a count, a row, a file's text, the version a model alias names). A case that needs such a value reads it from the live source (`model_registry.resolve(<alias>)`), or plants the source when the code that reads it is the unit under test. Litmus: name the real input no case of yours has met (`reference/mechanism_litmus.md` *Holds where it runs*: the values your runs held fixed that vary in use); when one exists, run it.
 
 The proof of a guard that can deny carries must-allow cases for the justified operations it sits in front
 of: a merge in a fresh worktree, `merge --continue`, and a commit with gitignored inputs absent. A floor
@@ -108,8 +100,8 @@ never a fixed shared path. A proof also plants every ambient input it reads (hom
 each proof a home and git config under its temp root and no `CLAUDE_*` name but `CLAUDE_PROJECT_DIR` (plus
 `CLAUDE_CODE_EXECPATH`, the installed binary's path, where the machine has one). A red from that is an undeclared
 read, fixed in the proof (a proof whose subject is the machine's live state reads the caller's home as
-`HARNESS_CALLER_HOME`). A proof run directly, outside the runner, keeps the caller's environment, so it cannot show such a red. A proof that builds a child's own `PYTHONPATH` puts `HARNESS_READ_RECORDER`, when set, first on it: a child that drops the read recorder costs the proof its observed pass-cache key, so every edit to a file in its static reach reruns it, and the verdict record its unittest cases leave, so a case it runs reads as not observed. A proof that must own the machine (a live
-singleton) goes in `adaptation.json` `proof_serial`, and a proof whose fixture groups are independent runs each group as a pooled child (`tests/_case_pool.py`
+`HARNESS_CALLER_HOME`). A proof run directly, outside the runner, keeps the caller's environment, so it cannot show such a red. A proof never needs the machine to
+itself: it plants the live singleton it reads. A proof whose fixture groups are independent runs each group as a pooled child (`tests/_case_pool.py`
 `run_sections`) with its decision cases in process.
 
 **A commit's proof claim names a TRACKED proof, or it claims nothing.** "Four defects, each proven red
@@ -118,32 +110,21 @@ every later audit reads the claim as coverage. Name the file and confirm it is t
 same commit. Promote the scratch case, or drop the claim.
 
 A harness commit in a session runs no proof, reports none and demands none: the session runs only the edited unit's own test file, and the main check proves the landed range.
-A land push (`/commit_push` step 6) needs neither a local close nor a `--for` run
-(`reference/rules/harness_land_and_close.md` §Land and main check). Where no main check is declared, before any push other than a land push, after the final
-local commit, run `python3 .claude/scripts/harness_tests.py --close` in the background. It selects the proofs bound to
-all harness paths changed since the push upstream (`--base <rev>` overrides it), including docs,
-deletions and paths later reverted, except what the push remote's default branch already carries. A
-branch's close proves what the branch changes, so a sync merge adds only its conflict resolutions; a red the
-merged-in commits bring is the default branch's and reads as pre-existing. The runner tests committed HEAD in a private checkout, not a
-peer's dirty working tree; selected proofs absent at that revision and never committed run their working copies against those inputs. There, push requires a green `close` result for the pushed commit and that upstream: push the commit it proved (`git push origin <sha>:<branch>`, printed on green); commits landed since go out with the next close.
-A missing or stale result, a new tracked red or unavailable coverage blocks push, not local commits.
+A land push (`/commit_push` step 6) needs no local proof run (`reference/rules/harness_land_and_close.md` §Land and main check). Where no main check is declared, before a push run `python3 .claude/scripts/harness_tests.py --range <upstream>..HEAD`: it runs the proofs bound to the paths the range changes, in the working checkout, and a nonzero exit blocks the push, not local commits.
 
-The loss floor (`dangerous_shell_guard.py`) keeps the git and index-scope checks at commit; no hook checks proof
-presence there. An authored `hooks/` `.py` needs a git-TRACKED proof the runner binds to it (`harness_tests.py` `_named_for` over `discover`: `tests/test_<name>*`, `tests/<name>_test*` or `tests/<name>_<suffix>_test.*`), since a hook is a guard; underscore helpers, deletions and edits `_behavior_unchanged` proves comment/docstring-only are exempt. This block and the must-allow set below hold under `reference/mechanism_litmus.md`; the census rules on each. A tool gets a proof when it holds logic a wrong edit breaks silently (a branch it decides on, a parser, a reducer); the author judges that, and no guard asks for a proof file per tool. Staged-blob peer-revert checks stay;
-proof-byte freshness moves to committed HEAD at close. The inline prefix
-`HARNESS_ALLOW_UNSTAMPED_HARNESS=1` is only for repairing the guard or runner, never a hurry.
+No hook checks proof presence at commit. An authored `hooks/` `.py` needs a git-TRACKED proof the runner binds to it (`_proof_runner/catalog.py` `named_for`: `tests/test_<name>*`, `tests/<name>_test*` or `tests/<name>_<suffix>_test.*`), since a hook is a guard; underscore helpers, deletions and comment or docstring-only edits are exempt. This block and the must-allow set below hold under `reference/mechanism_litmus.md`. A tool gets a proof when it holds logic a wrong edit breaks silently (a branch it decides on, a parser, a reducer); the author judges that, and no guard asks for a proof file per tool.
 
-**Every commit guard parses the command through `hooks/_git_commit.py`** (its docstring lists the
-bypass shapes it closes). A `"git commit" in cmd` check re-opens every one of them. Whether an invocation
-commits (`merge`/`cherry-pick`/`revert --continue` included) and which paths a merge authors are
-`hooks/_commit_scope.py`'s `publishes_index` and `authored_paths`; a guard never tests `sub == "commit"` itself.
+**A commit is judged once, by git's commit-msg hook** (`hooks/pre_bash_dispatch.py` `commit_time`), on the index git
+writes. A new commit rule is a module with `judge(cwd, git_env)` in `COMMIT_JUDGES` there, and never reads the command
+text. The commit that closes a merge meets no judge, because its content was judged where it was first committed.
 
 ## Machine work slots
 
-Local heavy lanes share `tools/machine_slots.py` admission: publish checks, preview lanes, delegate proofs run
-singly, pytest runs, the main check's passes, C# test lanes and browser runs. Coordinators and remote model work
-hold no slot. Direct proof commands use `python3 .claude/tools/machine_slots.py run -- <proof command>`; fan-out
-sidecar shells inherit admission.
+A test run that is one process takes no slot and never waits, so run a proof file directly; an engine test run and a
+browser run are one test run each and take none either. Local heavy runs share `tools/machine_slots.py` admission: a run
+that keeps several processes busy, a script of your own that starts them side by side included, takes one lane for each
+(`python3 .claude/tools/machine_slots.py run --count N -- <command>`; pytest workers are counted for you), and a planted
+load takes them all. Coordinators and remote model work hold none.
 
 ## A spawn on Windows keeps a console its children share
 
@@ -151,13 +132,11 @@ A child of a console-less process allocates its own console, which Windows hands
 
 ## A shell guard stops an honest mistake, not a deliberate bypass
 
-The loss floor (`hooks/dangerous_shell_guard.py`) and the worktree guard (`hooks/sidecar_workdir_guard.py`) read a
-command to stop an agent's honest mistake: a loss it cannot see, a write into the wrong checkout. They read the spellings an honest agent writes (a held `$GIT`, quotes, `-C`, `cd`, a
-substitution, a launched body, a script the command wrote). A form only a deliberate respelling reaches, which no
-recorded call shows, is out of their scope: a review does not mark such a finding `critical`, grades it `thorough`
-(below the bar at `normal`, `orchestration` reference `rigor.md`), and a fix job lists it as residual instead of coding it, because a reader of shell text always has one more spelling and chasing each one
-grows the guard without end. Evidence that an agent respelled a command on purpose changes the threat, and the answer
-is isolation, never more parsing.
+The loss floor (`hooks/dangerous_shell_guard.py`) stops the losses git cannot undo, matched on a call's plain tokens.
+Everything else is protected by isolation: a job writes in its own worktree, and main moves only through the land
+branch. A spelling the tokens miss is accepted by design, because shell text always holds one more spelling and
+reading each one grows the guard without end. Such a miss is a finding only when a recorded call lost work through it,
+and the fix is a simpler fact or more isolation, never more parsing.
 
 ## Unknown values fail CLOSED, on the safe side of the comparison
 
@@ -178,11 +157,11 @@ A denial fails its guard's purpose when it blocks work the owner clearly wants d
 created by this work, untracked, not a peer's checkout or evidence) or demands an artifact nothing
 needs (a proof for an edit that changes no behavior). Never comply with the busywork, route around
 the denial with another tool, or hand the chore to the owner. When the task cannot finish without
-the blocked step, make the guard's match precise in its owner file now, with RED-first allow and
-block arms, and run the work through it. The fix runs under `reference/mechanism_litmus.md` *A fix
-re-asks the litmus*: fix the decision the cases share, not one more case. The precise match is a fact the guard observes, never a
-reason, class or quote field the agent fills in, an owner quote included (`instruction_quality` §3); a
-deny that protects another session's process or work serves its purpose. Otherwise report the step as blocked and continue the task;
+the blocked step, fix the guard in its owner file now, RED-first, and run the work through it: narrow
+it to a simpler fact it observes, or remove it, never add parsing (`reference/mechanism_litmus.md`
+*A fix re-asks the litmus*). That fact is never a reason, class or quote field the agent fills in, an
+owner quote included (`instruction_quality` §3); a deny that protects another session's process or
+work serves its purpose. Otherwise report the step as blocked and continue the task;
 `/autolearn` friction dispositioning fixes the guard. A denial that serves its purpose stands.
 Evidence: `feedback-guard-denial-of-justified-work-fix-the-guard`.
 
@@ -205,13 +184,13 @@ there first. The deny cites that instruction and names a next step that serves t
 
 An auto-mode classifier denial of a harness action the owner authorizes by class gets the same
 fix: a contract in `hooks/approving_gates.py` with its proof, never a static `permissions.allow`
-entry. A contract approves one command in canonical shape (a tracked project tool, a read-only git search piped through text filters, `git commit`, or a submodule PR merge),
+entry. A contract approves one command in canonical shape that no allow rule covers (a sidecar fan-out, a submodule PR merge),
 with allowlisted flags and in-project paths; anything else falls through to the classifier. Hooks and narrow `permissions.allow` rules decide before the classifier; a `.claude/` write reaches it, and only a user-settings `autoMode.allow` entry changes its verdict. An action that grants
 persistence, spend, detachment or writes becomes a contract only after the owner names that class.
 
 ## A tool that owns an outward action prints its full invocation
 
-A land, a sync, a main check, a launch or a close prints the exact call it made, so an agent reading the result can rerun or report it without reconstructing the call.
+A land, a sync, a main check or a launch prints the exact call it made, so an agent reading the result can rerun or report it without reconstructing the call.
 
 ## A new script a listed script dot-sources joins every copy list
 

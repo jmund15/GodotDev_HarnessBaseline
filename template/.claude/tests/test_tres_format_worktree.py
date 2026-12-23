@@ -26,7 +26,7 @@ def project(root, uid):
 def invoke(payload, launcher):
     proc = subprocess.run([sys.executable, str(Path(guard.__file__)), '--hook'],
                           input=json.dumps(payload), capture_output=True, text=True,
-                          env=dict(os.environ, CLAUDE_PROJECT_DIR=str(launcher)), timeout=30)
+                          env=dict(os.environ, CLAUDE_PROJECT_DIR=str(launcher)))
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout).get('hookSpecificOutput', {})
 
@@ -39,11 +39,9 @@ def test_uid_follows_absolute_edit_target_not_launcher(tmp_path):
     target.write_text(TEXT)
     result = invoke({'tool_name': 'Edit', 'cwd': str(main), 'tool_input': {
         'file_path': str(target), 'old_string': 'value = 1', 'new_string': 'value = 2'}}, main)
-    fixed = result['updatedInput']['new_string']
-    assert 'uid="uid://worktree"' in fixed
-    assert 'uid://main' not in fixed
-    assert 'value = 2' in fixed
-    assert 'additionalContext' not in result
+    assert 'updatedInput' not in result
+    assert 'uid://worktree' in result['additionalContext']
+    assert 'uid://main' not in result['additionalContext']
 
 
 def test_relative_write_target_uses_payload_cwd_and_nearest_project(tmp_path):
@@ -65,7 +63,7 @@ def test_relative_edit_target_uses_payload_cwd(tmp_path):
     target.write_text(TEXT)
     result = invoke({'tool_name': 'Edit', 'cwd': str(edited / 'Data'), 'tool_input': {
         'file_path': 'probe.tres', 'old_string': 'value = 1', 'new_string': 'value = 2'}}, main)
-    assert 'uid="uid://worktree"' in result['updatedInput']['new_string']
+    assert 'uid://worktree' in result['additionalContext']
 
 
 def test_unknown_project_preserves_authored_uid_and_advises(tmp_path):
@@ -78,17 +76,3 @@ def test_unknown_project_preserves_authored_uid_and_advises(tmp_path):
     assert 'uid://main' not in fixed
     assert 'project root' in result.get('additionalContext', '')
     assert 'permissionDecision' not in result
-
-
-def test_crlf_edit_matches_live_client_normalization(tmp_path):
-    # Captured live Edit probe, session 00000000-0000-4000-8000-000000000370.
-    original = '[gd_resource load_steps=1 type="Resource" format=3]\n\n[resource]\nvalue = 1\n'
-    target = project(tmp_path / 'project', 'uid://probe')
-    target.write_bytes(original.replace('\n', '\r\n').encode())
-    result = guard.process({'tool_name': 'Edit', 'tool_input': {
-        'file_path': str(target), 'old_string': 'value = 1', 'new_string': 'value = 2', 'replace_all': False}})
-    updated = result['updatedInput']
-    assert updated['old_string'] == original
-    assert updated['new_string'] == '[gd_resource type="Resource" format=3]\n\n[resource]\nvalue = 2\n'
-    assert updated['replace_all'] is False
-    assert target.read_bytes().count(b'\r\n') == 4

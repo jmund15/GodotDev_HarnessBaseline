@@ -55,4 +55,6 @@ The claims schema carries no `tier` field, so tier rides in the fields it alread
 5. **`read_web`** — multi-page synthesis only.
 6. **`WebSearch`** — docs silent, or a specific engine bug.
 
+A delegate holds no `WebFetch`, `WebSearch` or context7: it uses the docs cache and `fetch_source.sh`, or `read_web` where its kind grants it (`guards/tool_profiles.json`), and records the rest as a gap.
+
 Trust tiers and trusted anchors: §Tiers above (P1).

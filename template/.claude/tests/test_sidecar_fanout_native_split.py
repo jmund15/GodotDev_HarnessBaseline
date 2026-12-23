@@ -18,6 +18,7 @@ import os
 import shutil
 import sys
 import tempfile
+from unittest import mock
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -184,10 +185,6 @@ for flag in (["--max-parallel", "2"], ["--authorize"], ["--compare"]):
     case("%s keeps every job a sidecar" % " ".join(flag), lambda: read(out, "native.args.json") is None)
 
 parser = sf.build_parser()
-case("--refold keeps the whole run a sidecar; --review and --fold split (test_sidecar_fanout_review_split.py owns them)",
-     lambda: not sf.split_enabled(parser.parse_args(["j.json", "--out-dir", "x", "--refold"]))[0]
-     and all(sf.split_enabled(parser.parse_args(["j.json", *flags]))[0] for flags in (
-         ["--review"], ["--review", "--fold-alias", "a", "--fold-effort", "e", "--fold-subject", "r::m::f"])))
 case("a plain run is eligible to split", lambda: sf.split_enabled(parser.parse_args(["j.json"]))[0] is True)
 
 # ---- a job only a process can run stays a sidecar, on the session plan ----------------------------------------
@@ -213,11 +210,11 @@ for what, path in (("unreadable JSON", bad_json), ("a non-object", bad_list)):
 code, text, out, _ = run([job("sch-other", plan=OTHER, schemaFile=bad_list)])
 case("a bad schemaFile on a job that stays a sidecar is the sidecar's concern, not a refusal",
      lambda: code == 0 and read(out, "native.args.json") is None)
-code, text, out, _ = run([job("at-root", workdir=str(sf.REPO))])
+code, text, out, _ = run([job("at-root", workdir=sf.MAIN_CHECKOUT)])
 nat = read(out, "native.args.json")
-case("a workdir equal to the repo root routes native and the job carries no workdir",
+case("a workdir equal to the main checkout routes native and the job carries no workdir",
      lambda: nat is not None and [j["label"] for j in nat["jobs"]] == ["at-root"] and "workdir" not in nat["jobs"][0])
-code, text, out, _ = run([job("at-root-dot", workdir=os.path.join(str(sf.REPO), "x", ".."))])
+code, text, out, _ = run([job("at-root-dot", workdir=os.path.join(sf.MAIN_CHECKOUT, "x", ".."))])
 case("...compared normalized, so a spelled-differently root is the root",
      lambda: read(out, "native.args.json") is not None)
 elsewhere = tempfile.mkdtemp(prefix="nsplit_checkout_")
@@ -226,9 +223,13 @@ case("a workdir naming another checkout stays a sidecar and the reason names the
      lambda: read(out, "native.args.json") is None and len(DRIVERS) == 2
      and "elsewhere: stays a sidecar (`workdir` needs a process started in another checkout)" in text
      and "no Workflow equivalent" not in text)
+with mock.patch.object(sf, "MAIN_CHECKOUT", elsewhere):  # as when this fan-out's own file sits in a linked worktree
+    code, text, out, _ = run([job("own-worktree", workdir=str(sf.REPO))])
+case("a workdir naming the linked worktree the fan-out runs from stays a sidecar: a Workflow agent starts elsewhere",
+     lambda: read(out, "native.args.json") is None and "own-worktree: stays a sidecar (`workdir` needs" in text)
 shutil.rmtree(elsewhere, ignore_errors=True)
-code, text, out, _ = run([job("root-and-window", workdir=str(sf.REPO), extraArgs=["--verbose"])])
-case("a repo-root workdir job kept a sidecar by another field names only that field",
+code, text, out, _ = run([job("root-and-window", workdir=sf.MAIN_CHECKOUT, extraArgs=["--verbose"])])
+case("a main-checkout workdir job kept a sidecar by another field names only that field",
      lambda: read(out, "native.args.json") is None and len(DRIVERS) == 2 and "`extraArgs` has no Workflow equivalent" in text
      and "workdir" not in text.split("root-and-window", 1)[1].splitlines()[0])
 code, text, out, _ = run([job("cache-1h", cacheTtl="1h")])
@@ -265,18 +266,14 @@ case("an out dir outside .claude/scratch keeps every job a sidecar, with the rea
      lambda: read(out, "native.args.json") is None and ".claude/scratch" in text)
 shutil.rmtree(outside, ignore_errors=True)
 
-# ---- lanes go native whole or not at all ----------------------------------------------------------------------
-lane = {"chains": [{"name": "A", "exclusiveResource": "wt", "jobs": [job("a1"), job("a2")]},
-                   {"name": "B", "jobs": [job("b1"), job("b2", plan=OTHER)]}], "sharedSingleFlight": ["port 80"]}
+# ---- a chain runs as processes --------------------------------------------------------------------------------
+lane = {"chains": [{"name": "A", "jobs": [job("a1"), job("a2")]}]}
 code, text, out, _ = run(lane)
-native = read(out, "native.args.json")
-rest = read(out, "sidecar.jobs.json")
-case("a fully native lane yields dispatch_chains args and a partly native lane stays sidecar whole",
-     lambda: [c["name"] for c in native["chains"]] == ["A"] and native["chains"][0]["exclusiveResource"] == "wt"
-     and native["sharedSingleFlight"] == ["port 80"] and [c["name"] for c in rest["chains"]] == ["B"]
-     and [j["label"] for j in rest["chains"][0]["jobs"]] == ["b1", "b2"])
-case("a downgraded lane job paid by the session plan is not excluded from it, one paid elsewhere is",
-     lambda: "excludePlans" not in rest["chains"][0]["jobs"][0] and rest["chains"][0]["jobs"][1]["excludePlans"] == [SESSION])
+case("a two-job chain on the session's own plan stays sidecar: no native args, the driver runs the chain's own file",
+     lambda: code == 0 and read(out, "native.args.json") is None and "NATIVE" not in text
+     and "a1: stays a sidecar (a chain runs as processes)" in text
+     and "a2: stays a sidecar (a chain runs as processes)" in text
+     and len(DRIVERS) == 2 and not DRIVERS[0].endswith("sidecar.jobs.json"))
 
 # ---- the remainder never picks the session plan again ---------------------------------------------------------
 excluded = {"alias": "haiku", "excludePlans": [SESSION]}
@@ -341,21 +338,20 @@ case("hot: a sidecar job on another plan still runs from the remainder file",
      lambda: [j["label"] for j in read(out, "native.args.json")["jobs"]] == ["w4"]
      and [j["label"] for j in read(out, "sidecar.jobs.json")["jobs"]] == ["m1"]
      and len(DRIVERS) == 2 and DRIVERS[0].endswith("sidecar.jobs.json"))
+ROOM[0] = 0
 code, text, out, _ = run({"chains": [{"name": "L", "jobs": [job("l1"), job("l2")]}]})
-case("hot, room 1: a lane counts as one native unit",
-     lambda: [c["name"] for c in read(out, "native.args.json")["chains"]] == ["L"]
-     and read(out, "resume-jobs.json") is None)
+case("a hot window cuts no chain job: it starts no Workflow agent",
+     lambda: "not run: native width" not in text and len(DRIVERS) == 2 and read(out, "resume-jobs.json") is None)
+ROOM[0] = 1
 sf.SLOTS["mv1"] = sf.Slot(SESSION, (), (SESSION, OTHER))
 sf.SLOTS["st1"] = sf.Slot(SESSION, (), ())
 movable, stuck = job("mv1"), job("st1")
 case("width_unrun holds a cut job no other plan holds and keeps one another plan can take",
-     lambda: sf.width_unrun([movable, stuck], None, SESSION) == {"st1"})
-case("a lane moves whole, so a stuck lane-mate holds the lane's cut jobs",
-     lambda: sf.width_unrun([movable, stuck], [("L", ["mv1", "st1"])], SESSION) == {"mv1", "st1"})
+     lambda: sf.width_unrun([movable, stuck], SESSION) == {"st1"})
 out = tempfile.mkdtemp(dir=SCRATCH, prefix="out_hand_")
 routed = {"nat9": None, "mv1": sf.WIDTH_CUT, "st1": sf.WIDTH_CUT}
 sf.PAID_BY.update({"nat9": SESSION, "mv1": SESSION, "st1": SESSION})
-handed = sf.hand_off(routed, [job("nat9"), movable, stuck], None, SESSION, None, out, DATA, True)
+handed = sf.hand_off(routed, [job("nat9"), movable, stuck], SESSION, None, out, DATA, True)
 rest = read(out, "sidecar.jobs.json")
 case("a width-cut job another plan can take reaches the remainder file with the session plan excluded",
      lambda: sorted(handed) == ["nat9", "st1"] and [j["label"] for j in rest["jobs"]] == ["mv1"]

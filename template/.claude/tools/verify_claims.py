@@ -52,7 +52,6 @@ for _d in (str(REPO / ".claude" / "hooks"), str(Path(__file__).resolve().parent)
     if _d not in sys.path:
         sys.path.insert(0, _d)
 import _checkout_root  # noqa: E402
-import _git_objects  # noqa: E402
 import review_snapshot  # noqa: E402
 from _git_run import run as git_run  # noqa: E402
 
@@ -611,7 +610,7 @@ def _command_inputs(ctx, cwd, pathspecs):
     """{"files": N, "digest": sha1} over the tracked files the pathspecs name, so an edit moves the digest; None
     when the command names no path or its listing fails. A clean file contributes its index blob id; only a file
     `git diff` reports changed is read, as working-tree bytes. One digest, not a per-file map: a `-- .`
-    pathspec names every tracked file, and the record is reloaded by each Stop audit."""
+    pathspec names every tracked file."""
     if not pathspecs:
         return None
     inputs = {}
@@ -792,27 +791,6 @@ def check_claims(rows, *, root=REPO, session_id=None, manifest=None, command_tim
         counts[verdict] += 1
     status = "pass" if not counts[UNVERIFIED] and not counts[UNCHECKED] and not errors else "fail"
     return {"status": status, "counts": counts, "verdicts": verdicts, "errors": errors}
-
-
-def store_blobs(report):
-    """Write each checked file's blob into its own object store (`reference/rules/harness_python_state_and_paths.md`: a content id a
-    later step resolves is stored when computed), so a Stop audit replays the bytes this check verified instead of
-    the file a hand edit or a fold left. One call per enclosing repository. A store that refuses is not the
-    check's verdict to fail: the audit then falls back to the path on disk, as it always did."""
-    groups = {}
-    for row in (report.get("verdicts") or {}).values():
-        for item in row.get("items") or []:
-            path = item.get("path") if isinstance(item, dict) else None
-            if isinstance(path, str) and item.get("blobHash"):
-                repo = _checkout_root.nearest_checkout(path)
-                if repo:
-                    groups.setdefault(repo, set()).add(path)
-    for repo, paths in groups.items():
-        try:
-            # `raw` keeps the id equal to the `blobHash` this report recorded over the worktree bytes.
-            _git_objects.store_paths(repo, [Path(path).as_posix() for path in sorted(paths)], raw=True)
-        except (OSError, subprocess.SubprocessError):
-            continue
 
 
 # ---- legacy adapter ------------------------------------------------------------------------------------

@@ -14,7 +14,7 @@ Summary fidelity owns what it keeps; `_fidelity_section` emits its bullets to th
 Owner holds lines keep ID, status and scope; clipped or omitted words remain recoverable through
 the anchor's --show command instead of being quoted twice.
 
-Unchanged ratings and deferred bookkeeping can cite a section of a prior summary already on disk.
+Unchanged deferred bookkeeping can cite a section of a prior summary already on disk.
 `--show-summary <transcript> <sha256> <section>` prints that section verbatim and rejects a missing
 summary or section. The hash binds the command to its captured text; no mutable checkpoint store
 or extra write is needed. New or changed facts and the current next action stay inline.
@@ -60,8 +60,7 @@ Each fact goes in one section; the others cite its ID, label or path.
 - Open questions (required section): each unanswered question's decision, options, your pick, default if work keeps running, and the open question's observed values verbatim. None: write "none".
 - Pending Tasks owns open work: what, why, next action. Current Work and Next Step cite its item, never copy the steps.
 - A job's state is its last observation with its time ("result written 17:06; end not checked"), never an inferred "not returned".
-- Key Concepts and Errors keep only what a pending step needs and no file holds: exact error text and syntax a denial or a usage print taught.
-- Pending ratings owns consumed dispatches not yet rated: label, judged outcome (clean, defects, rework or discarded) and why."""
+- Key Concepts and Errors keep only what a pending step needs and no file holds: exact error text and syntax a denial or a usage print taught."""
 
 _LEGACY_ASK = """Add a section headed "Owner directives". Give one line for every ID listed below, in order: `U<id> — <status> — <scope or result>`. The status is exactly one of:"""
 
@@ -187,7 +186,7 @@ def summary_recovery_lines(transcript_path: Path, summaries: list) -> list:
     command = ("python3 .claude/hooks/compact_directive_ledger.py --show-summary "
                f"{shlex.quote(transcript_path.resolve().as_posix())} {digest}")
     lines = [f"- {name}: {command} {shlex.quote(name)}"
-             for name in ("Pending Tasks", "Pending ratings") if summary_section(text, name)]
+             for name in ("Pending Tasks",) if summary_section(text, name)]
     return ["## Stored resume state (recover only when that work is next)"] + lines if lines else []
 
 

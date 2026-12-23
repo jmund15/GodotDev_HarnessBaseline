@@ -21,7 +21,7 @@ The title line keeps the `BLOCK` header shape (`worklog_formats.md`); `Context:`
 ### Step 3 — Apply the move
 
 **Step A** — `SR(Worklog.md, search: "<the verbatim FSLINE>\n", replace: "")`.
-**Step B** — insert the reconstructed `BLOCK` at the top of the matching `## Active > ### Domain`, same anchor pattern as ADD step 6 (`worklog_add.md`) (immediately after `### <Domain Long-Form>\n`).
+**Step B** — insert the reconstructed `BLOCK` at the top of the matching `## Active > ### Domain`, immediately after `### <Domain Long-Form>\n`. A missing domain heading goes at the end of `## Active`: before `## Future Scope` when that section exists, else before `## Linked Docs`.
 
 ### Step 4 — Cleanup
 
@@ -31,7 +31,7 @@ The title line keeps the `BLOCK` header shape (`worklog_formats.md`); `Context:`
 
 ### Step 5 — Bump frontmatter + patch mirror
 
-Per ADD steps 8–9 (`worklog_add.md`): `FM(Worklog.md)`, then **incrementally add** the promoted item's reconstructed line to the mirror (it is now ready). Do NOT re-read the source.
+`FM(Worklog.md)`, then **incrementally add** the promoted item's reconstructed line to the mirror (it is now ready), per `worklog_mirror.md`. Do NOT re-read the source.
 
 ### Step 6 — Confirm
 
@@ -67,7 +67,7 @@ For each confirmed match, remove its exact `BLOCK` from `## Ledger`, remove its 
 
 ### Step 3 — Bump frontmatter + patch mirror
 
-`FM(Worklog.md)`, then update the mirror in the same operation: move each line from `## Ledger` to `## Active`, strip the ` [after: <condition>]` suffix, and patch both supersection counts. Do NOT re-read the source except under `worklog_mirror.md`'s stale-mirror rule.
+`FM(Worklog.md)`, then update the mirror in the same operation: move each line from `## Ledger` to `## Active` and strip the ` [after: <condition>]` suffix. Do NOT re-read the source except under `worklog_mirror.md`'s stale-mirror rule.
 
 ### Step 4 — Confirm
 

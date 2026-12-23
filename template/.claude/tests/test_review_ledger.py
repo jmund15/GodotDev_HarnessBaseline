@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import contextlib
 import copy
-import hashlib
 import importlib.util
 import io
 import json
@@ -55,7 +54,6 @@ CATALOG = {
 # `{prefix}` is the live review registry's lens prefix (`lens.REGISTRIES`), which the project's adaptation sets.
 REVIEW_AGENTS = ("# Review agents\n\n### {prefix}design-fixture — fixture lens\n\nmandates: cq.D\n"
                  "preload: rules/design_litmus.md\n\n```\nprompt\n```\n")
-DOCTRINE = {"cq.D": ["rules/design_litmus.md"]}
 # The fixture's `/session_audit` registry: one lens that always runs and one conditional lens.
 SA_AGENTS = ("# Session audit agents\n\n### sa-fixture-code (code) — fixture lens\n\nmandates: cq.C, cq.D\n\n"
              "```\nprompt\n```\n\n### sa-architecture-sweep (sweep) — CONDITIONAL\n\nmandates: architecture-sweep\n"
@@ -79,23 +77,6 @@ def load_module(path: Path):
             sys.path.remove(str(TOOLS))
         _MODULES[key] = module
     return _MODULES[key]
-
-
-def section_text(text: str, heading: str) -> str:
-    """Independent re-statement of the rule-text slice: heading line to the next heading of the same or higher level."""
-    lines = text.splitlines()
-    for start, line in enumerate(lines):
-        match = re.match(r"^(#+)\s+(.*)$", line)
-        if match and match.group(2).strip().startswith(heading):
-            level = len(match.group(1))
-            end = len(lines)
-            for index in range(start + 1, len(lines)):
-                other = re.match(r"^(#+)\s", lines[index])
-                if other and len(other.group(1)) <= level:
-                    end = index
-                    break
-            return "\n".join(lines[start:end]).rstrip("\n")
-    raise AssertionError("no heading " + heading)
 
 
 def setUpModule():
@@ -324,7 +305,6 @@ class Fixture(unittest.TestCase):
         self.repo.mkdir()
         self.claude = self.root / "claude"
         self.ledger = self.root / "logs" / "review_ledger.jsonl"
-        self.escape_log = self.root / "escape_log.jsonl"
         self._plant_claude()
         self.r = Repo(self.repo)
         self._write("f.txt", "base\n")
@@ -349,7 +329,6 @@ class Fixture(unittest.TestCase):
         env = {"GIT_TERMINAL_PROMPT": "0",
                "GIT_CEILING_DIRECTORIES": str(self.root),
                "HARNESS_REVIEW_LEDGER": str(self.ledger), "HARNESS_REVIEW_CLAUDE_DIR": str(self.claude),
-               "HARNESS_ESCAPE_LOG": str(self.escape_log),
                "HARNESS_REVIEW_SESSIONS": str(self.root / "sessions"),
                "CLAUDE_CONFIG_DIR": str(self.root / "config")}
         if getattr(self, "registry", None):
@@ -414,7 +393,7 @@ class Fixture(unittest.TestCase):
         saved = dict(os.environ)
         cwd = os.getcwd()
         out, err = io.StringIO(), io.StringIO()
-        for name in ("CLAUDE_CODE_SESSION_ID", "HARNESS_REVIEW_CANDIDATE_KEYS", "HARNESS_ESCAPE_LOG_TOOL"):
+        for name in ("CLAUDE_CODE_SESSION_ID", "HARNESS_REVIEW_CANDIDATE_KEYS"):
             os.environ.pop(name, None)
         os.environ.update(dict(self.env(), **(extra_env or {})))
         os.chdir(self.repo)
@@ -467,20 +446,10 @@ class LedgerFixture(Fixture):
     def reset_ledger(self):
         self.ledger.unlink(missing_ok=True)
 
-    def rule_hash(self, key):
-        spec = CATALOG[key]
-        rel, _, heading = spec["home"].partition("#")
-        text = (self.claude / rel).read_text(encoding="utf-8")
-        section = section_text(text, heading) if heading else text.rstrip("\n")
-        digest = hashlib.sha256(section.encode("utf-8"))
-        for rel in DOCTRINE.get(key, []):
-            digest.update(b"\0" + (self.claude / rel).read_bytes())
-        return "sha256:" + digest.hexdigest()
-
     def row(self, mandate="cq.C", **over):
         fields = dict(head=self.head(), files={"src/a.cs": self.blob("src/a.cs")})
         fields.update(over)
-        return ledger_row(mandate, self.rule_hash(mandate), **fields)
+        return ledger_row(mandate, **fields)
 
     def plant_rows(self, *rows, raw=()):
         lines = [json.dumps(r) for r in rows] + list(raw)
@@ -595,25 +564,6 @@ class CoverageClauseTests(LedgerFixture):
         result = self.uncovered()
         self.assertEqual(self.pairs(result), [])
         self.assertIn("1 corrupt", result.stderr.decode())
-
-    def test_clause1_rule_text_edit_drops_coverage_and_other_sections_do_not(self):
-        self.plant_rows(self.row())
-        design = self.claude / "commands/checklists/code_quality.md"
-        text = design.read_text(encoding="utf-8")
-        design.write_text(text.replace("- d1", "- d1 edited"), encoding="utf-8")
-        self.assertEqual(self.pairs(self.uncovered()), [], "an edit under Design must not drop cq.C")
-        design.write_text(text.replace("- c1", "- c1 edited"), encoding="utf-8")
-        self.assertEqual(self.pairs(self.uncovered()), [self.pair()])
-
-    def test_clause1_an_edit_to_a_file_the_mandates_lens_preloads_drops_coverage(self):
-        self.plant_rows(self.row("cq.D"))
-        self.assertEqual(self.pairs(self.uncovered(mandates="cq.D")), [])
-        (self.claude / "rules/design_litmus.md").write_text("litmus two\n", encoding="utf-8")
-        self.assertEqual(self.pairs(self.uncovered(mandates="cq.D")), [self.pair("cq.D")])
-
-    def _edit_cq_c_rule(self):
-        design = self.claude / "commands/checklists/code_quality.md"
-        design.write_text(design.read_text(encoding="utf-8").replace("- c1", "- c1 edited"), encoding="utf-8")
 
     def test_clause2_outcomes_that_do_not_cover(self):
         for outcome in ("incomplete", "not-reached", "blocked", "failed", "bogus"):
@@ -878,19 +828,6 @@ class KeysTests(LedgerFixture):
         keys = self.run_tool("keys").stdout.decode().split()
         self.assertIn("architecture-sweep", keys)
         self.assertIn("cq.C", keys)
-        self.assertIsNotNone(self.module().rule_hash("architecture-sweep", self.claude))
-
-    def test_rule_hash_changes_with_its_section_only(self):
-        mod = self.module()
-        before = mod.rule_hash("cq.C", self.claude)
-        self.assertEqual(before, self.rule_hash("cq.C"))
-        other = self.claude / "commands/checklists/code_quality.md"
-        original = other.read_text(encoding="utf-8")
-        other.write_text(original.replace("- d1", "- d1 x"), encoding="utf-8")
-        self.assertEqual(mod.rule_hash("cq.C", self.claude), before)
-        other.write_text(original.replace("- c1", "- c1 x"), encoding="utf-8")
-        self.assertNotEqual(mod.rule_hash("cq.C", self.claude), before)
-        self.assertEqual(mod.rule_hash("cq.C", self.claude), self.rule_hash("cq.C"))
 
     def check(self, lens_sets, catalog=None):
         return self.module().check_keys(catalog or CATALOG, self.claude, lens_sets)
@@ -920,26 +857,14 @@ class KeysTests(LedgerFixture):
         problems = self.check({"review": [("seat-a", ["cq.X"])]}, catalog=catalog)
         self.assertTrue(any("cq.X" in p and "preload" in p for p in problems), problems)
 
-    def test_a_mandates_doctrine_is_every_file_its_declaring_lenses_preload(self):
-        self.assertEqual(self.module().mandate_doctrine(self.claude), DOCTRINE)
-        agents = self.claude / "commands/agents"
-        (agents / "session_audit_agents.md").write_text(
-            "# SA\n\n### sa-fixture — x\n\nmandates: cq.D, cq.C\npreload: commands/pr_ready.md\n\n```\np\n```\n",
-            encoding="utf-8")
-        self.assertEqual(self.module().mandate_doctrine(self.claude),
-                         {"cq.C": ["commands/pr_ready.md"], "cq.D": ["commands/pr_ready.md", "rules/design_litmus.md"]})
-
-    def test_the_production_catalog_derives_doctrine_for_the_architecture_sweep_and_every_file_resolves(self):
+    def test_every_home_of_the_production_catalog_resolves(self):
         mod = self.module()
         live = TOOLS.parent
         if "architecture-sweep" not in mod.load_catalog(live):
             self.skipTest("the coding layer's review mandates are not installed")
-        doctrine = mod.mandate_doctrine(live)
-        self.assertIn("skills/architecture_philosophy/SKILL.md", doctrine.get("architecture-sweep", []))
         catalog = mod.load_catalog(live)
         self.assertTrue(catalog)
-        self.assertFalse([key for key, spec in catalog.items() if "cites" in spec])
-        self.assertEqual([p for p in mod.check_keys(catalog, live, {}) if "cites" in p or "preload" in p], [])
+        self.assertEqual(mod.check_keys(catalog, live, {}), [])
 
     def test_check_fails_a_home_that_does_not_resolve(self):
         catalog = dict(CATALOG, **{"cq.X": {"home": "commands/nowhere.md#Heading", "interaction": False}})
@@ -1179,22 +1104,20 @@ class WorktreeBlobTests(unittest.TestCase):
     def test_a_main_rooted_key_finds_the_row_a_worktree_subject_recorded(self):
         module = load_module(TOOL)
         key = ".claude/worktrees/sub/f.cs"
-        row = {"mandate": "cq.C", "outcome": "clean", "ruleHash": "r", "files": {"f.cs": self.blob}}
-        with patch.object(module, "rule_hash", return_value="r"):
-            ledger = module.Ledger([row], {"cq.C": {"interaction": False}})
-            self.assertIs(ledger.covered("cq.C", key, self.blob), row)
-            self.assertIsNone(ledger.covered("cq.C", key, "0" * 40))
-            self.assertIsNone(ledger.covered("cq.C", ".claude/worktrees/sub/other.cs", self.blob))
+        row = {"mandate": "cq.C", "outcome": "clean", "files": {"f.cs": self.blob}}
+        ledger = module.Ledger([row], {"cq.C": {"interaction": False}})
+        self.assertIs(ledger.covered("cq.C", key, self.blob), row)
+        self.assertIsNone(ledger.covered("cq.C", key, "0" * 40))
+        self.assertIsNone(ledger.covered("cq.C", ".claude/worktrees/sub/other.cs", self.blob))
 
     def test_a_row_stores_a_main_rooted_worktree_path_without_its_prefix(self):
         module = load_module(TOOL)
         key = ".claude/worktrees/sub/f.cs"
-        row = module._row({}, "cq.C", "r", "clean", {key: self.blob, "a.txt": "b" * 40}, 2)
+        row = module._row({}, "cq.C", "clean", {key: self.blob, "a.txt": "b" * 40}, 2)
         self.assertEqual(row["files"], {"f.cs": self.blob, "a.txt": "b" * 40})
         self.assertEqual(row["unread"], 0)
-        with patch.object(module, "rule_hash", return_value="r"):
-            ledger = module.Ledger([row], {"cq.C": {"interaction": False}})
-            self.assertIs(ledger.covered("cq.C", key, self.blob), row)
+        ledger = module.Ledger([row], {"cq.C": {"interaction": False}})
+        self.assertIs(ledger.covered("cq.C", key, self.blob), row)
 
     def test_worktree_split_names_the_worktree_root_and_the_rest_of_a_main_rooted_path(self):
         module = load_module(TOOL)
@@ -1348,7 +1271,7 @@ class PlantedReadParityTests(LedgerFixture):
 
 class LedgerRedesignTests(RecordBase):
     """The review ledger's whole coverage rule: a pair (one mandate on one file) is covered when some row has that
-    mandate, those exact file bytes, the rule text in force and a covering outcome; and the rows that make it so."""
+    mandate, those exact file bytes and a covering outcome; and the rows that make it so."""
     HAIKU = "claude-haiku-5-5"
     OPUS = "claude-opus-5-5"
 
@@ -1465,20 +1388,20 @@ class LedgerRedesignTests(RecordBase):
         self.assertEqual(stale.returncode, 2, stale.stderr.decode())
         self.assertEqual(len(self.rows()), written)
 
-    def test_r11_an_unreadable_escape_log_leaves_coverage_standing(self):
-        self.plant_rows(self.row())
-        self.escape_log.write_text("{not json\n", encoding="utf-8")
-        self.assertEqual(self.pairs(self.uncovered_plain()), [])
-
     def test_an_edited_file_is_owed(self):
         old = self.blob("src/a.cs")
         self.plant_rows(self.row())
         self._write("src/a.cs", "edited\n")
         self.assertEqual(self.pairs(self.uncovered_plain()), [self.pair() + "\tafter:" + old])
 
-    def test_a_changed_rule_text_is_owed(self):
-        self.plant_rows(self.row(ruleHash="sha256:" + "0" * 64))
-        self.assertEqual(self.pairs(self.uncovered_plain()), [self.pair()])
+    def test_a_review_still_covers_after_an_edit_to_the_mandates_rule_text(self):
+        result = self.record_seat(self.seat_return(["Read:src/a.cs"]), ["src/a.cs"])
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        home = self.claude / "commands/checklists/code_quality.md"
+        old = home.read_text(encoding="utf-8")
+        self.assertIn("- c1", old)
+        home.write_text(old.replace("- c1", "- c1 reworded"), encoding="utf-8")
+        self.assertEqual(self.pairs(self.uncovered_plain()), [])
 
     def test_a_corrupt_ledger_line_is_skipped_and_never_covers(self):
         self.plant_rows(self.row(reviewer="inline:check"), raw=["{broken"])
@@ -1494,7 +1417,7 @@ class LedgerRedesignTests(RecordBase):
     def test_a_row_in_the_pre_redesign_shape_still_covers(self):
         fixture = json.loads((Path(__file__).resolve().parent / "fixtures" / "review_ledger_old_row.json")
                              .read_text(encoding="utf-8"))
-        row = dict(fixture, head=self.head(), mergeBase=self.head(), mandate="cq.C", ruleHash=self.rule_hash("cq.C"),
+        row = dict(fixture, head=self.head(), mergeBase=self.head(), mandate="cq.C",
                    seatMandates=["cq.C"], files={"src/a.cs": self.blob("src/a.cs")}, id="review:pc-seat:cq.C")
         self.plant_rows(row)
         self.assertEqual(self.pairs(self.uncovered_plain()), [])

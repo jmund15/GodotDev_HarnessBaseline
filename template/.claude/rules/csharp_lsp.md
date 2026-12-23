@@ -13,8 +13,6 @@ Type-aware C# navigation, loaded when Claude reads `.cs` files; local only — d
 
 **If LSP returns empty, correct the `filePath`/position and retry.** Fall back to Grep only when the symbol does not resolve.
 
-Probed: `reference/rules/csharp_lsp_examples.md` §Runtime probe (csharp-ls 0.28.0).
-
 ## Schema
 
 Every operation requires `filePath`, `line` and `character`. `filePath` routes the call to the C# server by extension and, for position operations, names the file the position is in; it is never `"."` (`Path is not a file`). `workspaceSymbol` also takes `query`: it returns the symbols whose names contain it, each at its declaration line, with any real `.cs` file as `filePath`.
@@ -32,7 +30,7 @@ Call shapes for each step: `reference/rules/csharp_lsp_examples.md` §Anchor-the
 
 - **Empty result:** `findReferences` answering "No references found" on a symbol with obvious callers, confirmed by `hover` answering "the cursor is not on a symbol", means the position is on whitespace.
 - **Wrong symbol:** an adjacent token (return type, parameter type, `(`, `{`) can return another symbol's references in an identical output shape. Suspect a column offset before trusting a suspiciously large or topology-wrong caller list.
-- **Fix:** find the exact identifier line and column with a single-file signature Grep, then call `findReferences` there. That Grep is legitimate because the LSP call follows it. Grep and call shape, and the probe results: `reference/rules/csharp_lsp_examples.md` §Line-precision anchor and §Coordinate-trap probe results.
+- **Fix:** find the exact identifier line and column with a single-file signature Grep, then call `findReferences` there. That Grep is legitimate because the LSP call follows it. Grep and call shape: `reference/rules/csharp_lsp_examples.md` §Line-precision anchor.
 
 ## Legitimate Grep on `.cs`
 
@@ -40,7 +38,7 @@ Multi-pattern alternation (`Foo\|Bar\|Baz`), token soup LSP can't disambiguate (
 
 **Verified-unique-name carve-out:** for a single PascalCase identifier you have explicitly verified is unique — no overloads, no other class defining it, no common-verb prefix like `Apply`/`Update`/`Process`/`Get`/`Set`/`Init` — `Grep("FooBar", glob="*.cs")` returns the same set as `LSP findReferences` and saves the coordinate-trap overhead.
 
-**Uniqueness must be verified to invoke it:** the user explicitly asserts uniqueness, OR you verified it via `Grep("class FooBar\b" -g "*.cs")` returning exactly one declaration site. Otherwise default to anchor-then-navigate. The carve-out trades one LSP call for the risk of silently missing indirect callers (delegate references, reflection, generic-arg usages) — take that trade only when it is consciously made. Why uniqueness must be verified rather than assumed: `reference/rules/csharp_lsp_examples.md` §Why the carve-out demands verification.
+**Uniqueness must be verified to invoke it:** the user explicitly asserts uniqueness, OR you verified it via `Grep("class FooBar\b" -g "*.cs")` returning exactly one declaration site. Otherwise default to anchor-then-navigate. The carve-out trades one LSP call for the risk of silently missing indirect callers (delegate references, reflection, generic-arg usages) — take that trade only when it is consciously made.
 
 ## Diagnostics
 

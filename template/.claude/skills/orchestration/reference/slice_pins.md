@@ -1,5 +1,5 @@
 ---
-decision: A slice's row and effort pin, and the `pick` and `spec` fields that record why
+decision: A slice's row and effort pin, the `pick` and `spec` fields that record why, and how many jobs a job set over disjoint units takes
 reach:
   - artifact: slice-rows
 ---
@@ -15,3 +15,7 @@ Record that reading on the call itself — `pick` (`cell|room|owner|default`) an
 - Owner decisions and undecided seams are never an executor's ambiguity: they halt (halt rules H1, H3).
 - A plan's or brief's class label is an input: re-apply this test to each slice's test intent.
 - **A job takes the pin of its least-scored slice:** an unscored slice that can gain a check (a hand-labeled sample) gets that step first, and one that cannot becomes its own job.
+
+## Context bound
+
+Size an executor or sweep job over disjoint units to the fewest agents, and split at a natural boundary where one agent's growing context would cost more than another's startup (its first-turn input plus re-reads). A long run's cache reads grow with the square of its length. The bound is a split estimate, never a turn cap; plan drafts and single-author design work are exempt from the split, never from the compaction-point fit (`reference/model_ladder_evidence.md` Compaction). Compare each split with a contained unsplit job on complete-task cost and quality.

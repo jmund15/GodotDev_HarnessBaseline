@@ -3,13 +3,13 @@
 directory before collecting.
 
 `find_session_dir(session_id)` exists for exactly this, but `main()` passed the raw id string to
-`collect()` / `pending_report()`, which treat it as a directory path. Every `--session <id>` run
-therefore printed "No Workflow runs found" or "unrated dispatches: 0" for a session that had
+`collect()` / the rating path, which treat it as a directory path. Every `--session <id>` run
+therefore printed "No Workflow runs found" for a session that had
 dispatched work: missing data read as a clean no-op. Observed 2026-09-14 on a session with 13
 workflow runs and 62 agents.
 
 Each case builds a throwaway ~/.claude/projects tree (HOME/USERPROFILE redirected) holding one
-workflow run with one unrated agent, then calls the CLI entry point `main()` in process (one case
+workflow run with one agent, then calls the CLI entry point `main()` in process (one case
 spawns the real CLI to prove the command line).
 
     python3 .claude/tests/test_orchestration_metrics_session_id.py
@@ -36,6 +36,10 @@ SID_AMBIG = "0a1b2c3d-ffff-4a6b-8c7d-ambiguous-proof"
 LABEL = "session-id-proof:lane"
 
 
+def rating(label=None):
+    return ("--rate", label or LABEL, "defects", "--note", "n")
+
+
 class _Capture(io.StringIO):
     """A stdout capture that accepts the encoding reconfigure a tool module prints through."""
 
@@ -43,7 +47,7 @@ class _Capture(io.StringIO):
         pass
 
 
-def build_session(home, sid, label, with_uncaptured_launch=False):
+def build_session(home, sid, label):
     session = os.path.join(home, ".claude", "projects", "C--proof-project", sid)
     os.makedirs(os.path.join(session, "workflows"))
     os.makedirs(os.path.join(session, "subagents", "workflows", "wf_proof-001"))
@@ -53,24 +57,12 @@ def build_session(home, sid, label, with_uncaptured_launch=False):
                                  "model": "claude-sonnet-5", "state": "done"}]}
     with open(os.path.join(session, "workflows", "wf_proof-001.json"), "w", encoding="utf-8") as fh:
         json.dump(run, fh)
-    rows = []
-    if with_uncaptured_launch:
-        rows.append({
-            "type": "assistant", "cwd": home,
-            "message": {"role": "assistant", "content": [{
-                "type": "tool_use", "name": "Bash",
-                "input": {"command": "python3 .claude/tools/sidecar_fanout.py uncaptured/jobs.json"},
-            }]},
-        })
-    with open(os.path.join(home, ".claude", "projects", "C--proof-project", sid + ".jsonl"), "w",
-              encoding="utf-8") as fh:
-        for row in rows:
-            fh.write(json.dumps(row) + "\n")
+    open(os.path.join(home, ".claude", "projects", "C--proof-project", sid + ".jsonl"), "w").close()
     return session
 
 
 def build_home(home):
-    session = build_session(home, SID, LABEL, with_uncaptured_launch=True)
+    session = build_session(home, SID, LABEL)
     build_session(home, SID_AMBIG, "session-id-proof:ambiguous")
     return session
 
@@ -89,13 +81,11 @@ def run_cli(home, *args, cwd=None, config_dir=None, spawn=False):
         env["CLAUDE_CONFIG_DIR"] = config_dir
     if spawn:
         r = subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, env=env,
-                           cwd=cwd, encoding="utf-8", errors="replace", timeout=120)
+                           cwd=cwd, encoding="utf-8", errors="replace")
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     paths = {
         "_PROJECT_DIR": home,
         "ARCHIVE": os.path.join(home, ".claude", "orchestration_metrics.jsonl"),
-        "PENDING_VERDICTS": os.path.join(home, ".claude", "orchestration_verdicts.json"),
-        "LEGACY_PENDING_VERDICTS": os.path.join(home, ".claude", "scratch", "orchestration_verdicts.json"),
         "SIDECAR_LEDGER": os.path.join(home, ".claude", "sidecar_ledger.jsonl"),
         "AI_WORKER_LEDGER": os.path.join(home, ".claude", "ai_worker_calls.jsonl"),
     }
@@ -130,12 +120,11 @@ class SessionIdResolutionTests(unittest.TestCase):
         self.home = self.tmp.name
         self.session = build_home(self.home)
 
-    def test_pending_with_a_session_id_counts_its_unrated_agent(self):
-        rc, out = run_cli(self.home, "--pending", "--session", SID)
+    def test_a_session_id_finds_its_agent(self):
+        rc, out = run_cli(self.home, *rating(), "--session", SID)
         self.assertEqual(0, rc, out)
         self.assertNotIn("Traceback", out, out)
-        self.assertIn("unrated dispatches: 1", out, out)
-        self.assertIn(LABEL, out, out)
+        self.assertIn("rated wf_proof-001:" + LABEL, out, out)
 
     def test_a_session_under_claude_config_dir_is_found(self):
         # A second account's sessions live under CLAUDE_CONFIG_DIR, not ~/.claude.
@@ -143,29 +132,18 @@ class SessionIdResolutionTests(unittest.TestCase):
         cfg_home = os.path.join(self.home, "cfg-home")
         build_session(cfg_home, "0a1b2c3d-cfgd-4a6b-8c7d-config-dir-proof", "config-dir-proof:lane")
         os.makedirs(other)
-        rc, out = run_cli(other, "--pending", "--session", "0a1b2c3d-cfgd-4a6b-8c7d-config-dir-proof",
+        rc, out = run_cli(other, *rating("config-dir-proof:lane"), "--session", "0a1b2c3d-cfgd-4a6b-8c7d-config-dir-proof",
                           config_dir=os.path.join(cfg_home, ".claude"))
         self.assertEqual(0, rc, out)
         self.assertNotIn("Traceback", out, out)
         self.assertIn("config-dir-proof:lane", out, out)
 
     def test_the_cli_process_with_a_session_id_finds_its_runs(self):
-        rc, out = run_cli(self.home, "--pending", "--session", SID, spawn=True)
+        rc, out = run_cli(self.home, *rating(), "--session", SID, spawn=True)
         self.assertEqual(0, rc, out)
         self.assertNotIn("Traceback", out, out)
         self.assertNotIn("No Workflow runs found", out, out)
         self.assertIn(LABEL, out, out)
-
-    def test_pending_names_a_label_at_run_id_verdict_key(self):
-        with open(os.path.join(self.home, ".claude", "orchestration_verdicts.json"), "w",
-                  encoding="utf-8") as fh:
-            json.dump({LABEL + "@wf_proof-001": "clean"}, fh)
-        rc, out = run_cli(self.home, "--pending", "--session", SID)
-        self.assertEqual(0, rc, out)
-        self.assertNotIn("Traceback", out, out)
-        self.assertIn("unrated dispatches: 1", out, out)
-        self.assertIn('"%s@wf_proof-001"' % LABEL, out, out)
-        self.assertIn("wf_proof-001:" + LABEL, out, out)
 
     def test_a_session_removed_between_its_check_and_its_stat_is_skipped(self):
         spec = importlib.util.spec_from_file_location("orchestration_metrics_race", TOOL)
@@ -189,48 +167,31 @@ class SessionIdResolutionTests(unittest.TestCase):
         self.assertEqual(os.path.join(projects, SID), got)
 
     def test_existing_absolute_and_relative_session_directories_are_accepted(self):
-        rc, out = run_cli(self.home, "--pending", "--session", self.session)
+        rc, out = run_cli(self.home, *rating(), "--session", self.session)
         self.assertEqual(0, rc, out)
         self.assertNotIn("Traceback", out, out)
         self.assertIn(LABEL, out, out)
 
         relative = os.path.relpath(self.session, self.home)
-        rc, out = run_cli(self.home, "--pending", "--session", relative, cwd=self.home)
+        rc, out = run_cli(self.home, *rating(), "--session", relative, cwd=self.home)
         self.assertEqual(0, rc, out)
         self.assertNotIn("Traceback", out, out)
         self.assertIn(LABEL, out, out)
 
     def test_a_unique_session_id_prefix_is_accepted(self):
-        rc, out = run_cli(self.home, "--pending", "--session", SID[:12])
+        rc, out = run_cli(self.home, *rating(), "--session", SID[:12])
         self.assertEqual(0, rc, out)
         self.assertNotIn("Traceback", out, out)
         self.assertIn(LABEL, out, out)
 
     def test_an_ambiguous_session_id_prefix_resolves_to_nothing(self):
-        rc, out = run_cli(self.home, "--pending", "--session", SID[:8])
+        rc, out = run_cli(self.home, *rating(), "--session", SID[:8])
         self.assertEqual(1, rc, out)
         self.assertNotIn("Traceback", out, out)
         self.assertIn("Could not locate a session directory", out, out)
-
-    def test_manifest_rejects_an_unresolved_explicit_session(self):
-        seed = os.path.join(self.home, "seed.json")
-        output = os.path.join(self.home, "manifest.json")
-        records = os.path.join(self.home, "records")
-        os.makedirs(records)
-        with open(seed, "w", encoding="utf-8") as fh:
-            json.dump({"jobs": [{"label": "manifest-sidecar"}]}, fh)
-        with open(os.path.join(records, "manifest.record.json"), "w", encoding="utf-8") as fh:
-            json.dump({"label": "manifest-sidecar", "exitCode": 0}, fh)
-        rc, out = run_cli(
-            self.home, "--manifest-seed", seed, "--manifest-out", output,
-            "--sidecar-record-dir", records, "--session", "no-such-session")
-        self.assertEqual(1, rc, out)
-        self.assertNotIn("Traceback", out, out)
-        self.assertIn("Could not locate a session directory", out, out)
-        self.assertFalse(os.path.exists(output), out)
 
     def test_an_unknown_session_id_says_so(self):
-        rc, out = run_cli(self.home, "--pending", "--session", "no-such-session")
+        rc, out = run_cli(self.home, *rating(), "--session", "no-such-session")
         self.assertEqual(1, rc, out)
         self.assertNotIn("Traceback", out, out)
         self.assertIn("Could not locate a session directory", out, out)

@@ -7,7 +7,11 @@ Engine and language-server steps live in the step modules `session_context_loade
 `session_context_loader_csharp.py`, loaded through `_optional_hooks`; each module's docstring lists
 its hooks. This file runs the generic steps, and calls a hook only when its module is installed.
 
-On every session start:
+A local delegate (a launcher child or a `claude -p` child on this machine) gets a short context and nothing else:
+whoever launched it prepared its checkout, and a sidecar's health check runs in its own launcher, which refuses with
+its reason. It prints the step modules' env lines, the document roots and any step fault.
+
+Every other session (the owner, or a cloud delegate) runs the steps below:
 1. Detects if running in a git worktree or cloud environment
 2. Initializes empty submodules; reports and preserves existing divergent checkouts
 3. Injects git context (branch, commits, submodule status)
@@ -24,21 +28,16 @@ The whole text goes to `.claude/scratch/session_context_full.md`, and a last lin
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 import sys
 import time
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
-import adaptation  # noqa: E402
 import _optional_hooks
 import _git_run
-import _msys
 from _bounded_run import run_bounded
 from _checkout_root import linked_main_root
 from _claude_scope import is_cloud
@@ -260,102 +259,6 @@ def setup_submodule(root: Path) -> str:
     return "FIXED (" + done + ")"
 
 
-def sidecar_launchers(registry, seat: str):
-    """One available model alias per plan other than the session's `seat` plan, even when launchers
-    share a script. A plan (`planOf`) probes one of its route's rows through its own launcher; a
-    plan whose own status is unavailable is not listed."""
-    models = registry.available_models()
-    route_of = getattr(registry, "route_of", lambda name: name)
-    launchers = []
-    for transport in registry.transports():
-        if transport == seat:
-            continue
-        config = registry.transport_meta(transport) or {}
-        if (config.get("status") or {}).get("state") == "unavailable":
-            continue
-        route = route_of(transport)
-        rows = [m for m in models if m.get("transport") == route and m.get("alias")]
-        if not rows:
-            continue
-        launcher = config.get("launcher")
-        if launcher:
-            rows.sort(key=lambda m: (m.get("lifecycle") != "current", not bool(m.get("roles")),
-                                     m.get("order", 9999)))
-            launchers.append((transport, os.path.basename(launcher), rows[0]["alias"]))
-    return launchers
-
-
-HANDLE_HOARD_FLOOR = 200_000
-
-
-def process_handle_counts():
-    """(pid, image name, handle count) for every process, from one SystemProcessInformation query.
-    [] off Windows; None when the query fails."""
-    if os.name != "nt":
-        return []
-    import ctypes
-    ntdll = ctypes.WinDLL("ntdll")
-    size = 1 << 20
-    while True:
-        buf = ctypes.create_string_buffer(size)
-        needed = ctypes.c_ulong()
-        status = ntdll.NtQuerySystemInformation(5, buf, size, ctypes.byref(needed)) & 0xFFFFFFFF
-        if status == 0xC0000004 and size < 1 << 28:
-            size = max(size * 2, needed.value + (1 << 16))
-            continue
-        if status:
-            return None
-        break
-    raw, rows, offset = buf.raw, [], 0
-    while True:
-        field = lambda at, width: int.from_bytes(raw[offset + at:offset + at + width], "little")
-        name_ptr = field(64, 8)
-        name = ctypes.wstring_at(name_ptr, field(56, 2) // 2) if name_ptr else "System Idle Process"
-        rows.append((field(80, 8), name, field(96, 4)))
-        if not field(0, 4):
-            return rows
-        offset += field(0, 4)
-
-
-def handle_hoarders(rows, floor: int = HANDLE_HOARD_FLOOR) -> str:
-    """Each process holding more than `floor` handles, with its pid and count.
-
-    Handles pin kernel pool that no process's own memory figure shows: the Settings app once held
-    3.56M token handles, 14 GB of paged pool, for 15 days unseen. The floor sits far above the
-    largest healthy holders measured on the workstation (System and services, under 50k)."""
-    if rows is None:
-        return "UNKNOWN (process table unreadable)"
-    return "; ".join(f"{name} pid {pid} holds {count:,} handles"
-                     for pid, name, count in sorted(rows, key=lambda row: -row[2]) if count > floor)
-
-
-def roster_health(root: Path) -> str:
-    """The bench plugin's roster line (`entry.roster_summary`): rosters that stopped writing before a terminal marker.
-
-    A roster in a wait loop and one killed by a reboot leave the same silent log; the pid file separates
-    them (2026-09-11: two rosters died at a reboot and nothing said so for five days). Discovery failure
-    stays UNKNOWN: an absent bench logs tree and an unreadable plugin are not a clean one. A project that
-    configures no bench plugin has no rosters to check, so the line is empty."""
-    try:
-        bench = adaptation.plugin_entry(root / ".claude", "bench")
-        return bench.roster_summary() if bench else ""
-    except adaptation.PluginUnreadable as error:
-        return f"UNKNOWN ({error})"
-    except Exception as error:
-        return f"UNKNOWN ({type(error).__name__}: {error})"
-
-
-def ladder_banner(root: Path) -> str:
-    """One line when a board task has cells the model ladder was not swept for, or a ladder row's model version moved since its clauses were audited; empty when current. `main` prints it to an owner session only."""
-    try:
-        bench = adaptation.plugin_entry(root / ".claude", "bench")
-        return bench.ladder_banner() if bench else ""
-    except adaptation.PluginUnreadable as error:
-        return f"ladder: UNKNOWN ({error})"
-    except Exception as error:
-        return f"ladder: UNKNOWN ({type(error).__name__}: {error})"
-
-
 def skill_listing_banner(root: Path, input_data: dict) -> str:
     """One line naming skill-listing entries no file of ours authors and no ruling keeps; empty when none. `main` prints it to an owner session only."""
     transcript = input_data.get("transcript_path")
@@ -368,26 +271,6 @@ def skill_listing_banner(root: Path, input_data: dict) -> str:
     except Exception as error:
         return f"skill-listing: UNKNOWN ({type(error).__name__}: {error})"
 
-
-def sidecar_health(root: Path) -> dict[str, str]:
-    """Only the current registry selects launchers; discovery failure stays unknown. The launchers are
-    checked at once, so the whole block costs one check's deadline, not one per launcher."""
-    try:
-        sys.path.insert(0, os.path.join(root, ".claude", "tools"))
-        import model_registry as registry
-        import _session_transport as transport
-        launchers = sidecar_launchers(registry, transport.session_plan())
-    except Exception as error:
-        return {"sidecar_registry": f"UNKNOWN ({type(error).__name__})"}
-    if not launchers:
-        return {}
-    with ThreadPoolExecutor(max_workers=len(launchers)) as pool:
-        results = list(pool.map(lambda item: verify_sidecar(root, item[1], item[2]), launchers))
-    return {"sidecar-" + name: result for (name, _launcher, _alias), result in zip(launchers, results)}
-
-
-# Matches the dispatch preflight's deadline; live capacity probes inside a check cap at 35 s.
-CHECK_SECONDS = 45
 
 
 def locations_line(root: Path) -> str:
@@ -419,94 +302,6 @@ def locations_line_from(roots: list[str]) -> str:
             + "; ".join("".join(parts[shared:]) for parts in split))
 
 
-_HARNESS_FIX_SUBJECT = re.compile(r"^fix(\([^)]*\))?!?:")
-_HARNESS_ZONE = timezone(timedelta(hours=-6))
-
-
-def harness_fact_line(root: Path, now: datetime | None = None) -> str:
-    """One fact line: harness-only fix commits and the harness-only share of `origin/main` over the last 7
-    committer days, beside the Sep-Oct baseline. A harness-only commit is a non-merge, nonempty commit whose every
-    changed path starts `.claude/`. It prints no threshold and no recommendation. The line is cached for the
-    calendar day under `.claude/.cache/`; an unreadable `origin/main` prints nothing and caches nothing."""
-    try:
-        today = (now or datetime.now(_HARNESS_ZONE)).astimezone(_HARNESS_ZONE).date()
-        cache = root / ".claude" / ".cache" / "harness_fact.json"
-        try:
-            held = json.loads(cache.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            held = {}
-        if isinstance(held, dict) and held.get("day") == today.isoformat() and isinstance(held.get("line"), str):
-            return held["line"]
-        since = (today - timedelta(days=6)).isoformat() + "T00:00:00-06:00"
-        proc = run_bounded(["git", "--no-optional-locks", "log", "origin/main", "--no-merges",
-                            "--since-as-filter=" + since, "--format=@@%s", "--name-only", "--no-renames"],
-                           15, cwd=str(root))
-        if proc.returncode != 0:
-            return ""
-        commits, subject, paths = [], None, []
-        for line in proc.stdout.splitlines() + ["@@"]:
-            if line.startswith("@@"):
-                if subject is not None and paths:
-                    commits.append((subject, paths))
-                subject, paths = line[2:], []
-            elif line.strip():
-                paths.append(line.strip())
-        only = [subject for subject, files in commits if all(p.startswith(".claude/") for p in files)]
-        fixes = sum(1 for subject in only if _HARNESS_FIX_SUBJECT.match(subject))
-        share = round(100 * len(only) / len(commits)) if commits else 0
-        line = (f"harness: {fixes} harness-only fix commits in the last 7 committer days, {share}% harness-only "
-                "(Sep–Oct baseline 237/wk, 78%)")
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps({"day": today.isoformat(), "line": line}), encoding="utf-8")
-        return line
-    except Exception:
-        return ""
-
-
-def verify_sidecar(root: Path, script_name: str = "deepseek_sidecar.sh", alias: str | None = None) -> str:
-    """Probe one named model's availability; do not infer every row from a launcher check.
-
-    Delegates to `<launcher>.sh --check` rather than reimplementing the
-    preconditions, so availability has ONE definition and the hook cannot drift
-    green while real dispatch fails. Invoking through bash is deliberate: bash is
-    itself a precondition, so a missing shell is reported, not masked.
-
-    Exists so budget-pressure routing (orchestration §5b) can pick a
-    provider from a fact already in context, never from a mid-session investigation.
-    """
-    script = root / ".claude" / "scripts" / script_name
-    if not script.exists():
-        return f"UNAVAILABLE ({script_name} not present)"
-    bash = _msys.bash()
-    if not bash:
-        return "UNAVAILABLE (no Git Bash found; sidecar needs a POSIX shell)"
-    try:
-        # Absolute POSIX form: bash strips Windows backslashes, which would make
-        # the probe report UNAVAILABLE on every Windows session — a false negative
-        # that silently routes all delegation back to Anthropic quota.
-        command = [bash, script.resolve().as_posix(), "--check"]
-        if alias:
-            command.extend(("-m", alias))
-        proc = run_bounded(command, CHECK_SECONDS, cwd=str(root))
-    except FileNotFoundError:
-        return "UNAVAILABLE (bash not on PATH)"
-    except OSError as exc:
-        return f"UNKNOWN (--check failed to launch: {exc})"
-    if proc.returncode is None:
-        return "UNKNOWN (--check timed out)"
-    emitted = (proc.stdout or "").strip() or (proc.stderr or "").strip()
-    if not emitted:
-        return f"UNKNOWN (--check exit {proc.returncode}, no output)"
-    lines = [line.strip() for line in emitted.splitlines() if line.strip()]
-    if proc.returncode == 0:
-        result = lines[-1]
-    else:
-        # A refusal's last line is its override hint; the reason is the REFUSING line above it.
-        reason = next((line for line in lines if "REFUSING" in line), None)
-        result = lines[-1] if reason is None or reason == lines[-1] else f"{reason} {lines[-1]}"
-    return f"{alias}: {result}" if alias else result
-
-
 def self_improvement_advisory(root: Path, source: str | None) -> str:
     """`tools/self_improvement_due.py --line`'s output on `source == "startup"` only — empty on
     resume, compact, clear or a missing source, or when nothing is due. The 15 s subprocess
@@ -525,106 +320,6 @@ def self_improvement_advisory(root: Path, source: str | None) -> str:
     except Exception:
         return ""
 
-
-# ---------------------------------------------------------------------------
-# Stray semantic-search index sweep
-# ---------------------------------------------------------------------------
-
-STRAY_SEARCH_INDEX_NAME = ".search-index"
-_SWEEP_GIT_STATUS_TIMEOUT = 5.0
-_SWEEP_LIVE_SIDECAR_SEC = 24 * 3600
-_SWEEP_PATHSPEC = ":(glob)**/" + STRAY_SEARCH_INDEX_NAME + "/**"
-
-
-def _is_git_toplevel(path: Path) -> bool:
-    """A directory carrying its own `.git` (file or dir) is a repo/submodule/worktree root."""
-    try:
-        return (path / ".git").exists()
-    except OSError:
-        return False
-
-
-def find_stray_search_indexes(root: Path) -> list[Path]:
-    """Git-aware discovery: ignored `.search-index/` entries whose parent is NOT a git
-    toplevel. The repo root, a submodule root and a worktree root are kept; only an index
-    built inside an ordinary subdirectory (a subdirectory `searchDir` from before
-    `semantic_search_scope_guard.py`) counts as a stray. Never walks the tree itself.
-
-    `--untracked-files=all` is required: without it git collapses a fully-ignored directory
-    to its nearest untracked ancestor ("!! sub/" instead of "!! sub/.search-index/search.db"),
-    which would hide the `.search-index` segment entirely. The glob pathspec limits the listing to
-    `.search-index` paths, so its size follows the strays rather than every ignored file."""
-    try:
-        result = _git_run.run(["--no-optional-locks", "status", "--ignored", "--untracked-files=all",
-                               "--porcelain", "--", _SWEEP_PATHSPEC],
-                              timeout=_SWEEP_GIT_STATUS_TIMEOUT, cwd=str(root))
-        if result.returncode != 0:
-            return []
-    except Exception:
-        return []
-
-    found = set()
-    for line in result.text.splitlines():
-        if not line.startswith("!! "):
-            continue
-        rel = line[3:].strip().strip('"')
-        parts = Path(rel).parts
-        if STRAY_SEARCH_INDEX_NAME not in parts:
-            continue
-        idx = parts.index(STRAY_SEARCH_INDEX_NAME)
-        found.add(Path(*parts[: idx + 1]))
-
-    strays = []
-    for rel_dir in found:
-        candidate = root / rel_dir
-        parent = candidate.parent
-        if parent.resolve() == root.resolve():
-            continue  # the repo root's own index is never a stray
-        if _is_git_toplevel(parent):
-            continue
-        strays.append(candidate)
-    return strays
-
-
-def _index_recently_open(index_dir: Path, now: float | None = None) -> bool:
-    """SQLite keeps `-wal`/`-shm` beside a database while a connection is open. One modified
-    within a day means a semantic-search server may still use this index; on POSIX an rmtree
-    would unlink it from under that server, so the sweep leaves it for a later session."""
-    now = time.time() if now is None else now
-    for name in ("search.db-wal", "search.db-shm"):
-        try:
-            if now - (index_dir / name).stat().st_mtime < _SWEEP_LIVE_SIDECAR_SEC:
-                return True
-        except OSError:
-            continue
-    return False
-
-
-def sweep_stray_search_indexes(root: Path) -> None:
-    """Best-effort removal of stray `.search-index/` directories left by out-of-scope
-    semantic-search `searchDir` calls (`semantic_search_scope_guard.py` denies new ones;
-    this clears the residue from before that guard shipped). Silent, fail-open: any
-    exception here must never change SessionStart's own output. A locked SQLite file
-    (the semantic-search MCP server holds it open) is an expected outcome, not an error —
-    it is swept on a later session once the server has released it."""
-    try:
-        strays = find_stray_search_indexes(root)
-    except Exception:
-        return
-
-    for candidate in strays:
-        try:
-            if candidate.is_symlink():
-                continue
-            if hasattr(os.path, "isjunction") and os.path.isjunction(str(candidate)):
-                continue
-            if not candidate.is_dir():
-                continue
-            if _index_recently_open(candidate):
-                continue
-            shutil.rmtree(candidate, onerror=lambda _func, _path, _exc_info: None)
-        except Exception:
-            continue
 
 
 # ---------------------------------------------------------------------------
@@ -728,6 +423,21 @@ def cloud_session_blocks(root: Path) -> list[str]:
     return lines
 
 
+def delegate_context(root: Path) -> str:
+    """A local delegate's whole context. Whoever launched it prepared its checkout, so no setup, health or git step
+    runs for it: the step modules' env lines, the document roots and any step fault print."""
+    lines = ["<session-context>"]
+    for block in _step_results("env_lines", root, False):
+        lines.extend(_bulk(block))
+    locations = locations_line(root)
+    if locations:
+        lines.append(locations)
+    if _STEP_FAULTS:
+        lines.extend(["", "Session step modules: FAILED (" + "; ".join(_STEP_FAULTS) + ")"])
+    lines.append("</session-context>")
+    return _within_cap(lines, root)
+
+
 def main():
     try:
         input_data = json.load(sys.stdin)
@@ -735,18 +445,16 @@ def main():
         input_data = {}
 
     source = str(input_data.get("source") or "startup")
+    root = get_project_root()
+    cloud = is_cloud()
     # A delegate executes a brief and holds a grant, not the owner's: the owner's worktree, env and git lines are noise to it,
     # and a line that steers to an owner action or a tool it lacks (a nudge, a rebuild, a /worklog replay) cannot be taken.
-    owner_view = not in_delegate(input_data, os.environ)
-    root = get_project_root()
+    delegate = in_delegate(input_data, os.environ)
+    if delegate and not cloud:
+        print(delegate_context(root))
+        sys.exit(0)
+    owner_view = not delegate
     worktree = is_worktree()
-    cloud = is_cloud()
-
-    # Best-effort, silent — never touches output_lines; see function docstring.
-    try:
-        sweep_stray_search_indexes(root)
-    except Exception:
-        pass
 
     # --- Cloud auto-install (before any other setup) ---
     setup_results = {}
@@ -756,8 +464,7 @@ def main():
     # --- Worktree/cloud setup (runs for ALL sessions, idempotent) ---
     setup_results["submodule"] = setup_submodule(root)
     submodule_ready = setup_results["submodule"] == "OK" or setup_results["submodule"].startswith("FIXED (")
-    for status in _step_results("setup", root, str(input_data.get("source") or "startup"), worktree, cloud,
-                                submodule_ready):
+    for status in _step_results("setup", root, source, worktree, cloud, submodule_ready):
         setup_results.update(status)
 
     # --- Setup stamp (local only) ---
@@ -770,15 +477,6 @@ def main():
     if not cloud:
         for status in _step_results("local_checks", root):
             setup_results.update(status)
-
-    if not cloud:  # sidecars and benchmark rosters live on the workstation only
-        setup_results.update(sidecar_health(root))
-        rosters = roster_health(root)
-        if rosters:
-            setup_results["rosters"] = rosters
-        hoarders = handle_hoarders(process_handle_counts())
-        if hoarders:
-            setup_results["handles"] = hoarders
 
     # --- Git context ---
     branch = get_git_branch()
@@ -810,25 +508,14 @@ def main():
     env_parts = []
     any_fixed = False
     for step, status in (setup_results.items() if owner_view else ()):
-        # A healthy sidecar's probe detail (endpoint, key, credential path) informs no routing choice;
-        # its model and any fact after the detail (a pricing window) do.
-        healthy_sidecar = re.match(r"(\S+): OK \([^)]*\)\s*(.*)$", status) if step.startswith("sidecar-") else None
         if status.startswith("OK"):
             continue
-        elif healthy_sidecar:
-            if healthy_sidecar[2]:
-                env_parts.append(f"{step}: {healthy_sidecar[1]} OK {healthy_sidecar[2]}")
-        else:
-            env_parts.append(f"{step}: {status}")
-            if "FIXED" in status:
-                any_fixed = True
+        env_parts.append(f"{step}: {status}")
+        if "FIXED" in status:
+            any_fixed = True
     if env_parts:
         output_lines.append("")
         output_lines.append("Env: " + " | ".join(env_parts))
-    if owner_view and not cloud:
-        ladder_line = ladder_banner(root)
-        if ladder_line:
-            output_lines.append(ladder_line)
     listing_line = skill_listing_banner(root, input_data) if owner_view else ""
     if listing_line:
         output_lines.append(listing_line)
@@ -840,10 +527,6 @@ def main():
     locations = locations_line(root)
     if locations:
         output_lines.append(locations)
-    if owner_view and not cloud:
-        harness_line = harness_fact_line(root)
-        if harness_line:
-            output_lines.append(harness_line)
 
     if any_fixed:
         output_lines.append("  Auto-fixed the items marked FIXED; see remaining statuses above.")
@@ -868,26 +551,6 @@ def main():
         output_lines.extend(_bulk(lines))
 
     output_lines.append("</session-context>")
-
-    # Worklog titles mirror — NOT injected. The mirror grows unbounded with the backlog and is
-    # paid by EVERY session, while the question it answers ("does an open item overlap what I am
-    # about to do?") is asked better once, at scope-definition time, by a delegate that reads the
-    # file itself: .claude/workflows/worklog_relevance.js (Anthropic) or
-    # .claude/scripts/worklog_relevance_sidecar.sh (DeepSeek).
-    # Flip to True to restore verbatim injection. A size-tiered domain+count digest was built and
-    # dropped the same day — it was unread middle ground, so it is not kept here as dead code.
-    WORKLOG_INLINE = False
-    worklog_titles_path = root / ".claude" / "worklog-titles.md"
-    if WORKLOG_INLINE and worklog_titles_path.exists():
-        try:
-            worklog_content = worklog_titles_path.read_text(encoding="utf-8").strip()
-            if worklog_content:
-                output_lines.append("")
-                output_lines.append("<worklog-titles>")
-                output_lines.append(worklog_content)
-                output_lines.append("</worklog-titles>")
-        except Exception:
-            pass
 
     for lines in (_step_results("nudge_lines", setup_results, cloud) if owner_view else ()):
         output_lines.extend(_bulk(lines))
@@ -925,13 +588,6 @@ def main():
     if due_line:
         output_lines.append("")
         output_lines.append(due_line)
-
-    # Compaction drops the gotchas a session had loaded. Picking up another session's work is the
-    # /session_digest command's, whose listing reaches every session.
-    if input_data.get("source") == "compact":
-        output_lines.append("")
-        output_lines.append("[compaction] Resumed: search auto-memory (%s) for task-relevant gotchas."
-                            % ("Grep over .claude/auto-memory/" if cloud else "semantic-search"))
 
     if _STEP_FAULTS:
         output_lines.extend(["", "Session step modules: FAILED (" + "; ".join(_STEP_FAULTS) + ")"])

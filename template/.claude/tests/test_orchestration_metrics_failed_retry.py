@@ -2,7 +2,7 @@
 
 The session is cut from the captured run wf_3193d0a9-1e4 (workflow record and journal, text fields emptied):
 its `workflowProgress` lists an errored first attempt ("agent type 'lane-author' not found", no agentId)
-and the retry that ran, both under label m3-S. `--rate`, `--pending`, the report rows and `--manifest-seed`
+and the retry that ran, both under label m3-S. `--rate`, the report rows and the job manifest
 must each see one row; a label whose only attempt failed stays one failed dispatch.
 
     python3 .claude/tests/test_orchestration_metrics_failed_retry.py
@@ -34,8 +34,6 @@ class FailedRetry(unittest.TestCase):
         os.makedirs(os.path.join(self.root, "tasks"))
         os.environ["HARNESS_TASK_RECORD_DIR"] = os.path.join(self.root, "tasks")
         os.environ["HARNESS_REVIEW_LEDGER"] = os.path.join(self.root, "review_ledger.jsonl")
-        om.PENDING_VERDICTS = os.path.join(self.root, "orchestration_verdicts.json")
-        om.LEGACY_PENDING_VERDICTS = os.path.join(self.root, "legacy_verdicts.json")
         om.ARCHIVE = os.path.join(self.root, "orchestration_metrics.jsonl")
 
     def tearDown(self):
@@ -61,18 +59,18 @@ class FailedRetry(unittest.TestCase):
         self.assertEqual([(e["label"], e["state"], bool(e.get("agentId"))) for e in agents],
                          [(LABEL, "error", False), (LABEL, "done", True)])
 
-    def test_pending_lists_the_label_once(self):
-        remaining = om.pending_detail(self.session, with_sidecar=False)["remaining"]
-        self.assertEqual(remaining, [(RUN, LABEL)])
+    def dispatches(self):
+        return [(r["run"], r["label"]) for r in om.session_dispatches(self.session, with_sidecar=False)[0]]
+
+    def test_the_session_names_the_label_once(self):
+        self.assertEqual(self.dispatches(), [(RUN, LABEL)])
 
     def test_rate_accepts_the_label(self):
         rc, text = self.run_quiet(om.rate, self.session, LABEL, "clean", effort="high", with_sidecar=False)
         self.assertEqual(rc, 0, text)
         self.assertNotIn("REFUSED", text)
-        with open(om.PENDING_VERDICTS, encoding="utf-8") as handle:
-            stored = json.load(handle)["%s:%s" % (RUN, LABEL)]
-        outcome = stored.get("outcome") if isinstance(stored, dict) else stored[0] if isinstance(stored, list) else stored
-        self.assertEqual(outcome, "clean", stored)
+        rows = [r for r in om._archive_records() if r.get("label") == LABEL]
+        self.assertEqual([(r["outcome"], r["agent_id"]) for r in rows], [("clean", "ac11a8499168f476d")])
 
     def test_rate_batch_accepts_the_exact_key(self):
         rc, text = self.run_quiet(om.rate_batch, self.session,
@@ -95,7 +93,7 @@ class FailedRetry(unittest.TestCase):
         self.drop_retry()
         rows = [r for r in om.collect(self.session) if r["label"] == LABEL]
         self.assertEqual([r["state"] for r in rows], ["error"])
-        self.assertEqual(om.pending_detail(self.session, with_sidecar=False)["remaining"], [(RUN, LABEL)])
+        self.assertEqual(self.dispatches(), [(RUN, LABEL)])
 
 
 if __name__ == "__main__":

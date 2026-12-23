@@ -74,7 +74,7 @@ def run_hook(payload, transport=HOST):
     these cases assert what it does with a legal host pin; on a provider seat the vocabulary rule
     denies the host alias first and the effort rule is never reached."""
     out = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True,
-                         text=True, timeout=30, env=hook_env(transport), encoding="utf-8")
+                         text=True, env=hook_env(transport), encoding="utf-8")
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout).get("hookSpecificOutput", {}) if out.stdout.strip() else {}
 
@@ -146,13 +146,6 @@ def test_args_as_json_string_are_parsed():
     p["tool_input"]["args"] = json.dumps({"jobs": [{"label": "s", "kind": "reviewer", "model": PIN, "effort": COLD,
                                                       "schemaFile": REVIEW_SCHEMA_FILE}]})
     assert run_hook(p).get("permissionDecision") == "deny"
-
-
-def test_the_retired_review_engine_is_refused_naming_its_stand_in():
-    h = run_hook(wf(".claude/workflows/review_fanout.js", [{"key": "a", "model": PIN, "effort": WARM, "tier": TIER}]))
-    assert h.get("permissionDecision") == "deny", h
-    reason = h["permissionDecisionReason"]
-    assert "review_fanout" in reason and "lens_briefs.py prepare" in reason, reason
 
 
 def test_model_specific_effort_is_checked_before_dispatch():

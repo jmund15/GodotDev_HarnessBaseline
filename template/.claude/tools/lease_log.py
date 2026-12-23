@@ -11,13 +11,13 @@ Two files, one writer each:
   <temp>/harness-activity/runtime-slots/leases.jsonl     checkout locks and runtime slots: RuntimeSlots.ps1 Add-LeaseRow
 A lease writes a `take` row when it holds and an `end` row when it lets go (`ended`: released, deadline, timeout:<stage>,
 error, held-refused); a take that gives up writes only the `end` row, and a killed holder writes none. Each row carries
-`start` (the wait began), `at` (this event), `wait` (seconds per stage, in order: checkout, lane, runtime for a run;
+`start` (the wait began), `at` (this event), `wait` (seconds per stage, in order: checkout, runtime for a run;
 lane for a lane), `ask` and `got`. A file past CAP_BYTES keeps its newest KEEP_ROWS rows before the next row is added.
 
 Attribution: a run holds its checkout lock from the end of its checkout stage to its end row, a lane or runtime slot
 from its take row to its end row. A lease with no end row ends where the next taker of the same lane, slot or lock
 begins, else at the window's end, and is marked open. A whole-machine lane waiter counts against a lane wait while it
-queues too, since it goes first. A run's lane stage is listed from the lane file only (its broker wrote it).
+queues too, since it goes first.
 """
 import argparse
 import datetime as dt
@@ -35,7 +35,7 @@ from _hook_state import append_jsonl_rotating  # noqa: E402
 # holds the two equal.
 CAP_BYTES = 4_000_000
 KEEP_ROWS = 6000
-STAGES = {'runtime': ('checkout', 'lane', 'runtime'), 'lane': ('lane',)}
+STAGES = {'runtime': ('checkout', 'runtime'), 'lane': ('lane',)}
 
 
 def append(path, row, cap=CAP_BYTES, keep=KEEP_ROWS):
@@ -165,8 +165,6 @@ def attribute(lane_rows, runtime_rows, since, until, min_wait=5.0):
     result = []
     for lease in all_leases:
         for stage, begin, end in _stages(lease):
-            if stage == 'lane' and lease.get('pool') != 'lane':
-                continue
             if end - begin < min_wait or end <= since or begin >= until:
                 continue
             per = {}

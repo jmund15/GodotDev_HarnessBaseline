@@ -88,13 +88,13 @@ Write each seat's brief (its mandate row above, the rubric, and its OLD/NEW or c
 python3 .claude/tools/lens_briefs.py prepare --spec .claude/scratch/pr_ready/spec_<branch>.json --out .claude/scratch/pr_ready/out
 ```
 
-`prepare` launches the panel (`reference/sidecar_dispatch.md` owns the recipe). Issue the `NATIVE` Workflow call it prints for the seats on this session's plan in the same message as the Step 1a call; the `--review-close` call it prints consolidates every seat once they have all ended.
+`prepare` launches the panel and waits for it, so run it with `run_in_background` and `timeout` 7200000 (`reference/sidecar_dispatch.md` owns the recipe). Issue the `NATIVE` Workflow call it prints for the seats on this session's plan in the same message as the Step 1a call; the `--review-close` call it prints consolidates every seat once they have all ended.
 
 Every lens runs `git diff`/`git grep` itself. Resolve all five lenses' pins through `orchestration` §5; each `<resolved effort>` is the chosen row's review effort (ladder §Role guidance). Send OLD+NEW *signature lines* only, never whole methods — `parity` already owns method bodies, and duplicating them here walks back into the generation-fidelity envelope. `api-consume` is line-precision work — demand verbatim file:line.
 
 ## Step 2: Present findings by weight
 
-`review.json` holds the deduped, sorted findings; merge in the standalone `parity` Agent()'s findings, the Claude-side critical candidates, and the verdicts of the project steps. Treat every critical finding as a candidate Claude verifies, not final truth.
+`review.json` holds the deduped, sorted findings; merge in the `parity` job's findings (Step 1a), the Claude-side critical candidates, and the verdicts of the project steps. Treat every critical finding as a candidate Claude verifies, not final truth.
 
 **Re-run every UNREACHED probe before presenting it.** Take the `git grep` the finding quoted, run it Claude-side, and let the result set the tier: still empty → critical; returns a production hit → clear `critical` and set `minRigor` thorough, naming the reacher the lens missed; no probe stated, or it does not run → a coverage gap, open at every rigor, saying which. Never promote an UNREACHED on the lens's word alone — the whole finding rests on an absence, and an absence one intermittent `Grep` produced is not evidence.
 

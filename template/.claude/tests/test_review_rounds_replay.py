@@ -33,7 +33,6 @@ class Replay(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.env = dict(os.environ, HARNESS_REVIEW_LEDGER=str(self.root / "ledger.jsonl"),
-                        HARNESS_ESCAPE_LOG=str(self.root / "escapes.jsonl"),
                         HARNESS_REVIEW_CANDIDATE_KEYS=",".join(MANDATES),
                         CLAUDE_PROJECT_DIR=str(self.root),
                         HARNESS_HOOK_STATE_DIR=str(self.root / "state"))

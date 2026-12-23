@@ -33,22 +33,10 @@ Only genuinely-subjective items remain deferrable: visual aesthetics, timing/jui
 
 **Is this test about a reusable building block, or one composed instance?**
 
-- **Building blocks** (components, systems, strategies, Resources with behavior) get the full three-level treatment below — coverage here protects every entity composed from them.
+- **Building blocks** (components, systems, strategies, Resources with behavior) are tested for the behavior a player or a designer would miss if it broke — coverage here protects every entity composed from them. The suite stays lean: a test earns its cost by what it catches.
 - **Composed entities/scenes** (a specific enemy, a specific spell scene) get (a) one **parameterized roster wiring-contract suite** over all instances (`[TestCase]` rows over a discovered set — exemplar `Tests/Integration/Enemies/NewUnitDataTests.cs`), and (b) a few **representative** full-composition E2Es — NOT one per entity. No per-entity logic suites; no per-instance resource pins.
 - **Data-integrity pins are per-SCHEMA, never per-instance.** A project-wide convention (iso facing, sprite scale anchor) is pinned once per schema over a discovered set.
 - *Litmus:* if this test fails, is the defect in the block or in one instance's wiring? Block → test the block. Wiring → the roster suite already owns it.
-
-## Test Coverage Strategy
-
-New/complex systems need all three levels:
-
-| Level | Scope | Example |
-|-------|-------|---------|
-| **Unit** | Single component | `ResponseMatcher.FindMatch()` returns correct reaction |
-| **Integration** | Components together | `ResponseComponent` processes collision and fires handler |
-| **E2E** | Full path | Spell collision → reaction triggers → outcome visible |
-
-Unit tests passing ≠ system works. Cross-domain systems especially need E2E coverage.
 
 ## Primary Observable Behavior (POB) Rule
 

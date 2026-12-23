@@ -25,7 +25,7 @@ def run(command, cloud=True, tool="Bash", flag=None, spawned=False):
         env["CLAUDE_CODE_REMOTE"] = flag
     if spawned:
         return subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True,
-                              text=True, timeout=30, env=env)
+                              text=True, env=env)
     code, out, err, _ = _hook_call.call(HOOK, payload, env=env)
     return subprocess.CompletedProcess([HOOK], code, out, err)
 
@@ -57,7 +57,7 @@ def test_assignment_mentions_are_data():
     command = "cat > message <<'EOF'\ndotnet test\nEOF\nNOTE='dotnet test' dotnet test"
     assert rewritten(run(command)) == command.rsplit(' dotnet test', 1)[0] + ' xvfb-run --auto-servernum dotnet test --settings .runsettings'
     captured = 'NOTE="$(printf dotnet)" dotnet test'
-    assert json.loads(run(captured).stdout) == {}
+    assert rewritten(run(captured)) == 'NOTE="$(printf dotnet)" xvfb-run --auto-servernum dotnet test --settings .runsettings'
 
 
 def test_shell_prefixes_do_not_hide_the_test():

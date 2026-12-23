@@ -41,16 +41,14 @@ Look for compaction indicators:
 
 ### Step 2: Read transcript backups (if compacted)
 ```
-logs/pre_compact.json                    # Index of all backup files
+logs/pre_compact.json                    # Each summary's path, with the live transcript_path
 logs/transcript_backups/*.summary.json   # Pre-parsed summaries (PREFERRED)
-logs/transcript_backups/*.jsonl          # Raw transcripts (FALLBACK)
+<transcript_path>                        # The live transcript (FALLBACK)
 ```
 
 **From `.summary.json` files, extract:**
-- `user_messages[]` where `signals` contains `"correction"` — pivots and direction changes
-- `user_messages[]` where `signals` contains `"instruction"` — requirements given
-- `tdd_feedback_loops` — error→resolution pairs
-- `errors.resolved` and `errors.unresolved`
+- `user_messages[]` — pivots, direction changes and requirements given; you judge which, because rows carry no tags
+- `friction[]` — tool errors and denials, each with the agent's next move
 - `metadata.total_messages` / `metadata.total_tool_calls` — session scale
 
 ### Step 3: Supplement with git history
@@ -192,6 +190,6 @@ What was built, in what order, and what the final state is.
 - Include timestamps on each entry (date in header, ISO format).
 
 ## Writing Vault Files — Append-Only via `write_doc`
-Generate prose through `write_doc`, not by hand (Documentation Delegation Rule, HARD). *Offline note:* when `mcp__ai-worker__write_doc` is offline (`environment_bootstrap` §Tool provenance owns the detection), author the entry natively per `obsidian_conventions`, keeping this file's structure and voice rules. Because this doc is APPEND-ONLY, the worker generates **only the new dated entry** — never the whole file. Follow **Reason, Then Delegate** in [Doc Before Writing](agents/doc_before_writing.md) with `doc_type="retrospective"` and `Voice/tone: first-person candid`.
+Who writes the entry is your judgment (**Reason, Then Delegate**). When you write it yourself, or `write_doc` is offline (`environment_bootstrap` §Tool provenance owns the detection), author it natively per `obsidian_conventions`, keeping this file's structure and voice rules. Because this doc is APPEND-ONLY, the worker generates **only the new dated entry** — never the whole file. Follow **Reason, Then Delegate** in [Doc Before Writing](agents/doc_before_writing.md) with `doc_type="retrospective"` and `Voice/tone: first-person candid`.
 - **New doc:** the spec's `Outline` is the header + ToC + first entry; `write_doc` writes the whole file once.
 - **Existing doc:** call `write_doc` to a scratch path *under the vault* (e.g. `{SystemName}/_retro_entry.tmp.md`, so the `obsidian` modifier still auto-applies) with an `Outline` of just the new `## Entry: YYYY-MM-DD` section → the worker emits only that entry's prose. Then `Read` the existing doc, `Edit` to append the entry at the bottom and add its ToC link, and delete the scratch file. **NEVER** pass prior entries through a regen — they are historical records.

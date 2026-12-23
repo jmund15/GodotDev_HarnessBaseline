@@ -450,9 +450,8 @@ def test_a_deny_on_a_hyphenated_mcp_tool_is_counted():
 
 
 def test_the_same_command_write_deny_is_an_index_write_in_both_wordings():
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'hooks'))
-    import dangerous_shell_guard as floor
-    current = floor.SAME_COMMAND_WRITE % ('`git add a.txt`', 'it reads the index', '`git add a.txt`')
+    current = ('BLOCKED commit (CLAUDE.core.md §Shell Discipline: a git write before a commit the hook does not '
+               're-check runs in its own Bash call) — `git add a.txt` runs earlier in this command')
     older = 'BLOCKED commit (CLAUDE.core.md §Shell Discipline: an index write runs in its own Bash call) — `git add`'
     S.check(gd.classify(current) == 'index-write' and gd.classify(older) == 'index-write',
             'test_the_same_command_write_deny_is_an_index_write_in_both_wordings',

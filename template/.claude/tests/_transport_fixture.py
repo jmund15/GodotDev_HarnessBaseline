@@ -68,6 +68,29 @@ def available_transport(folder, transport):
     return path
 
 
+_WORKSTATION_PROFILE = None
+
+
+def _planted_workstation_profile():
+    """A machine profile that records every plugin root this machine lacks, once per process.
+
+    A hook that asks a configured plugin for its state reports a lost check when the root is missing and
+    unrecorded. A proof that inherits the machine's profile asserts whether its setup ran, not the hook.
+    """
+    global _WORKSTATION_PROFILE
+    if _WORKSTATION_PROFILE:
+        return _WORKSTATION_PROFILE
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
+    import adaptation
+    folder = tempfile.mkdtemp(prefix="transport_profile_")
+    atexit.register(shutil.rmtree, folder, True)
+    path = os.path.join(folder, "workstation_profile.json")
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump({"absent_plugin_roots": [str(root) for root in adaptation.plugin_roots(os.path.dirname(HERE)).values()]}, fh)
+    _WORKSTATION_PROFILE = path
+    return path
+
+
 _MCP_WORKDIR = None
 
 
@@ -112,5 +135,7 @@ def hook_env(transport="anthropic", **extra):
         env["PROVIDER_CAPACITY_CACHE"] = _available_capacity_cache()
     if "SC_WORKDIR" not in extra:
         env["SC_WORKDIR"] = planted_mcp_workdir()
+    if "WORKSTATION_PROFILE_PATH" not in extra:
+        env["WORKSTATION_PROFILE_PATH"] = _planted_workstation_profile()
     env.update(extra)
     return env

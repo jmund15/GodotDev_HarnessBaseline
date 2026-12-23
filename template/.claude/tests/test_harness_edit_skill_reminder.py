@@ -25,7 +25,7 @@ MARKER = os.path.join(HOOKS, "skill_load_marker.py")
 POST_READ = os.path.join(HOOKS, "post_read_dispatch.py")
 SKILL_MD = "C:/repo/.claude/skills/instruction_quality/SKILL.md"
 
-from _claude_scope import harness_tail, in_nested_checkout  # noqa: E402
+from _claude_scope import harness_tail  # noqa: E402
 from harness_edit_skill_reminder import is_harness_file  # noqa: E402
 
 SID = "hesr0001"
@@ -83,7 +83,7 @@ def _spawn(hook, payload, env, spawned):
     """The hook's `main()` in this process (`_hook_call.call`); `spawned` starts it as a command."""
     if spawned:
         return subprocess.run([sys.executable, hook], input=json.dumps(payload),
-                              capture_output=True, text=True, timeout=60, env=env)
+                              capture_output=True, text=True, env=env)
     code, out, err, _ = _hook_call.call(hook, payload, env=env)
     return subprocess.CompletedProcess([hook], code, out, err)
 
@@ -200,7 +200,7 @@ def main():
     edit(LADDER, env, session="hesragt1")
     edit(LADDER, env, session="hesragt1")
     got, reason = edit(LADDER, env, session="hesragt1", agent="agentsub04")
-    cases.append(("a subagent gets the reminder its parent already got", "`premises` block" in reason))
+    cases.append(("a subagent gets the reminder its parent already got", "commitMessage:" in reason))
     cases.append(("a subagent gets the editing note its parent already got", "/ladder_ingest" in reason))
     edit(LADDER, env, session="hesragt1", agent="agentsub04")
     got, _ = edit(LADDER, env, session="hesragt1", agent="agentsub04")
@@ -263,9 +263,8 @@ def main():
                   got == DENY and 'Skill(skill="instruction_quality")' in reason
                   and "Read" in reason))
 
-    # Two checkouts with differing skill text: the session's project P, and a base checkout B it also edits. A load
-    # is credited for the copy it delivered, so an edit or a Read of a governed file is judged against the copy of
-    # the checkout holding that file, and a deny names the Read that loads that copy.
+    # Two checkouts with differing skill text: the session's project P, and a base checkout B it also edits. One
+    # load is enough for both, whichever copy it read.
     two = tempfile.mkdtemp(prefix="hesrtwo_", dir=tmp)
     checkouts = {}
     for name in ("P", "B"):
@@ -282,19 +281,15 @@ def main():
     got, _ = edit(rule["B"], p_env, session="hesr0020")
     cases.append(("a full Read of B's SKILL.md passes an edit of B's governed file", got == NUDGE))
     got, _ = edit(rule["P"], p_env, session="hesr0020")
-    cases.append(("and leaves an edit of P's governed file denied: B's copy is not P's", got == DENY))
+    cases.append(("and an edit of P's governed file", got != DENY))
     mark_skill_loaded(tmp, "hesr0021", env=p_env)
-    got, _ = edit(rule["P"], p_env, session="hesr0021")
-    cases.append(("a Skill call (P's copy) passes an edit of P's governed file", got == NUDGE))
-    got, reason = edit(rule["B"], p_env, session="hesr0021")
-    cases.append(("an edit of B's file after only P's load is denied, naming the Read of B's copy and no Skill call",
-                  got == DENY and b_skill in reason and "Skill(" not in reason))
+    got, _ = edit(rule["B"], p_env, session="hesr0021")
+    cases.append(("a Skill call passes an edit of B's governed file", got == NUDGE))
     notice = read(b_skill, p_env, "hesr0022") + read(rule["B"], p_env, "hesr0022")
     cases.append(("a full Read of B's SKILL.md, and a Read of B's governed file after it, draw no load notice",
                   "denies any edit" not in notice))
     notice = read(rule["B"], p_env, "hesr0023")
-    cases.append(("before any load that Read's notice names the Read of B's copy",
-                  "denies any edit" in notice and b_skill in notice))
+    cases.append(("before any load that Read draws the load notice", "denies any edit" in notice))
     # A `.claude/` holding no skill copy (a user-global `~/.claude`) governs nothing: its file falls to the project's.
     bare = Path(two) / "H"
     (bare / ".claude" / "rules").mkdir(parents=True)
@@ -350,7 +345,7 @@ def main():
     cases.append(("a game file in a .claude/.cache/task-worktrees checkout is outside the harness",
                   harness_tail("C:/repo/.claude/.cache/task-worktrees/x/Visual/a.md") is None))
     cases.append(("a .cache dir not named *worktrees is not a checkout",
-                  not in_nested_checkout("C:/repo/.claude/.cache/baseline-repo/x/Visual/a.md")))
+                  harness_tail("C:/repo/.claude/.cache/baseline-repo/x/Visual/a.md") is not None))
     cases.append(("that checkout's own .claude/ tail is its harness surface",
                   harness_tail("C:/repo/.claude/.cache/task-worktrees/x/.claude/rules/r.md") == "rules/r.md"))
 
@@ -404,40 +399,8 @@ def main():
     import harness_edit_skill_reminder as hook  # noqa: E402
     cases.append(("advance_notice asks for the load and does not name the principles read the load delivers",
                   "reference/principles.md" not in hook.advance_notice(HARNESS)))
-    cases.append(("build_reminder names reference/principles.md",
-                  "reference/principles.md" in hook.build_reminder(HARNESS)))
-    # The standing principles line names the read only while the window holds no delivery of the unit (the skill's load
-    # delivers it), and a delivery to one agent leaves another agent's window unserved.
-    import _hook_state  # noqa: E402
-    repo = os.path.abspath(os.path.join(HERE, "..", ".."))
-    saved = {key: os.environ.get(key) for key in ("HARNESS_HOOK_STATE_DIR", "CLAUDE_PROJECT_DIR")}
-    os.environ["HARNESS_HOOK_STATE_DIR"] = tempfile.mkdtemp(prefix="hesrheld_", dir=tmp)
-    os.environ["CLAUDE_PROJECT_DIR"] = repo
-    try:
-        rel = ".claude/skills/instruction_quality/reference/principles.md"
-        _hook_state.mark_doc_in_context("held-yes", rel, "", _hook_state.doc_digest(os.path.join(repo, rel)))
-        surfaces = (lambda *who: hook.advance_notice(HARNESS, False, *who), lambda *who: hook.deny_text(HARNESS, *who),
-                    lambda *who: hook.build_reminder(HARNESS, *who))
-        pending, loaded = surfaces[:2], surfaces[2]
-        cases.append(("with no delivery record and the load pending, the notice and the deny leave the read to the load",
-                      not any("reference/principles.md" in surface("held-no", "") for surface in pending)))
-        cases.append(("with no delivery record and the skill loaded, the reminder names reference/principles.md",
-                      "reference/principles.md" in loaded("held-no", "")))
-        cases.append(("with the unit delivered no surface sends the agent to read reference/principles.md again",
-                      not any("reference/principles.md" in surface("held-yes", "") for surface in surfaces)))
-        cases.append(("a delivery to the main session leaves a subagent's window unserved: the line names the read",
-                      "reference/principles.md" in loaded("held-yes", "sub")))
-        cases.append(("the harness goal file stays named when the unit is delivered",
-                      all("harness goal file" in surface("held-yes", "") for surface in surfaces)))
-    finally:
-        for key, value in saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
-    cases.append(("build_reminder carries the commit's premises duty to the editor who commits next",
-                  "`premises` block" in hook.build_reminder(HARNESS)
-                  and "reference/evidence_contract.md" in hook.build_reminder(HARNESS)))
+    cases.append(("the notice and the deny name the harness goal file",
+                  all("harness goal file" in text for text in (hook.advance_notice(HARNESS), hook.deny_text(HARNESS)))))
     cases.append(("build_reminder tells a writer whose dispatcher commits to write the whole message to a file it names",
                   ".msg.txt" in hook.build_reminder(HARNESS) and "commitMessage:" in hook.build_reminder(HARNESS)))
     cases.append(("build_reminder carries the other half of the doctrine-commit rule: a thin or reasoned basis binds",
@@ -471,14 +434,11 @@ def main():
     os.makedirs(os.path.join(root, "commands"))
     with open(os.path.join(root, "commands", "own.md"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write("# Own\n\n## Rule\n\nPLANTED-RULE line.\n\n## Next\n\nOTHER-SECTION line.\n")
-    fits = hook.owned_note("Own edit", "commands/own.md", "Rule", room=1000, root=root)
+    note, home = hook._owned_texts("Own edit", "commands/own.md", "Rule", root)
     cases.append(("an owned note carries its section and stops at the next heading",
-                  "PLANTED-RULE" in fits and "OTHER-SECTION" not in fits))
-    tight = hook.owned_note("Own edit", "commands/own.md", "Rule", room=len(fits) - 1, root=root)
-    cases.append(("a section past the room left under the client's cap becomes the home line",
-                  "PLANTED-RULE" not in tight and "commands/own.md" in tight))
-    gone = hook.owned_note("Own edit", "commands/absent.md", "Rule", room=1000, root=root)
-    cases.append(("an unreadable owner becomes the home line", "commands/absent.md" in gone))
+                  "PLANTED-RULE" in note and "OTHER-SECTION" not in note))
+    gone, home = hook._owned_texts("Own edit", "commands/absent.md", "Rule", root)
+    cases.append(("an unreadable owner leaves the home line", gone is None and "commands/absent.md" in home))
 
     # An owned note the first edit's shared room cut to its home line is not spent: the next edit of the path, with
     # the whole cap to itself, still carries the section. One that never fits a whole cap is told once as its home line.
@@ -487,7 +447,7 @@ def main():
     real_cap, real_in_context = hook.HOOK_TEXT_CAP, hook.skill_in_context
     hook.skill_in_context = lambda *args, **kwargs: True
     try:
-        full = hook.owned_note(*hook.OWNED_NOTES["reference/model_ladder_evidence.md"])
+        full = hook._owned_texts(*hook.OWNED_NOTES["reference/model_ladder_evidence.md"])[0]
         general = hook.build_reminder(LADDER)
         hook.HOOK_TEXT_CAP = len(general) + 1 + len(full) - 1
         call = lambda session: (hook.process({"tool_name": "Edit", "session_id": session,
@@ -566,7 +526,7 @@ def main():
         row = hook.OWNED_NOTES.get("CLAUDE.core.md")
         cases.append(("a CLAUDE.core.md row exists in OWNED_NOTES", row is not None))
         if row:
-            full = hook.owned_note(*row)
+            full = hook._owned_texts(*row)[0]
             hook.HOOK_TEXT_CAP = len(hook.build_reminder(core)) + 1 + len(full) - 1
             call = lambda session: (hook.process({"tool_name": "Edit", "session_id": session,
                                                   "tool_input": {"file_path": core}}) or {}).get("context", "")

@@ -85,8 +85,8 @@ CANDIDATES = [
 ]
 TABLE = tp.load_table()
 # The read-only kind rows carry the read-only git server.
-READ_ONLY_SERVERS = ["semantic-search", "ai-worker", "git"]
-SURVEY_SPEC = "Read,Glob,Grep,Bash,mcp__plugin_semantic-search_semantic-search,mcp__ai-worker,mcp__git"
+READ_ONLY_SERVERS = ["semantic-search", "git"]
+SURVEY_SPEC = "Read,Glob,Grep,Bash,mcp__plugin_semantic-search_semantic-search,mcp__git"
 
 
 def spec(shape, **kw):
@@ -98,7 +98,7 @@ def spec(shape, **kw):
 for shape in ("judge", "scout", "reviewer"):
     profile, _, _ = tp.resolve(shape, candidates=CANDIDATES)
     check("%s builtins" % shape, ["Read", "Glob", "Grep", "Bash"], profile["builtins"])
-    servers = READ_ONLY_SERVERS if shape != "any" else ["semantic-search", "ai-worker"]
+    servers = READ_ONLY_SERVERS if shape != "any" else ["semantic-search"]
     check("%s servers" % shape, servers, profile["mcpServers"])
     check("%s spec" % shape, (SURVEY_SPEC if shape != "any"
                               else SURVEY_SPEC.replace(",mcp__git", "")), spec(shape))
@@ -135,20 +135,17 @@ check("unsigned csv is a legacy replacement", ("legacy-replace", [], []),
       tp.parse_tools_csv("Read,Glob,Grep"))
 check("empty -t asserts nothing", ("shape-default", [], []), tp.parse_tools_csv(""))
 check("delta adds a server", SURVEY_SPEC + ",mcp__godot", spec("scout", tools_csv="+mcp:godot"))
-check("delta removes a server",
-      "Read,Glob,Grep,Bash,mcp__plugin_semantic-search_semantic-search,mcp__git",
-      spec("scout", tools_csv="-mcp:ai-worker"))
-check("delta adds and removes in one csv",
-      "Read,Glob,Grep,Bash,mcp__plugin_semantic-search_semantic-search,mcp__git,mcp__godot",
-      spec("scout", tools_csv="-mcp:ai-worker,+mcp:godot"))
+check("delta removes a server", "Read,Glob,Grep,Bash,mcp__git", spec("scout", tools_csv="-mcp:semantic-search"))
+check("delta adds ai-worker and removes a server", "Read,Glob,Grep,Bash,mcp__git,mcp__ai-worker",
+      spec("scout", tools_csv="-mcp:semantic-search,+mcp:ai-worker"))
 check("delta removes a read tool", "Read,Bash,mcp__plugin_semantic-search_semantic-search,"
-      "mcp__ai-worker,mcp__git", spec("scout", tools_csv="+Bash,-Glob,-Grep"))
+      "mcp__git", spec("scout", tools_csv="+Bash,-Glob,-Grep"))
 check("delta is canonical order, not written order", "Read,Glob,Grep,Edit,Write,Bash",
       spec("author", tools_csv="+Bash,+Edit").split(",mcp__")[0])
 check("a structured delta merges with -t", "Read,Glob,Grep,Edit,Write,Bash,mcp__godot",
-      spec("author", tools_csv="-mcp:semantic-search,-mcp:ai-worker", add=["mcp:godot"]))
+      spec("author", tools_csv="-mcp:semantic-search", add=["mcp:godot"]))
 check("structured add and remove work alone",
-      "Read,Glob,Grep,Bash,mcp__git,mcp__godot", spec("scout", tools_csv="-mcp:semantic-search,-mcp:ai-worker",
+      "Read,Glob,Grep,Bash,mcp__git,mcp__godot", spec("scout", tools_csv="-mcp:semantic-search",
                                         add=["mcp:godot"]))
 check("a Workflow signed tools string keeps its Bash grant", (["Bash"], ["Grep"]),
       tp.tools_delta("+Bash,-Grep"))
@@ -207,15 +204,13 @@ raises("a bad --field", "unknown field", lambda: tp._report(({}, "", []), "nope"
 
 # ---- 4. one config walk ------------------------------------------------------------------
 check("the strict config holds exactly the resolved keys",
-      ["ai-worker", "git", "plugin:semantic-search:semantic-search"],
+      ["git", "plugin:semantic-search:semantic-search"],
       sorted(tp.strict_mcp_config(
           list(tp.resolve("scout", candidates=CANDIDATES)[0]["mcpRegistrations"].values()),
           CANDIDATES)["mcpServers"]))
-check("an unknown spec name is dropped, not raised", [],
-      list(tp.mcp_config_for("mcp__nosuch__x", workdir=ROOT)["mcpServers"]))
 check("registration names ride in the profile",
       {"semantic-search": "plugin:semantic-search:semantic-search", "git": "git"},
-      tp.resolve("scout", tools_csv="-mcp:ai-worker",
+      tp.resolve("scout",
                  candidates=CANDIDATES)[0]["mcpRegistrations"])
 
 # ---- 5. built-ins reserved from ordinary dispatches ---------------------------------------
@@ -481,10 +476,10 @@ def _repo_scope_case():
                     return str(exc), err.getvalue(), []
         prof, err, _c = kind("scout", outside)
         check("a workdir in no repo resolves scout without git and without error",
-              (["semantic-search", "ai-worker"], True),
+              (["semantic-search"], True),
               (prof["mcpServers"] if isinstance(prof, dict) else prof, "git" in err and "repo" in err))
         prof, err, cands = kind("scout", deep)
-        check("a repo subdirectory resolves scout with git", (["semantic-search", "ai-worker", "git"], ""),
+        check("a repo subdirectory resolves scout with git", (["semantic-search", "git"], ""),
               (prof["mcpServers"] if isinstance(prof, dict) else prof, err))
         check("...and git's CLAUDE_PROJECT_DIR is the repo root, not the subdirectory",
               os.path.normcase(os.path.abspath(repo)),
@@ -568,15 +563,15 @@ _rc, _out, _err = _rk("--kind=scout")
 _prof = json.loads(_out) if _rc == 0 else {}
 check("resolve-kind scout prints builtins, disclosure and guard", (0, ["Read", "Glob", "Grep", "Bash"], "full", "survey"),
       (_rc, _prof.get("builtins"), _prof.get("disclosure"), _prof.get("guard")))
-_rc, _out, _err = _rk("--kind=author", "--tools=-mcp:ai-worker")
+_rc, _out, _err = _rk("--kind=author", "--tools=-mcp:semantic-search")
 _prof = json.loads(_out) if _rc == 0 else {}
-check("resolve-kind takes a signed removal", (0, ["semantic-search"]), (_rc, _prof.get("mcpServers")))
+check("resolve-kind takes a signed removal", (0, []), (_rc, _prof.get("mcpServers")))
 _rc, _out, _err = _rk("--kind=scout", "--tools=+Bash")
 check("resolve-kind takes a signed +Bash", (0, "Read,Glob,Grep,Bash"),
       (_rc, ",".join(json.loads(_out)["builtins"]) if _rc == 0 else ""))
 _rc, _out, _err = _rk("--kind=reviewer", "--tools=Read,Glob,Grep")
 check("resolve-kind refuses an unsigned -t naming -G <kind> and a signed delta", True,
-      _rc == 2 and "-G <kind>" in _err and "-mcp:ai-worker" in _err)
+      _rc == 2 and "-G <kind>" in _err and "-mcp:git" in _err)
 _rc, _out, _err = _rk("--kind=scout", "--tools=+Edit")
 check("resolve-kind refuses +Edit off an author via -t", True, _rc == 2 and "use kind author" in _err)
 _rc, _out, _err = _rk("--kind=survey")
@@ -613,7 +608,7 @@ raises("a kind row with no agentType cannot run natively", "names no agentType",
 
 # ---- the live table: the kind row owns the tools; one enforced variant (D4c, OF1) ----------------
 def _native(kind, add=(), remove=()):
-    profile = tp.resolve_kind(kind, list(add), list(remove), route="agent", walk_mcp=False)[0]
+    profile = tp.resolve_kind(kind, list(add), list(remove), route="engine", walk_mcp=False)[0]
     return tp.native_agent_type(profile)
 
 
@@ -655,9 +650,9 @@ _rendered_no_git = tp.render_agents(TABLE, _NO_GIT)
 check("a repo that registers no repo-scoped server still renders every agent type", sorted(_rendered),
       sorted(_rendered_no_git))
 check("its agents leave the unregistered repo-scoped server out and keep the rest", (False, True),
-      ("mcp__git" in _rendered_no_git["lane-review.md"], "mcp__ai-worker" in _rendered_no_git["lane-review.md"]))
+      ("mcp__git" in _rendered_no_git["lane-review.md"], "mcp__plugin_semantic-search" in _rendered_no_git["lane-review.md"]))
 raises("render_agents still refuses a missing server that is not repo-scoped", "not registered",
-       lambda: tp.render_agents(TABLE, [c for c in CANDIDATES if c[0] != "ai-worker"]))
+       lambda: tp.render_agents(TABLE, [c for c in CANDIDATES if "semantic-search" not in c[0]]))
 raises("a variant adding Write to a non-author kind is refused at load", "author",
        lambda: _bad_variants([{"kind": "reviewer", "add": ["Write"], "agentType": "lane-review-w"}]))
 raises("a variant reusing a kind's agentType is refused at load", "agentType",
@@ -700,8 +695,9 @@ WRITE_DOC = "mcp__ai-worker__write_doc"
 for _kind in ("scout", "reviewer", "judge"):
     check("%s withholds ai-worker write_doc" % _kind, [WRITE_DOC], tp.resolve_kind(_kind, route="fanout", walk_mcp=False)[0]["denyTools"])
 check("author keeps ai-worker write_doc", [], tp.resolve_kind("author", route="fanout", walk_mcp=False)[0]["denyTools"])
-check("a read-only kind's spec still names the ai-worker server", True,
-      "mcp__ai-worker" in tp.resolve_kind("scout", route="launcher", candidates=CANDIDATES)[1].split(","))
+_added = tp.resolve_kind("scout", add=["mcp:ai-worker"], route="launcher", candidates=CANDIDATES)
+check("a read-only kind that adds ai-worker holds the server and still no write_doc", (True, [WRITE_DOC]),
+      ("mcp__ai-worker" in _added[1].split(","), _added[0]["denyTools"]))
 raises("denyTools on a kind must be a list of mcp__ names", "denyTools",
        lambda: tp._validate_kinds({"x": dict(TABLE["kinds"]["scout"], denyTools=["write_doc"])}))
 
@@ -729,16 +725,6 @@ for _args in (("resolve", "--brief", "x.md"), ("resolve-kind", "--kind=scout", "
     check("`%s` exits 2" % " ".join(_args), 2, _rc)
     check("`%s` names kind and a signed tools delta" % " ".join(_args), (True, True),
           ("Declare `kind`" in _err, "signed `tools` delta" in _err))
-_dead = ("brief_requirements", "brief_refusal", "check_brief_files", "widenable_needs", "coverage_for",
-         "_cover_brief", "_with_pointed", "read_brief")
-_live = []
-for _dir in ("tools", "hooks"):
-    for _f in sorted(os.listdir(os.path.join(ROOT, ".claude", _dir))):
-        if _f.endswith(".py"):
-            _src = open(os.path.join(ROOT, ".claude", _dir, _f), encoding="utf-8", errors="replace").read()
-            _live += ["%s/%s:%s" % (_dir, _f, n) for n in _dead if re.search(r"def %s" % n, _src)]
-check("no tools/ or hooks/ module defines a deleted brief-scan function", [], _live)
-
 # ---- the table names no `any`, and the common rails file keeps the godot overlay
 check("the table has no shapes block or defaultShape", [], [k for k in ("shapes", "defaultShape") if k in TABLE])
 check("no kind row is named or guarded `any`", [],
@@ -754,7 +740,7 @@ for _o in _overlays:
     if not _first or _first not in _rails:
         _missing.append(os.path.basename(_o))
 check("author/detailed rails carry the first detailed line of every common overlay file present", [], _missing)
-# The sweep over the live tree is `test_tool_profiles_live_citers.py`; here `citers.py` runs on a planted repository:
+# `citers.py` runs on a planted repository:
 # a live file that still cites a retired guard is reported, a plan that cites it is history, a renamed citer is not.
 with tempfile.TemporaryDirectory(prefix="tool_profiles_citers_") as _citer_repo:
     def _plant_citers(rel, text):
@@ -789,9 +775,8 @@ _doc_kinds = sorted(k for k in re.findall(r"^\| (\w[\w-]*) \|", _sect, re.M) if 
 _table_kinds = sorted(k for k, row in tp.load_table()["kinds"].items() if not row.get("internal"))
 check("sidecar_dispatch.md §Job kind lists exactly the non-internal kinds of the table", _table_kinds, _doc_kinds)
 
-# ---- resolve-kind --field=packed: the launcher's rows, as sc_resolve_tools reads them ------------------
-# The exact call lib/sidecar_common.sh sc_resolve_tools makes, against a config whose semantic-search server is
-# reached through its plugin registration. test_sidecar_tool_profiles.sh proves the bash glue around it once per branch.
+# ---- each kind's row and each refused delta, as the runner resolves them ------------------
+# The call `job_call.py` makes, against a config whose semantic-search server is reached through its plugin registration.
 _PK = tempfile.mkdtemp(prefix="tool_profiles_packed_")
 _PK_CFG, _PK_PLUG = os.path.join(_PK, "cfg"), os.path.join(_PK, "plug", "semantic-search")
 os.makedirs(os.path.join(_PK_CFG, "plugins"))
@@ -807,43 +792,35 @@ with open(os.path.join(_PK_CFG, "plugins", "installed_plugins.json"), "w", encod
 
 def _packed(kind, tools="", base=""):
     """(rc, "<builtins>|<spec>|<kind> <overrideMode> <enforcement> <servers>", deny, stderr) for one launcher resolution."""
-    argv = ["resolve-kind", "--kind=" + kind, "--tier=", "--tools=" + tools, "--transport="]
-    argv += ["--base-builtins=" + base] if base else []
-    argv += ["--config-dir=" + _PK_CFG, "--workdir=" + _PK, "--field=packed"]
-    out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        try:
-            rc = tp.main(argv)
-        except SystemExit as exc:
-            rc = exc.code
-    if rc:
-        return rc, "", "", err.getvalue()
-    prof, builtins, spec, deny = out.getvalue().splitlines()[0].split("\x1f")[:4]
-    p = json.loads(prof)
-    return 0, "%s|%s|%s %s %s %s" % (builtins, spec, p["kind"], p["overrideMode"], p["enforcement"],
-                                     ",".join(p["mcpServers"])), deny, err.getvalue()
+    try:
+        p, spec, _ = tp.resolve_kind(kind, route="launcher", tools_csv=tools, base_builtins=tp.split_csv(base) if base else None,
+                                     candidates=tp.load_registrations(_PK_CFG, _PK))
+    except Exception as exc:
+        return 2, "", "", str(exc)
+    return 0, "%s|%s|%s %s %s %s" % (",".join(p["builtins"]), spec, p["kind"], p["overrideMode"], p["enforcement"],
+                                     ",".join(p["mcpServers"])), ",".join(p["denyTools"]), ""
 
 
 _SSN = "plugin_semantic-search_semantic-search"
 _RB = "Read,Glob,Grep,Bash"
-_RS = "%s,mcp__%s,mcp__ai-worker,mcp__git" % (_RB, _SSN)
+_RS = "%s,mcp__%s,mcp__git" % (_RB, _SSN)
 for _k in ("scout", "reviewer", "judge"):
     check("packed: %s resolves to the table's row and withholds write_doc" % _k,
-          (0, "%s|%s|%s shape-default strict semantic-search,ai-worker,git" % (_RB, _RS, _k), "mcp__ai-worker__write_doc"),
+          (0, "%s|%s|%s shape-default strict semantic-search,git" % (_RB, _RS, _k), "mcp__ai-worker__write_doc"),
           _packed(_k)[:3])
-check("packed: author resolves to the write set and keeps write_doc",
-      (0, "Read,Glob,Grep,Edit,Write,Bash|Read,Glob,Grep,Edit,Write,Bash,mcp__%s,mcp__ai-worker|author shape-default strict "
-          "semantic-search,ai-worker" % _SSN, ""), _packed("author")[:3])
+check("packed: author resolves to the write set and denies nothing",
+      (0, "Read,Glob,Grep,Edit,Write,Bash|Read,Glob,Grep,Edit,Write,Bash,mcp__%s|author shape-default strict "
+          "semantic-search" % _SSN, ""), _packed("author")[:3])
 check("packed: gate resolves to its own row, no MCP", (0, "Read,Grep,Bash|Read,Grep,Bash|gate shape-default strict "),
       _packed("gate")[:2])
 check("packed: arm takes its task row and one server",
       (0, "Read,Glob,Grep,Edit,Write,Bash,TodoWrite|Read,Glob,Grep,Edit,Write,Bash,TodoWrite,mcp__%s|arm task-base strict "
           "semantic-search" % _SSN),
       _packed("arm", "Read,Glob,Grep,Edit,Write,Bash,TodoWrite,mcp__plugin:semantic-search:semantic-search__search")[:2])
-check("packed: a signed csv is a delta", (0, "%s|%s,mcp__godot|scout delta strict semantic-search,ai-worker,git,godot" % (_RB, _RS)),
+check("packed: a signed csv is a delta", (0, "%s|%s,mcp__godot|scout delta strict semantic-search,git,godot" % (_RB, _RS)),
       _packed("scout", "+mcp:godot")[:2])
 check("packed: a removal drops exactly one server",
-      (0, "%s|%s,mcp__%s,mcp__git|scout delta strict semantic-search,git" % (_RB, _RB, _SSN)), _packed("scout", "-mcp:ai-worker")[:2])
+      (0, "%s|%s,mcp__git|scout delta strict git" % (_RB, _RB)), _packed("scout", "-mcp:semantic-search")[:2])
 check("packed: an arm delta takes its task row from --base-builtins",
       (0, "Read,Glob,Grep|Read,Glob,Grep,mcp__%s,mcp__ai-worker|arm delta strict semantic-search,ai-worker" % _SSN),
       _packed("arm", "+mcp:ai-worker", "Read,Glob,Grep")[:2])
@@ -859,53 +836,13 @@ _REFUSALS = [("judge", "+Workflow", "", "grant"), ("judge", "+Agent", "", "grant
              ("survey", "", "", "scout, reviewer, author, judge"), ("any", "", "", "scout, reviewer, author, judge"),
              ("review", "", "", "scout, reviewer, author, judge"), ("", "", "", "scout, reviewer, author, judge"),
              ("scout", "", "Read", "task row of -G arm")]
-_REFUSALS += [(k, "Read,Glob,Grep", "", n) for k in ("scout", "reviewer", "author", "judge") for n in ("-G <kind>", "-mcp:ai-worker")]
+_REFUSALS += [(k, "Read,Glob,Grep", "", n) for k in ("scout", "reviewer", "author", "judge") for n in ("-G <kind>", "-mcp:git")]
 for _k, _t, _b, _needle in _REFUSALS:
     _r = _packed(_k, _t, _b)
     check("packed: refusing %s '%s'%s names '%s'" % (_k or "<no kind>", _t, " -B " + _b if _b else "", _needle), (2, True),
           (_r[0], _needle in _r[3]))
 # A delta a kind already holds changes nothing (the launcher reads no brief, so only -G and -t reach the resolver).
 check("packed: a +Bash grant a reviewer already holds changes nothing", _RB, _packed("reviewer", "+Bash")[1].split("|")[0])
-
-# ---- mcp_config_for: the strict child config sc_mcp_config wraps (shell proof keeps one live wrapper case) ----
-_MC = tempfile.mkdtemp(prefix="tool_profiles_mcpconfig_")
-_MC_CFG = os.path.join(_MC, "cfg")
-_MC_PLUG = os.path.join(_MC, "plug", "semantic-search")
-_MC_WORK = os.path.join(_MC, "work")
-os.makedirs(os.path.join(_MC_CFG, "plugins"))
-os.makedirs(_MC_PLUG)
-os.makedirs(_MC_WORK)
-with open(os.path.join(_MC_CFG, ".claude.json"), "w", encoding="utf-8", newline="\n") as _fh:
-    json.dump({"mcpServers": {"godot": {"command": "node", "args": ["g.js"]}, "ai-worker": {"command": "aiw"},
-                              "git": {"command": "gr"}}, "projects": {}}, _fh)
-with open(os.path.join(_MC_PLUG, ".mcp.json"), "w", encoding="utf-8", newline="\n") as _fh:
-    json.dump({"mcpServers": {"semantic-search": {"command": "node",
-               "args": ["${CLAUDE_PLUGIN_ROOT}/bin/server.js"]}}}, _fh)
-with open(os.path.join(_MC_CFG, "plugins", "installed_plugins.json"), "w", encoding="utf-8", newline="\n") as _fh:
-    json.dump({"version": 2, "plugins": {"semantic-search@dreb": [
-        {"scope": "user", "installPath": Path(_MC_PLUG).as_posix()}]}}, _fh)
-with open(os.path.join(_MC_WORK, ".mcp.json"), "w", encoding="utf-8", newline="\n") as _fh:
-    json.dump({"mcpServers": {"projsrv": {"command": "p"}}}, _fh)
-_MC_SS = "mcp__plugin_semantic-search_semantic-search__search"
-
-
-def _mcp_servers(spec):
-    return sorted(tp.mcp_config_for(spec, config_dir=_MC_CFG, workdir=_MC_WORK)["mcpServers"])
-
-
-for _spec, _want in [
-    ("Read,Glob,Grep", []),
-    ("Read," + _MC_SS, ["plugin:semantic-search:semantic-search"]),
-    ("mcp__godot__get_uid", ["godot"]),
-    ("mcp__godot", ["godot"]),
-    ("mcp__projsrv__a", ["projsrv"]),
-    ("mcp__nosuch__x", []),
-    ("Bash(git *),mcp__godot__get_uid", ["godot"]),
-]:
-    check("mcp-config %s loads %s" % (_spec, ",".join(_want)), _want, _mcp_servers(_spec))
-_mc_plugin = tp.mcp_config_for(_MC_SS, config_dir=_MC_CFG, workdir=_MC_WORK)["mcpServers"][
-    "plugin:semantic-search:semantic-search"]["args"][0]
-check("mcp-config plugin root is substituted", Path(_MC_PLUG).as_posix() + "/bin/server.js", _mc_plugin)
 
 if RAN < 201:
     print("FAIL expected >= 201 cases, ran %d" % RAN)

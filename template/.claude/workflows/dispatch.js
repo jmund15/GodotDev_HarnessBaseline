@@ -242,13 +242,13 @@ const concurrencyGuard = (j) => jobs.length > 1 ? [
   '',
   '=== ORCHESTRATION GUARD (you are one of several agents running CONCURRENTLY) ===',
   'Do NOT run a single-flight tool: one that allows only one process per machine or per checkout, such as a game engine or a language server. Your delegate rails name this project\'s others; a build, typecheck or test command they do not name is not single-flight, so run your brief\'s own checks with it. Python and Node proofs under .claude/tests/ are not single-flight'
-    + (!hasTool(j, 'Bash') ? '; you have no shell, so cite a proof you rely on by its path and run none.' : !canWrite(j) ? '; you write no file, by a tool or through the shell; run a proof you cite through `python3 .claude/tools/machine_slots.py run -- <proof command>`.' : '; run the edited unit\'s proof file through `python3 .claude/tools/machine_slots.py run -- <proof command>` before you return (rules/harness_tooling.md).')
+    + (!hasTool(j, 'Bash') ? '; you have no shell, so cite a proof you rely on by its path and run none.' : !canWrite(j) ? '; you write no file, by a tool or through the shell; run a proof you cite directly.' : '; run the edited unit\'s proof file directly before you return: a one-process run takes no machine slot (rules/harness_tooling.md).')
     + ' If your task file mandates a single-flight run, STOP and report that it needs a serialized dispatch.',
 ].join('\n') : ''
 
 // Delegate rails — ONE home (.claude/guards/), assembled by tools/guard_text.py for every route: the
 // Workflow hook inlines it for all four engines (below), hooks/session_model_rails.py for a sidecar
-// `claude` child, scripts/lib/sidecar_common.sh on the -D bare/pointer tiers. No engine holds a copy.
+// `claude` child, tools/job_call.py on the -D bare/pointer tiers. No engine holds a copy.
 // Every route carries the SAME two sections — common.md's plus the kind's guard file. The Read pointer is
 // only the fallback: delegates followed it in about half of measured cells
 // (gotcha_delegate_rails_pointer_followed_half_the_time).
@@ -263,7 +263,7 @@ const RAILS = (A.__rails && typeof A.__rails === 'object') ? A.__rails : {}
 const guardOf = (j) => profileOf(j).guard
 // A job's own `railTier` wins over the map: it holds the model fixed while the tier varies, which is
 // how a tier is measured through this exact prompt. `none` sends no rails block.
-const VALID_RAIL_TIERS = ['detailed', 'condensed', 'minimal', 'none']
+const VALID_RAIL_TIERS = ['detailed', 'condensed', 'none']
 const badTier = jobs.filter(j => j.railTier !== undefined && !VALID_RAIL_TIERS.includes(j.railTier))
 if (badTier.length > 0) {
   return { error: 'railTier must be one of [' + VALID_RAIL_TIERS.join('|') + '] when set.', badJobs: badTier.map(j => j.label) }

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Proof for `provider_bands.route_hint`: a pay-per-token refusal names the plan routes serving the same ladder row.
 
-A launcher's refusal of a pay-per-token launch (`sc_gate_band`, the two balance refusals of `sc_gate_capacity`, the
-peak refusal of `sc_gate_price_window`) asks `model_registry.py route-hint <model>`. The decision under proof: a
+A refused pay-per-token launch (a short balance or a peak window, tools/job_runner.py; its cases are in
+test_job_runner.py) asks `provider_bands.route_hint`. The decision under proof: a
 refused marginal-usd alias lists every other current alias of its ladder row on a non-pay-per-token plan, with that
-plan's launcher and room; nothing is listed for a row with no such alias, for a plan-quota alias, or for a retired
+plan's name and room; nothing is listed for a row with no such alias, for a plan-quota alias, or for a retired
 row; the hint reads the capacity cache only and never probes. Registry, ladder and readings are planted; the CLI
 case runs the live registry against a planted capacity cache. Cases assert decisions (exit codes, alias ids,
-launcher, order), never message wording.
+plan, order), never message wording.
 
     python3 .claude/tests/test_provider_bands_route_hint.py
 """
@@ -32,17 +32,6 @@ spec.loader.exec_module(pb)
 NOW = 1_800_000_000.0
 WEEK_MIN = 7 * 24 * 60
 
-# The one planted boundary of the launcher cases: the capacity runner (as test_sidecar_capacity_gate.sh plants it).
-# The reduction from a reading to the gate's fields is the real tool's.
-FAKE_RUNNER = """import json, os, sys
-sys.path.insert(0, os.environ["REAL_TOOLS"])
-import provider_capacity as real
-if sys.argv[1:2] == ["host-band"]:
-    sys.exit(2)
-real.model_registry.print_launch_facts(real.capacity_fields(json.loads(os.environ["CAP_JSON"])))
-"""
-
-
 def reading(transport, used, left, status="available"):
     win = {"name": "seven_day", "usedPercent": used, "resetsAt": NOW + left * WEEK_MIN * 60,
            "windowDurationMins": WEEK_MIN, "pressure": 1.0, "band": "Surplus"}
@@ -56,9 +45,9 @@ def reading(transport, used, left, status="available"):
 def planted(extra_models=()):
     """Pay route `paid` (flash, lone), plan routes `go` and `agy`, one ladder row `flash` over three rows."""
     transports = {
-        "paid": {"costModel": "marginal-usd", "launcher": ".claude/scripts/lib/../tools/model_registry.py"},
-        "go": {"costModel": "plan-quota", "launcher": ".claude/tools/model_registry.py"},
-        "agy": {"costModel": "plan-quota", "launcher": ".claude/tools/model_registry.py"},
+        "paid": {"costModel": "marginal-usd"},
+        "go": {"costModel": "plan-quota"},
+        "agy": {"costModel": "plan-quota"},
     }
     models = [
         {"transport": "paid", "id": "paid-flash", "alias": "flash", "family": "flash", "lifecycle": "current"},
@@ -155,8 +144,8 @@ def main():
     text = "\n".join(got)
     _models, go_lines = pb.model_plans(data["models"][1:2], "anthropic", data, read=roomy, now=NOW)
     go_room = go_lines[0].split(": ", 1)[1]
-    case("a pay-per-token alias whose ladder row has a plan alias names it, its launcher, its plan and its room",
-         "go-flash" in text and "model_registry.py" in text and go_room in text, text)
+    case("a pay-per-token alias whose ladder row has a plan alias names it, its plan and its room",
+         ("plan go as go-flash: " + go_room) in text, text)
     case("a retired alias of the row and an alias of another row are never listed",
          "go-flash-old" not in text and "go-other" not in text, text)
     case("the refused alias itself is never listed", "paid-flash" not in text, text)
@@ -220,92 +209,16 @@ def main():
 
     env, plan_name, plan_row = plant_live_copy(folder)
     cli = os.path.join(TOOLS, "model_registry.py")
-    launcher = os.path.basename(model_registry.load()["transports"][plan_name]["launcher"])
     r = subprocess.run([sys.executable, cli, "route-hint", "zz-paid", "--from", "anthropic"], capture_output=True,
-                       text=True, encoding="utf-8", timeout=120, env=env)
-    case("CLI `route-hint` names the plan alias of the refused alias's ladder row, its launcher and its plan",
-         r.returncode == 0 and "zz-plan" in r.stdout and launcher in r.stdout and plan_name in r.stdout
+                       text=True, encoding="utf-8", env=env)
+    case("CLI `route-hint` names the plan alias of the refused alias's ladder row and its plan",
+         r.returncode == 0 and ("plan %s as zz-plan" % plan_name) in r.stdout
          and "Traceback" not in r.stderr, (r.stdout + r.stderr)[-500:])
     r = subprocess.run([sys.executable, cli, "route-hint", "no-such-alias", "--from", "anthropic"],
-                       capture_output=True, text=True, encoding="utf-8", timeout=120, env=env)
+                       capture_output=True, text=True, encoding="utf-8", env=env)
     case("CLI `route-hint` on an unknown alias prints nothing on stdout and exits 2",
          r.returncode == 2 and not r.stdout.strip() and "Traceback" not in r.stderr, (r.stdout + r.stderr)[-400:])
 
-    # The launcher gates themselves: the real `sc_gate_band`, `sc_gate_capacity`, `sc_gate_price_window` and
-    # `sc_check_gates` (what a dispatch and bench preflight's `--check` run) against the planted registry and
-    # cache and the real hint.
-    import sidecar_launch  # noqa: E402
-    bash = sidecar_launch.git_bash()
-    lib = os.path.join(HERE, "..", "scripts", "lib", "sidecar_common.sh")
-    fake = os.path.join(folder, "fake_root")
-    os.makedirs(os.path.join(fake, "tools"))
-    with open(os.path.join(fake, "tools", "provider_capacity.py"), "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(FAKE_RUNNER)
-    env["SC_TEST_ROOT"] = os.path.abspath(os.path.join(HERE, ".."))
-    env["REAL_TOOLS"] = os.path.abspath(TOOLS)
-    env["FAKE_ROOT"] = fake
-
-    def gate(call, alias, floor="On pace", authorized="0", cap=None, min_balance="0", at="", root="$SC_TEST_ROOT"):
-        script = ('set +u; SC_TRANSPORT=deepseek; . "%s" >/dev/null 2>&1; set -u; SC_ROOT="%s"; '
-                  'SC_ALIAS=%s; SC_MODEL=%s-id; SC_MIN_BAND="%s"; SC_AUTHORIZED=%s; SC_SEAT_PLAN=anthropic; '
-                  'SC_TRANSPORT=deepseek; SC_COST_MODEL=marginal-usd; SC_MIN_BALANCE=%s; SC_CREDENTIAL=""; '
-                  'SC_PEAK_AUTHORIZED=0; SC_UNSUSPEND=0; SIDECAR_EXHAUSTED_DIR="$SC_TEST_ROOT/none-planted"; '
-                  '%s%s') % (lib.replace(os.sep, "/"), root, alias, alias, floor, authorized, min_balance,
-                             ('export SC_PRICE_AT="%s"; ' % at) if at else "", call)
-        run_env = dict(env, **({"CAP_JSON": json.dumps(cap)} if cap else {}))
-        r = subprocess.run([bash, "-c", script], capture_output=True, text=True, encoding="utf-8", timeout=120,
-                           env=run_env)
-        return r.returncode, r.stdout + r.stderr
-
-    def names_plan(err):
-        return "zz-plan" in err and launcher in err
-
-    if bash:
-        rc, err = gate("sc_gate_band", "zz-paid")
-        case("a pay-per-token refusal below the floor exits 5 and names the plan alias and its launcher",
-             rc == 5 and names_plan(err), "rc=%s %s" % (rc, err[-700:]))
-        case("the hint comes before the -A override, so the plan route is the first next step",
-             0 <= err.find("zz-plan") < err.find("-A"), err[-700:])
-        rc, err = gate("sc_gate_band", "zz-lone")
-        case("a ladder row with no plan alias refuses with -A as the next step and names no plan alias",
-             rc == 5 and "-A" in err and "zz-plan" not in err, "rc=%s %s" % (rc, err[-500:]))
-        rc, err = gate("sc_gate_band", "zz-paid", floor="Bogus")
-        case("the invalid-band refusal exits 5 and names the plan alias before -A",
-             rc == 5 and 0 <= err.find("zz-plan") < err.find("-A"), "rc=%s %s" % (rc, err[-500:]))
-        rc, err = gate("sc_gate_band", "zz-paid", authorized="1")
-        case("-A still launches and prints no hint", rc == 0 and "zz-plan" not in err, "rc=%s %s" % (rc, err[-400:]))
-        rc, err = gate("sc_check_gates", "zz-paid")
-        case("`--check` (sc_check_gates) refuses with the same plan hint",
-             rc == 5 and names_plan(err), "rc=%s %s" % (rc, err[-700:]))
-
-        short = {"schemaVersion": 1, "transport": "fake", "costModel": "marginal-usd", "sourceKind": "live",
-                 "observedAt": "2027-01-15T08:00:00Z", "status": "insufficient", "error": None, "liveFailure": None,
-                 "quota": None, "balance": {"amount": 0.0, "currency": "USD"}}
-        low = dict(short, status="available", balance={"amount": 0.5, "currency": "USD"})
-        for label, cap, floor in (("an insufficient balance", short, "0"), ("a balance below the floor", low, "1")):
-            rc, err = gate("sc_gate_capacity", "zz-paid", cap=cap, min_balance=floor, root="$FAKE_ROOT")
-            case("%s exits 6 and names the plan alias and its launcher" % label,
-                 rc == 6 and names_plan(err), "rc=%s %s" % (rc, err[-700:]))
-        rc, err = gate("sc_gate_capacity", "zz-lone", cap=short, root="$FAKE_ROOT")
-        case("a balance refusal on a row with no plan alias exits 6 and names none",
-             rc == 6 and "zz-plan" not in err, "rc=%s %s" % (rc, err[-500:]))
-        rc, err = gate("sc_check_gates", "zz-paid", authorized="1", cap=short, root="$FAKE_ROOT")
-        case("`--check` reaching the balance refusal exits 6 and names the plan alias",
-             rc == 6 and names_plan(err), "rc=%s %s" % (rc, err[-700:]))
-
-        peak = "2026-09-16T02:00:00Z"
-        rc, err = gate("sc_gate_price_window", "zz-paid", at=peak)
-        case("a peak-window refusal exits 11 and names the plan alias before the -W next step",
-             rc == 11 and names_plan(err) and 0 <= err.find("zz-plan") < err.find("-W"), "rc=%s %s" % (rc, err[-700:]))
-        rc, err = gate("sc_gate_price_window", "zz-lone", at=peak)
-        case("a peak refusal on a row with no plan alias exits 11 and names none",
-             rc == 11 and "zz-plan" not in err, "rc=%s %s" % (rc, err[-500:]))
-        funded = dict(short, status="available", balance={"amount": 50.0, "currency": "USD"})
-        rc, err = gate("sc_check_gates", "zz-paid", authorized="1", cap=funded, at=peak, root="$FAKE_ROOT")
-        case("`--check` reaching the peak refusal exits 11 and names the plan alias",
-             rc == 11 and names_plan(err), "rc=%s %s" % (rc, err[-700:]))
-    else:
-        case("bash is available for the launcher cases", False, "no bash on PATH")
     return report(cases)
 
 

@@ -37,7 +37,7 @@ class TestProfileContract(unittest.TestCase):
 
     def run_tool(self):
         return subprocess.run([sys.executable, str(TOOL), str(self.runs)], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=120)
+                              encoding="utf-8", errors="replace")
 
     def test_well_formed_trx_is_profiled(self):
         (self.unit / "results.trx").write_text(TRX, encoding="utf-8")

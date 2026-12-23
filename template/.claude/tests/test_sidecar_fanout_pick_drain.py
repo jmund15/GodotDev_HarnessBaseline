@@ -271,10 +271,10 @@ def plan_job_counts_placements_without_refusing_a_forecast():
     out = sf.Path(tempfile.mkdtemp(dir=TMP))
     data = route(PA)
     try:
-        sf.plan_job(job("first", plan=PA), data, out, False)
+        sf.plan_job(job("first", plan=PA), data, out)
         placed = copy.deepcopy(sf.PLACED)
         try:
-            sf.plan_job(job("second", plan=PA), data, out, False)
+            sf.plan_job(job("second", plan=PA), data, out)
             second = "launched"
         except sf.JobError as exc:
             second = str(exc)
@@ -285,14 +285,6 @@ def plan_job_counts_placements_without_refusing_a_forecast():
         sf._LIVE.update(saved[1])
         sf.PLACED.clear()
     return placed.get(PA) == [SIG] and final.get(PA) == [SIG, SIG] and second == "launched"
-
-
-def live_launchers_charge_their_own_estimate():
-    plant(PA)
-    table = {1: {"cmd": "bash .claude/scripts/anthropic_sidecar.sh -m %s -e high -G %s -l x -f p.md -R r.json" % (ALIAS, KIND),
-                 "name": "bash.exe", "pid": 1}}
-    load = sf.live_plan_load(table, DATA)
-    return load.get(PA) == [SIG]
 
 
 def pick_and_admission_agree_on_the_same_readings():
@@ -387,31 +379,14 @@ def a_stated_unknown_prints_its_reason_without_malformed():
             and "malformed" not in err)
 
 
-def hook_admits_forecasts_but_refuses_spent_allowance():
-    import sidecar_dispatch_context as hook
-    from types import SimpleNamespace
-    fanout = object()
-    roomy = reading(PA, 96)
+def admission_admits_forecasts_but_refuses_spent_allowance():
+    """A forecast-only shortfall admits; a spent reading refuses."""
     spent = dict(reading(PA, 100), status="exhausted")
-    with patch.object(hook, "sidecar_fanout", sf), patch.object(hook, "_read_fanout",
-            return_value=(SimpleNamespace(refold=False), None, route(PA), [job(plan=PA)], None)), \
-            patch.dict(os.environ, {"HARNESS_SIDECAR_PREFLIGHT": "1"}):
-        with patch.object(pb.provider_capacity, "cached", return_value=roomy), \
-                patch.object(hook, "run_bounded") as confirm:
-            admit = hook.fanout_capacity_refusal(fanout, sf.REPO, time.monotonic() + 10)
-        confirm.assert_not_called()
-        refusals = []
-        for result in (SimpleNamespace(returncode=0, stdout=json.dumps(spent)),
-                       SimpleNamespace(returncode=0, stdout=json.dumps(roomy)),
-                       SimpleNamespace(returncode=None, stdout="")):
-            with patch.object(pb.provider_capacity, "cached", return_value=spent), \
-                    patch.object(hook, "run_bounded", return_value=result) as confirm:
-                refusals.append(hook.fanout_capacity_refusal(fanout, sf.REPO, time.monotonic() + 10))
-            confirm.assert_called_once()
-            argv, timeout = confirm.call_args.args
-            assert argv == [sys.executable, str(hook.TOOLS / "provider_capacity.py"), PA]
-            assert 0 < timeout <= 10
-    return admit is None and bool(refusals[0]) and refusals[1:] == [None, None]
+    verdicts = []
+    for value in (reading(PA, 96), spent):
+        with patch.object(pb, "read_capacity", lambda *a, value=value, **k: value):
+            verdicts.append(sf.admission_refusal([job(plan=PA)], route(PA)))
+    return verdicts[0] is None and bool(verdicts[1])
 
 
 def slot(plan, effort="high", candidates=()):
@@ -570,9 +545,6 @@ def a_pre_spawn_refusal_is_not_a_job_that_drew_quota():
     return waves.states[PA].ended == [] and not any("resize" in line for line in said)
 
 
-LAUNCHERS = {plan: sf._posix(model_registry.transport_meta(plan, DATA)["launcher"]) for plan in (PA, PB)}
-
-
 def scene(jobs=None, chains=None, start=None, used=None, max_parallel=1, plans=(PA,), exit_of=None,
           on_launch=None, on_decide=None, detached=False, refused=None, **plant_kw):
     """`main` over a planted jobs file, its worker pool real and its launcher stubbed. `start` {plan: used%} is
@@ -604,7 +576,7 @@ def scene(jobs=None, chains=None, start=None, used=None, max_parallel=1, plans=(
 
     def launch(argv, **kwargs):
         label = argv[argv.index("-l") + 1]
-        plan = next(name for name, path in LAUNCHERS.items() if path == argv[1])
+        plan = sf.plan_of(argv)
         with guard:
             ctx["launches"].append((label, plan))
             ctx["argv"].setdefault(label, []).append(list(argv))
@@ -621,6 +593,7 @@ def scene(jobs=None, chains=None, start=None, used=None, max_parallel=1, plans=(
         record = argv[argv.index("-R") + 1]
         codes[record] = code
         sf.Path(record + ".exit").write_text(str(code), encoding="utf-8")
+        sf.Path(record + ".journal.jsonl").write_text('{"event": "ended", "code": %s}\n' % code, encoding="utf-8")
         if not (refused and refused(label, plan)):
             sf.Path(argv[argv.index("-P") + 1]).write_text("stream of launch %d of %s on %s\n" % (
                 len(ctx["argv"][label]), label, plan), encoding="utf-8")
@@ -637,8 +610,7 @@ def scene(jobs=None, chains=None, start=None, used=None, max_parallel=1, plans=(
         running.append(parallel)
         ctx.update(parallel=parallel, kwargs=kwargs)
         flat = [(label, argv if detached else [a for a in argv if a != "-X"], path) for label, argv, path in planned]
-        with patch.object(sf.subprocess, "call", side_effect=launch), \
-                patch.object(sf, "supervised_launch", side_effect=lambda label, child, env, argv=None: child()):
+        with patch.object(sf.subprocess, "call", side_effect=launch):
             ctx["results"] = real_run(flat, parallel, out_dir, **kwargs)
         return ctx["results"]
 
@@ -663,8 +635,10 @@ def named(count, plan=PA):
     return [job("j%d" % n, plan=plan) for n in range(1, count + 1)]
 
 
-def inventory_labels(got):
-    return {row["label"] for row in json.loads(next(got["out"].glob("*.inventory.json")).read_text(encoding="utf-8"))["jobs"]}
+def waited_on(got):
+    """The jobs a watcher still waits for: their inventory rows carry no `refused` reason."""
+    rows = json.loads(next(got["out"].glob("*.inventory.json")).read_text(encoding="utf-8"))["jobs"]
+    return {row["label"] for row in rows if not row.get("refused")}
 
 
 def width_peak(target, seconds=3):
@@ -778,16 +752,16 @@ def spent_plan_moves_the_remaining_jobs_to_the_route_sibling_through_the_worker_
             and all(row["exit"] == 0 for row in got["results"].values()))
 
 
-def a_moved_job_leaves_the_inventory_pointing_at_its_new_launcher():
+def a_moved_job_leaves_the_inventory_naming_its_new_plan():
     jobs = [job("j%d" % n) for n in range(1, 7)]
     got = scene(jobs, start={PA: 70, PB: 95},
                 used=lambda plan, ctx: (100 if ctx["ended"] else 70) if plan == PA else 95, plans=(PA, PB))
-    rows = {row["label"]: row.get("launcher") for row in json.loads(
+    rows = {row["label"]: row.get("plan") for row in json.loads(
         next(got["out"].glob("*.inventory.json")).read_text(encoding="utf-8"))["jobs"]}
-    return rows.get("j1") != rows.get("j2") and rows.get("j2") == rows.get("j6") and rows.get("j2")
+    return rows.get("j1") == PA and rows.get("j2") == rows.get("j6") == PB
 
 
-def spent_plan_without_a_sibling_ends_the_rest_not_run_and_off_the_inventory():
+def spent_plan_without_a_sibling_ends_the_rest_not_run_with_the_reason_on_its_row():
     got = scene(named(7), start={PA: 82}, used=lambda plan, ctx: 100 if len(ctx["ended"]) >= 3 else 82)
     results = got["results"]
     expected = "not run: plan %s has no room (read before launch); rerun after %s" % (
@@ -795,7 +769,7 @@ def spent_plan_without_a_sibling_ends_the_rest_not_run_and_off_the_inventory():
     return (sorted(label for label, _ in got["launches"]) == ["j1", "j2", "j3"]
             and all(results["j%d" % n]["exit"] is None and results["j%d" % n]["error"] == expected
                     for n in range(4, 8))
-            and inventory_labels(got) == {"j1", "j2", "j3"})
+            and waited_on(got) == {"j1", "j2", "j3"})
 
 
 def a_named_plan_job_ends_not_run_when_its_plan_is_spent_though_a_sibling_has_room():
@@ -812,7 +786,7 @@ def a_usage_limit_exit_stops_the_plans_unlaunched_jobs_with_the_not_run_error():
             and all(results["j%d" % n]["exit"] is None
                     and results["j%d" % n]["error"] == "not run: plan %s has no room (read before launch); "
                     "rerun after the plan resets" % PA for n in range(2, 6))
-            and inventory_labels(got) == {"j1"})
+            and waited_on(got) == {"j1"})
 
 
 def a_usage_limit_exit_moves_unlaunched_jobs_to_a_sibling_with_room():
@@ -947,7 +921,7 @@ def a_job_a_usage_limit_stops_mid_run_continues_as_a_fresh_session_on_a_sibling_
             and "-r" not in second and second[second.index("-f") + 1] == first[first.index("-f") + 1]
             and record.endswith("j1.attempt2.record.json") and record != first[first.index("-R") + 1]
             and [(c["plan"], c["exit"]) for c in continued(got)] == [(PA, sf.USAGE_LIMIT_EXIT)]
-            and inventory_labels(got) == {"j1"}
+            and waited_on(got) == {"j1"}
             and next(row for row in json.loads(next(got["out"].glob("*.inventory.json")).read_text(encoding="utf-8"))
                      ["jobs"] if row["label"] == "j1")["recordPath"].endswith("j1.attempt2.record.json"))
 
@@ -1078,8 +1052,8 @@ def plan_job_records_each_jobs_plan_signature_and_route_candidates():
     out = sf.Path(tempfile.mkdtemp(dir=TMP))
     data = route(PA, PB)
     try:
-        sf.plan_job(job("fixed", plan=PB), data, out, False)
-        sf.plan_job(job("free"), data, out, False)
+        sf.plan_job(job("fixed", plan=PB), data, out)
+        sf.plan_job(job("free"), data, out)
         fixed, free = sf.SLOTS["fixed"], sf.SLOTS["free"]
     finally:
         pb.read_capacity = saved[0]
@@ -1106,9 +1080,8 @@ for fn in (incident_goes_to_the_plan_that_holds_it, incident_alone_is_admitted_w
            admission_admits_a_one_plan_job_over_forecast,
            admission_admits_a_one_plan_job_that_fits_and_one_it_cannot_read,
            admission_admits_a_file_beyond_its_summed_forecast, a_named_plan_stays_named_over_forecast,
-           plan_job_counts_placements_without_refusing_a_forecast, live_launchers_charge_their_own_estimate,
            pick_and_admission_agree_on_the_same_readings, zero_headroom_on_every_plan_still_refuses,
-           hook_admits_forecasts_but_refuses_spent_allowance,
+           admission_admits_forecasts_but_refuses_spent_allowance,
            a_roomy_plan_blocked_by_a_short_window_is_reported_over_a_drained_long_window,
            the_placement_line_names_an_unreadable_plan_once_and_drops_it,
            a_stated_unknown_prints_its_reason_without_malformed,
@@ -1134,8 +1107,8 @@ for fn in (incident_goes_to_the_plan_that_holds_it, incident_alone_is_admitted_w
            observed_half_the_forecast_launches_the_next_job_beside_the_running_one,
            observed_double_the_forecast_waits_for_the_running_job_instead_of_overdrafting,
            spent_plan_moves_the_remaining_jobs_to_the_route_sibling_through_the_worker_pool,
-           a_moved_job_leaves_the_inventory_pointing_at_its_new_launcher,
-           spent_plan_without_a_sibling_ends_the_rest_not_run_and_off_the_inventory,
+           a_moved_job_leaves_the_inventory_naming_its_new_plan,
+           spent_plan_without_a_sibling_ends_the_rest_not_run_with_the_reason_on_its_row,
            a_named_plan_job_ends_not_run_when_its_plan_is_spent_though_a_sibling_has_room,
            a_usage_limit_exit_stops_the_plans_unlaunched_jobs_with_the_not_run_error,
            a_usage_limit_exit_moves_unlaunched_jobs_to_a_sibling_with_room,

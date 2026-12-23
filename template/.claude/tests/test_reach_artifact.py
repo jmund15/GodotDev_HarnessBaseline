@@ -3,9 +3,9 @@ a spelling), `task_brief_facts.py` injects the units those fields declare, and `
 names.
 
 One table, `CASES`, holds a planted artifact, a clean one and a second planted shape for each field the design names
-(`reference-reach-2026-11-29.md` §8.1); `PLANTED_KEYS` is derived from it, so the census cannot see a key the proofs do
+(`reference-reach-2026-11-29.md` §8.1); `PLANTED_KEYS` is derived from it, so no declared key can pass as planted when the proofs do
 not plant. Every artifact is parsed by the launch path's own readers (`sidecar_fanout.parse_jobs`,
-`dispatch_result.task_block`, `tool_profiles`, `_wide_runs.classify`); a field never comes from words in prose.
+`dispatch_result.task_block`, `tool_profiles`); a field never comes from words in prose.
 
     python3 .claude/tests/test_reach_artifact.py
 """
@@ -19,9 +19,6 @@ from _reach_plant import HOOKS, TOOLS, Plant, reference  # noqa: E402
 
 SCRATCH = ".claude/scratch/x/"
 BASE = {"label": "a", "kind": "scout"}
-WIDE_BRIEF = "# Brief\n\nRun the whole battery:\n\n```bash\npython3 .claude/scripts/harness_tests.py --close\n```\n"
-WIDE_RUN = "python3 .claude/scripts/harness_tests.py --close"
-NARROW_RUN = "python3 .claude/tests/test_x.py"
 TASK_BRIEF = '# Brief\n\n```task\n{"check": ["python3 x.py"]%s}\n```\n'
 LONG_REASON = "a same-task comparison of two rows, pinned on purpose"
 
@@ -53,13 +50,6 @@ CASES = {
                     TASK_BRIEF % ', "writeSet": ["y.py"]', {}),
     "review": (SCRATCH + "spec.json", json.dumps({"mode": "plan-check", "seats": [{"key": "a"}]}),
                json.dumps({"mode": "plan-check"}), jobs({"kind": "reviewer"}), {}),
-    # Declared `runs` decide; a brief's prose never does, so `b` in the clean shape names the wide runner in prose.
-    "runtime-concurrent": (SCRATCH + "jobs.json",
-                           jobs({"label": "a", "runs": [WIDE_RUN]}, {"label": "b", "runs": [WIDE_RUN]}),
-                           jobs({"label": "a", "runs": [WIDE_RUN]},
-                                {"label": "b", "runs": [NARROW_RUN], "promptFile": SCRATCH + "w1.md"}),
-                           jobs({"label": "c", "runs": [WIDE_RUN]}, {"label": "d", "runs": [WIDE_RUN]}),
-                           {SCRATCH + "w1.md": WIDE_BRIEF}),
     "workflow-script": (".claude/workflows/probe.js", "export default async function run() {}\n",
                         "export default async function run() {}\n", "// second script\n", {}),
 }
@@ -70,8 +60,7 @@ CLEAN_PATH = {"workflow-script": SCRATCH + "tool.js"}
 # holds (`test_the_lean_unit_rides_a_rows_write_only_while_the_owners_lean_condition_holds`).
 PLANTED_KEYS = tuple(("artifact", field) for field in CASES) + (("artifact", "lean"),)
 
-ADAPTATION = {"gate_cadence": {"slice": [], "merge": [], "close": [], "wide": [
-    {"runner": r"(?i)(?:python3?\s+)?(?:\S*/)?harness_tests\.py\b", "exempt": [], "narrow": None}]}}
+ADAPTATION = {"gate_cadence": {"slice": [], "merge": [], "close": []}}
 
 
 def _modules():
@@ -219,31 +208,16 @@ def test_fields_read_names_the_files_a_jobs_file_is_judged_on_and_nothing_for_an
     assert artifact.fields_read(named, text)[0] == artifact.fields(named, text)
 
 
-def test_fields_read_names_the_scripts_a_brief_orders_to_the_scan_depth():
-    _, artifact, _ = _modules()
-    plant = _planted_tree()
-    inner = _put(plant, "scripts/inner.sh", "echo nothing\n")
-    outer = _put(plant, "scripts/outer.sh", "bash scripts/inner.sh\n")
-    _put(plant, SCRATCH + "wb.md", "# Brief\n\n```task\n{\"check\": [\"bash scripts/outer.sh\"]}\n```\n")
-    named = _put(plant, SCRATCH + "wrap.json", jobs({"promptFile": SCRATCH + "wb.md", "kind": "author"}))
-    got = {os.path.normpath(p) for p in artifact.fields_read(named, open(named, encoding="utf-8").read())[1]}
-    assert {os.path.normpath(outer), os.path.normpath(inner)} <= got, got
-
-
 def test_each_moved_orchestration_reference_declares_a_key_a_proof_plants_and_dispatch_rows_stays_on_every_rows_write():
     """The decision, not the placement: a moved reference reaches its reader only through the keys it declares, so each
-    declares at least one, of a kind the hooks serve, that some `test_reach_*.py` proof plants (the census's `unplanted`
-    rule, on the declarations the real tree carries). Which field a reference sits on is its author's to move."""
+    declares at least one, of a kind the hooks serve, that some `test_reach_*.py` proof plants (on the declarations the real tree carries). Which field a reference sits on is its author's to move."""
     import _reach
-    sys.path.insert(0, TOOLS)
-    import load_census
+    from _reach_plant import planted_keys
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     declared = {os.path.basename(d.path): set(d.keys) for d in _reach.declared(root)
                 if d.path.startswith(".claude/skills/orchestration/reference/")}
-    errors = []
-    planted = load_census.planted_keys(pathlib.Path(root) / ".claude", errors)
-    assert not errors, errors
-    for name in ("later_rounds.md", "spend_lean.md", "slice_pins.md", "drive_dispatch.md", "dispatch_rows.md"):
+    planted = planted_keys(pathlib.Path(root) / ".claude" / "tests")
+    for name in ("later_rounds.md", "spend_lean.md", "slice_pins.md", "dispatch_rows.md"):
         keys = declared.get(name)
         assert keys, name + " declares no key, so no hook delivers it"
         assert all(kind in _reach.KINDS for kind, _ in keys), (name, keys)
@@ -313,7 +287,7 @@ def test_launch_artifacts_reads_the_files_a_launch_names_though_they_were_writte
     jobs_path = _put(plant, SCRATCH + "jobs.json", jobs_text)
     _put(plant, SCRATCH + "args.json", json.dumps({"jobs": [dict(BASE, plan="codex")]}))
     script = _put(plant, ".claude/workflows/probe.js", "// probe\n")
-    brief = _put(plant, SCRATCH + "b.md", TASK_BRIEF % "")
+    _put(plant, SCRATCH + "b.md", TASK_BRIEF % "")
 
     def pairs(tool, tool_input):
         return dict(artifact.launch_artifacts(plant.payload(tool, tool_input)))
@@ -325,7 +299,7 @@ def test_launch_artifacts_reads_the_files_a_launch_names_though_they_were_writte
     argsfile = pairs("Workflow", {"script": "x", "args": {"argsFile": SCRATCH + "args.json"}})
     assert list(argsfile) == [], "argsFile is retired: its path names no launch artifact"
     direct = pairs("Bash", {"command": "bash .claude/tools/claude_sidecar.sh -m m1 -l a -f %sb.md" % SCRATCH})
-    assert direct == {brief: TASK_BRIEF % ""}, direct
+    assert direct == {}, "a launcher typed by hand is no launch path, so its flags name no artifact"
     union = set().union(*(artifact.fields(path, text) for path, text in fanout.items()))
     assert {"rows", "plan"} <= union and "brief" not in union, union
 
@@ -365,15 +339,15 @@ def test_a_bash_heredoc_that_writes_a_jobs_file_draws_its_unit():
     assert "UNIT-ARTIFACT-ROWS" in got and "UNIT-COMPANION-ONLY" not in got, got
 
 
-def test_every_shell_write_form_the_floor_reads_draws_the_unit():
+def test_every_literal_redirect_or_tee_write_draws_the_unit():
+    """`_shell_place.writes` reads literal redirect and `tee` targets; a run-time value (a variable) and an
+    interpreter's own writes are not read, so they draw no unit."""
     plant = _planted_tree()
     text = jobs({"plan": "claude"})
     path = _put(plant, SCRATCH + "jobs.json", text)
     forms = {
         "absolute redirect": _heredoc(path, text),
         "tee after cd": "cd %s && tee jobs.json <<'EOF' >/dev/null\n%s\nEOF" % (SCRATCH, text),
-        "a variable that holds the path": "f=%sjobs.json; cat > \"$f\" <<'EOF'\n%s\nEOF" % (SCRATCH, text),
-        "an inline python writer": "python3 - <<'PY'\nopen('%sjobs.json', 'w').write('x')\nPY" % SCRATCH,
     }
     for form, command in forms.items():
         got = _context(_bash(plant, command, sid="form-" + form.replace(" ", "-")))

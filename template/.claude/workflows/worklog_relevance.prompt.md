@@ -5,8 +5,9 @@ of the backlog — the calling session never loads it. Return structured JSON on
 
 ## Inputs
 
-- Index: `.claude/worklog-titles.md` (repo-relative). Active `[ ]` items only, grouped under
-  `## <domain>` headings, one item per line as `- <class> · <scope> · <title>`.
+- Index: `.claude/worklog-titles.md` (repo-relative). Open items in `## Active` (ready) and
+  `## Ledger` (waiting), grouped under `### <domain>` headings, one item per line as
+  `- <class> · <scope> · <title>`.
 - Source of truth: `{{VAULT_ROOT}}\DevProjects\{{PROJECT_NAME}}\Claude\TODO\Worklog.md`.
   The index is derived and can lag; it also excludes Future Scope, User-Tasks, and completed items
   **by design**, so an item's absence from the index is NOT evidence the item does not exist.

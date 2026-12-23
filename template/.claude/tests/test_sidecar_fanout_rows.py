@@ -4,7 +4,7 @@ the union of those rows' plans with `place_job`, then runs the cheapest listed r
 
 The failure this proves: every overnight job pinned an Anthropic row while Codex and Go read Surplus,
 because a job's alias fixed its transport and so the plans `place_job` ranked. Every case plants the capacity
-readings, the registry's live plans and the finished-job history; no process is a real launcher and nothing is billed.
+readings, the registry's live plans and the finished-job history; no process is a real runner and nothing is billed.
 The provider_bands cases at the end prove the amendment: a rate measured over a span forecasts no further than it.
 
 Run: python3 .claude/tests/test_sidecar_fanout_rows.py
@@ -34,6 +34,8 @@ pb = sf.provider_bands
 import dispatch_size  # noqa: E402
 
 DATA = model_registry.load()
+for _row in DATA["models"]:
+    _row.pop("status", None)  # a row the live table marks unavailable today is no part of these cases
 NOW = time.time()
 WEEK_MIN = 7 * 24 * 60
 LEFT = 0.45
@@ -97,7 +99,7 @@ def plan(readings, jobspec, data, samples=None):
     try:
         with contextlib.redirect_stderr(err):
             try:
-                got = sf.plan_job(jobspec, data, TMP, False)[1]
+                got = sf.plan_job(jobspec, data, TMP)[1]
             except sf.JobError as exc:
                 got = "REFUSED: " + str(exc)
     finally:
@@ -109,12 +111,8 @@ def flag(argv, name):
     return argv[argv.index(name) + 1] if isinstance(argv, list) and name in argv[:-1] else None
 
 
-def launcher_of(plan_name):
-    return (model_registry.transport_meta(plan_name, DATA) or {}).get("launcher")
-
-
 def argv_plan(argv):
-    return os.path.basename(argv[1]) if isinstance(argv, list) else None
+    return sf.plan_of(argv) if isinstance(argv, list) else None
 
 
 CASES = []
@@ -130,31 +128,7 @@ def rows_land_on_the_surplus_plan_with_that_rows_alias_and_effort():
     argv, err = plan({"anthropic": reading("anthropic", 0.8), "codex": reading("codex", 1.1, "Surplus")},
                      job(rows={"sonnet": "medium", "sol": "medium"}), live("anthropic"))
     return (flag(argv, "-m") == "sol" and flag(argv, "-e") == "medium"
-            and argv_plan(argv) == os.path.basename(launcher_of("codex"))), str(argv)[:300] + err[-300:]
-
-
-def without_launcher(data, plan_name):
-    """`data` with `plan_name`'s launcher pointing at a file that does not exist."""
-    data = copy.deepcopy(data)
-    data["transports"][plan_name]["launcher"] = ".claude/scripts/absent_planted_sidecar.sh"
-    return data
-
-
-@case
-def a_plan_whose_launcher_file_is_absent_is_not_picked():
-    # Live shape (one observed build): antigravity ranked first for rows {sonnet, neon} while its launcher was not on
-    # disk; four jobs died at once with "No such file or directory".
-    argv, err = plan({"anthropic": reading("anthropic", 0.8), "codex": reading("codex", 1.1, "Surplus")},
-                     job(rows={"sonnet": "medium", "sol": "medium"}), without_launcher(live("anthropic"), "codex"))
-    return (flag(argv, "-m") == "sonnet"
-            and argv_plan(argv) == os.path.basename(launcher_of("anthropic"))), str(argv)[:300] + err[-300:]
-
-
-@case
-def a_job_whose_every_plan_lacks_its_launcher_is_refused_naming_it():
-    argv, err = plan({"codex": reading("codex", 1.1, "Surplus")}, job(rows={"sol": "medium"}),
-                     without_launcher(live("anthropic"), "codex"))
-    return isinstance(argv, str) and "absent_planted_sidecar.sh" in argv, str(argv)[:300] + err[-300:]
+            and argv_plan(argv) == "codex"), str(argv)[:300] + err[-300:]
 
 
 @case
@@ -164,7 +138,7 @@ def rows_over_three_routes_land_on_go_when_go_ranks_first():
     argv, err = plan(readings, job(rows={"sonnet": "medium", "sol": "medium", "go-deepseek-flash": "high"}),
                      live("anthropic", "anthropic-secondary"))
     return (flag(argv, "-m") == "go-deepseek-flash" and flag(argv, "-e") == "high"
-            and argv_plan(argv) == os.path.basename(launcher_of("go"))), str(argv)[:300] + err[-300:]
+            and argv_plan(argv) == "go"), str(argv)[:300] + err[-300:]
 
 
 @case
@@ -196,7 +170,7 @@ def a_one_row_job_places_as_before_and_names_its_row():
     argv, err = plan(readings, job(alias="sonnet", effort="medium"), live("anthropic"))
     same = plan(readings, job(rows={"sonnet": "medium"}), live("anthropic"))[0]
     return (flag(argv, "-m") == "sonnet" and flag(argv, "-e") == "medium"
-            and argv_plan(argv) == os.path.basename(launcher_of("anthropic"))
+            and argv_plan(argv) == "anthropic"
             and same == argv and "plan anthropic, row sonnet (medium)" in err), str(argv)[:200] + err[-300:]
 
 
@@ -220,54 +194,45 @@ def a_listed_rows_plan_refused_at_launch_moves_the_job_to_the_next_rows_plan():
     pb.read_capacity = reader({"anthropic": reading("anthropic", 1.2), "codex": reading("codex", 0.9)})
     try:
         with contextlib.redirect_stderr(io.StringIO()):
-            argv = sf.plan_job(job(rows={"sonnet": "medium", "sol": "high"}), live("anthropic"), TMP, False)[1]
+            argv = sf.plan_job(job(rows={"sonnet": "medium", "sol": "high"}), live("anthropic"), TMP)[1]
         fallbacks = list(sf.FALLBACKS.get("j") or [])
     finally:
         pb.read_capacity = saved
     first = (flag(argv, "-m"), flag(argv, "-e"))
-    moved = [(entry[0], entry[1] == launcher_of("codex"), entry[2:]) for entry in fallbacks]
-    return first == ("sonnet", "medium") and moved == [("codex", True, ("sol", "high"))], repr((first, moved))
+    moved = [(entry[0], entry[1:]) for entry in fallbacks]
+    return first == ("sonnet", "medium") and moved == [("codex", ("sol", "high"))], repr((first, moved))
 
 
-FAKE = os.path.join(TMP, "fake_launcher.py")
+FAKE = os.path.join(TMP, "fake_runner.py")
 with open(FAKE, "w", encoding="utf-8") as fh:
     fh.write(
         "import os, sys\n"
         "a = sys.argv\n"
         "rec = a[a.index('-R') + 1]\n"
-        "mode = os.environ['FAKE_MODE']\n"
+        "mode = 'admit' if a[1] == 'codex' else 'refuse'\n"
         "open(rec + '.pid', 'w').write('2026-10-27T20:00:00Z pid=4242\\n')\n"
         "open(os.path.join(os.path.dirname(rec), 'calls.log'), 'a').write(\n"
         "    mode + ' ' + a[a.index('-m') + 1] + ' ' + (a[a.index('-e') + 1] if '-e' in a else '-') + '\\n')\n"
         "if mode == 'refuse':\n"
         "    open(rec + '.err', 'w').write('[sidecar] REFUSING: at its dispatch floor\\n')\n"
-        "    open(rec + '.exit', 'w').write('10\\n')\n"
+        "    open(rec + '.journal.jsonl', 'a').write('{\"event\": \"ended\", \"code\": 10, \"ran\": false}\\n')\n"
         "else:\n"
         "    open(a[a.index('-P') + 1], 'w').write('{}\\n')\n"
-        "    open(rec + '.exit', 'w').write('0\\n')\n"
+        "    open(rec + '.journal.jsonl', 'a').write('{\"event\": \"ended\", \"code\": 0}\\n')\n"
     )
-
-
-def fake(name, mode):
-    path = os.path.join(TMP, name + "_sidecar.sh")
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write("import os, runpy, sys\nos.environ['FAKE_MODE'] = %r\nsys.argv[0] = %r\nrunpy.run_path(%r, "
-                 "run_name='__main__')\n" % (mode, path, FAKE))
-    return path
 
 
 @case
 def the_launch_fallback_switches_alias_and_effort_to_the_next_rows():
     out = tempfile.mkdtemp(dir=TMP)
-    refuser, spare = fake("refuse", "refuse"), fake("admit", "admit")
     rec = sf._posix(os.path.join(out, "j.record.json"))
-    argv = [sys.executable, refuser, "-m", "sonnet", "-e", "medium", "-l", "j", "-R", rec,
+    argv = [sys.executable, FAKE, "anthropic", "-m", "sonnet", "-e", "medium", "-l", "j", "-R", rec,
             "-P", sf._posix(os.path.join(out, "j.stream")), "-X"]
     err = io.StringIO()
     with patch.dict(os.environ, {"LAUNCH_MIN_COMMIT_GIB": "0", "LAUNCH_MIN_PHYSICAL_GIB": "0"}), \
             contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
         results = sf.run_jobs([("j", argv, os.path.join(out, "j.out.json"))], 1, out,
-                              fallbacks={"j": [("codex", spare, "sol", "high")]})
+                              fallbacks={"j": [("codex", "sol", "high")]})
     calls = open(os.path.join(out, "calls.log"), encoding="utf-8").read().split("\n")
     return results["j"].get("exit") == 0 and calls[:2] == ["refuse sonnet medium", "admit sol high"], repr((calls, err.getvalue()))
 
@@ -289,6 +254,13 @@ def a_waves_move_to_another_route_takes_that_plans_row_and_signature():
     return (verdict.kind == "launch" and waves.plan_of("j") == "codex"
             and waves.slots["j"].signature == picks["codex"][2] and waves.row_of("j") == ("sol", "high")), repr(
         (verdict, waves.slots["j"]))
+
+
+@case
+def a_move_to_a_row_with_no_effort_clears_the_last_rows():
+    was = sf.placed_fields([sys.executable, sf.RUNNER, "anthropic", "-m", "sonnet", "-e", "medium"])
+    now = sf.placed_fields([sys.executable, sf.RUNNER, "anthropic", "-m", "bare"])
+    return dict(was, **now)["effort"] is None and was["effort"] == "medium", repr((was, now))
 
 
 @case
@@ -420,11 +392,37 @@ def a_rate_over_less_than_a_day_forecasts_no_further_than_its_span():
 
 
 @case
-def an_idle_full_plan_without_a_projection_ranks_below_a_plan_about_to_lose_quota_by_design():
+def a_full_plan_with_no_samples_has_no_projection_and_ranks_below_a_plan_about_to_lose_quota():
+    """0% used with a reset a full week away and no samples: no idle day is observed, so no forecast is made."""
     idle = pb.plan_room("idle", {}, reader({"idle": reading("idle", 1.0, left=1.0)}), NOW)
     losing = {"transport": "losing", "room": 0.7, "unusedAtReset": {"pct": 5.0, "basis": "average", "daysLeft": 1.0}}
     return ("unusedAtReset" not in idle and max([idle, losing], key=pb.pick_key)["transport"] == "losing"
-            and pb.pick_key(idle)[2] == 1.0), repr((idle, pb.pick_key(idle), pb.pick_key(losing)))
+            and pb.pick_key(idle)[1] == 0), repr((idle, pb.pick_key(idle), pb.pick_key(losing)))
+
+
+def quiet_day(plan_name, window_name="seven_day"):
+    """A day of samples, one every 37 minutes, each reading 0% used with its reset a full week after the read: the
+    shape the Google plan's start-on-use window logged while idle (2026-12-21)."""
+    return [{"plan": plan_name, "provider": plan_name, "window": window_name, "ts": NOW - 86000 + h * 2220,
+             "used": 0.0, "resets_at": NOW - 86000 + h * 2220 + WEEK_MIN * 60} for h in range(39)]
+
+
+def row_on(transport):
+    """A current executor row of `transport` in the live registry, so a roster change never breaks a case."""
+    return next(m["alias"] for m in DATA["models"] if m["transport"] == transport
+                and m.get("lifecycle") == "current" and "executor" in (m.get("roles") or []))
+
+
+@case
+def an_idle_plan_takes_a_job_that_lists_it_over_a_plan_forecast_to_waste_less():
+    """12-16 sprune1: anthropic-secondary (86% left, 5.3d) paid while antigravity read 7d 100% left, resets in 7.0d."""
+    secondary = reading_at("anthropic-secondary", 14.0, 5.3 / 7)
+    agy = reading_at("antigravity", 0.0, 1.0)
+    argv, err = plan({"anthropic-secondary": secondary, "antigravity": agy},
+                     job(rows={"sonnet": "high", row_on("antigravity"): "high"}), live("anthropic-secondary"),
+                     samples=quiet_day("antigravity"))
+    return (argv_plan(argv) == "antigravity" and flag(argv, "-m") == row_on("antigravity")
+            and "plan antigravity" in err), str(argv)[:200] + err[-400:]
 
 
 def reading_at(plan_name, used, left):
@@ -459,14 +457,55 @@ def a_plan_ahead_of_its_pace_never_takes_a_job_over_a_plan_with_more_room():
     samples = [{"plan": "anthropic", "provider": "anthropic", "window": "seven_day",
                 "ts": NOW - (1794404400 - ts), "used": used, "resets_at": reset} for ts, used in real]
     argv, err = plan(readings, job(alias="sonnet", effort="medium"), data, samples)
-    return (argv_plan(argv) == os.path.basename(launcher_of("anthropic-secondary"))
+    return (argv_plan(argv) == "anthropic-secondary"
             and "plan anthropic-secondary" in err and "unused at reset" not in err), str(argv)[:200] + err[-400:]
+
+
+def google_live():
+    """The live registry with the anthropic plan and every Google bucket available."""
+    data = live("anthropic")
+    for name in ("antigravity", "antigravity-claude", "antigravity-argon"):
+        data["transports"][name].pop("status", None)
+    return data
+
+
+@case
+def a_full_login_cap_sends_the_next_job_to_the_plan_that_holds_it():
+    """Two jobs already run on the Google login (one on each of two buckets): a job listing the third bucket's row
+    goes to the next plan, because the login's cap of two counts every bucket."""
+    readings = {"anthropic": reading_at("anthropic", 30.0, 0.6), "antigravity-claude": reading_at("antigravity-claude", 0.0, 1.0)}
+    load = {"antigravity": [("x", "high", "author")], "antigravity-argon": [("y", "high", "author")]}
+    fresh()
+    pb._samples = lambda: quiet_day("antigravity-claude")
+    spec = job(rows={"sonnet": "high", row_on("antigravity-claude"): "high"})
+    data = google_live()
+    route, legal = sf.job_routes(spec, data)
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        got = sf.pick_plan("j", route, legal, data, read=reader(readings), job=spec, load=load)
+    return got == "anthropic" and "antigravity-claude has no open slot" in err.getvalue(), got + err.getvalue()[-400:]
+
+
+@case
+def three_jobs_of_one_fan_out_put_two_on_the_idle_login_and_the_third_elsewhere():
+    fresh()
+    pb._samples = lambda: quiet_day("antigravity")
+    data = google_live()
+    readings = {"anthropic": reading_at("anthropic", 30.0, 0.6), "antigravity": reading_at("antigravity", 0.0, 1.0)}
+    saved, pb.read_capacity = pb.read_capacity, reader(readings)
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            got = [argv_plan(sf.plan_job(job(label, rows={"sonnet": "high", row_on("antigravity"): "high"}),
+                                         data, TMP)[1]) for label in ("a", "b", "c")]
+    finally:
+        pb.read_capacity = saved
+    agy, anth = "antigravity", "anthropic"
+    return got == [agy, agy, anth], str(got)
 
 
 def unmetered_data():
     """A planted registry with one unmetered plan (plan-quota + capacityUnsupported) and one row on it."""
-    return {"transports": {"agy": {"costModel": "plan-quota", "capacityUnsupported": {"reason": "no quota reader"},
-                                   "launcher": ".claude/scripts/agy_planted.sh"}},
+    return {"transports": {"agy": {"costModel": "plan-quota", "capacityUnsupported": {"reason": "no quota reader"}}},
             "models": [{"transport": "agy", "id": "agy/m", "alias": "agy-m", "roles": ["scout"]}]}
 
 
@@ -476,7 +515,7 @@ UNSUPPORTED = {"schemaVersion": 1, "transport": "agy", "costModel": "plan-quota"
 
 
 @case
-def an_unmetered_plan_decides_nothing_so_its_launcher_gate_decides():
+def an_unmetered_plan_decides_nothing_so_its_runner_gate_decides():
     fresh()
     data = unmetered_data()
     placed = sf.place_job(["agy"], data, reader({"agy": UNSUPPORTED}), NOW, {}, ())
@@ -493,7 +532,7 @@ def free_route(data=None, **cap):
     """`data` (default: the live registry, anthropic only) with a planted one-slot free route and its row `box-m`."""
     data = copy.deepcopy(data) if data is not None else live("anthropic")
     data["transports"]["box"] = {"costModel": "free", "capacityUnsupported": {"reason": "no account"},
-                                 "launcher": ".claude/scripts/box_planted.sh", "effortValues": ["low", "high"],
+                                 "effortValues": ["low", "high"],
                                  "maxChildren": {"count": 1, "basis": "one GPU"}, **cap}
     data["models"].append({"transport": "box", "id": "box/m", "alias": "box-m", "family": "box", "roles": ["executor"],
                            "lifecycle": "current", "limits": {"contextTokens": 1000000, "maxOutputTokens": 32000},
@@ -501,11 +540,6 @@ def free_route(data=None, **cap):
                            "effort": {"evidence": "see-ladder"}, "input": ["text"]})
     return data
 
-
-# The planted route's launcher is not on disk, and model_registry.missing_launcher drops such a plan.
-_missing_launcher = sf.model_registry.missing_launcher
-patch.object(sf.model_registry, "missing_launcher",
-             lambda name, data=None: None if name == "box" else _missing_launcher(name, data)).start()
 
 MIXED = {"sonnet": "medium", "box-m": "high"}
 
@@ -528,7 +562,7 @@ def pick(readings, rows, data, load=None, plans=None, rest=None):
 @case
 def a_mixed_job_runs_on_the_free_route_while_its_slot_is_open():
     argv, err = plan({"anthropic": reading("anthropic", 1.6, "Surplus")}, job(rows=MIXED), free_route())
-    return (flag(argv, "-m") == "box-m" and flag(argv, "-e") == "high" and argv_plan(argv) == "box_planted.sh"
+    return (flag(argv, "-m") == "box-m" and flag(argv, "-e") == "high" and argv_plan(argv) == "box"
             and "plan box, row box-m (high) (free: no quota, no charge; 1 job at a time (one GPU)" in err
             and "unreadable" not in err), str(argv)[:200] + err[-500:]
 
@@ -549,7 +583,7 @@ def two_mixed_jobs_of_one_fan_out_take_one_slot():
     saved, pb.read_capacity = pb.read_capacity, reader({"anthropic": reading("anthropic", 0.8)})
     try:
         with contextlib.redirect_stderr(io.StringIO()):
-            got = [flag(sf.plan_job(job(label, rows=MIXED), data, TMP, False)[1], "-m") for label in ("a", "b")]
+            got = [flag(sf.plan_job(job(label, rows=MIXED), data, TMP)[1], "-m") for label in ("a", "b")]
     finally:
         pb.read_capacity = saved
     return got == ["box-m", "sonnet"], str(got)

@@ -15,7 +15,7 @@ retire_when:
 **How to apply:**
 - Always pass `restrictToDir` as a **repo-relative posix path**: `.claude/auto-memory`, never `C:\Users\...`.
 - NEVER conclude "directory X isn't indexed" from a restricted query alone — a path-format mismatch looks identical to genuine absence. Confirm with an **unrestricted** query for a phrase distinctive to that directory.
-- A subdirectory `searchDir` builds a separate index at `<dir>/.search-index/` and ignores the repo `.gitignore`. Use the repo root; its index already covers `.claude/` including `auto-memory/`. `hooks/semantic_search_scope_guard.py` enforces this: `searchDir` must be the project root or a git top-level inside it, and `restrictToDir` must be repo-relative POSIX with no `.`, `..` or empty segment. Evidence: a `.claude` `searchDir` rebuilt a 3.4 GB index over 126,229 files on 2026-09-14.
+- The engine builds a separate index at `<dir>/.search-index/` for a subdirectory `searchDir` and ignores the repo `.gitignore`. The proxy (`tools/semantic_search_idle_proxy.mjs`) prevents both mistakes before the engine sees the call: a subfolder of a git checkout searches the checkout's one index, narrowed to it, and an absolute, backslash or `.`/`..` `restrictToDir` is rewritten. Evidence: a `.claude` `searchDir` rebuilt a 3.4 GB index over 126,229 files on 2026-09-14.
 
 **Concrete:** during the 2026-05-31 MCP→file memory migration, two probes with an absolute `restrictToDir` returned 0 results and nearly produced a false "auto-memory isn't indexed" conclusion that would have derailed the whole approach; an unrestricted query proved the dir was indexed at bm25=1.00.
 

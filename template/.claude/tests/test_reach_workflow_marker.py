@@ -1,6 +1,6 @@
 """Proof that the `workflow.results.json` marker is written at the PostToolUse of a Workflow launch
 (`hooks/task_brief_facts.py`, through `_reach_artifact.launch_results`), not on the PreToolUse launch path
-(`hooks/reach_observer.py`): only a launch the client accepted is marked, the launch path holds no lock, the call's files
+(`hooks/reach_carry.py`): only a launch the client accepted is marked, the launch path holds no lock, the call's files
 are parsed once per event, and a marker fault is the marker's own.
 
 Planted checkouts (`_reach_plant.Plant`), dispatchers driven in process; the client is the stubbed boundary.
@@ -59,7 +59,7 @@ def test_a_post_tool_use_launch_with_no_spill_dir_no_job_a_review_agents_spec_or
     assert marker_files(plant) == []
 
 
-def test_a_launch_names_its_files_once_per_event_in_the_post_and_the_pre_path():
+def test_a_launch_names_its_files_once_in_the_post_path_and_never_in_the_pre_path():
     import _reach_artifact
     plant = carry_plant(1)
     plant.write(".claude/scratch/run9/native.args.json", json.dumps(
@@ -71,7 +71,7 @@ def test_a_launch_names_its_files_once_per_event_in_the_post_and_the_pre_path():
     assert _kinds(plant, "solo.md") == "workflow-result", "the jobs file the call names carries the spill dir"
     with Counted(_reach_artifact, "launch_artifacts") as pre:
         launch_workflow(plant, args)
-    assert pre.calls == 1, pre.calls
+    assert pre.calls == 0, pre.calls
 
 
 def _expanded(plant, rel, jobs_file, inline=None):

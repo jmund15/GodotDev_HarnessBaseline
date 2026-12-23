@@ -53,14 +53,10 @@
     "rt-testability": {"home": "commands/agents/redteam_agents.md#rt-testability", "interaction": false},
     "types": {"home": "commands/agents/session_audit_agents.md#sa-intuitiveness-testability", "interaction": false}
   },
-  "proof_excluded": {
-    "test_roadmap_pos.py": "roadmap generator helper",
-    "test_setup-csharp-ls_contract.py": "setup script argument paths",
-    "test_skill_listing_review.py": "listing review report"
-  },
   "proof_bindings": {
     ".claude/CLAUDE.coding.md": ["test_claude_core_standalone.py", "test_claudemd_citations.py", "test_load_census_live_budgets.py"],
     ".claude/skills/architecture_philosophy/structure_rules.md": ["test_prose_adaptation_seams.py"],
+    ".claude/commands/agents/pr_classification.md": ["test_prose_adaptation_seams.py"],
     ".claude/commands/agents/session_audit_agents.md": ["test_instruction_quality_lens_seats.py"],
     ".claude/commands/pr_pipeline.md": ["test_pr_pipeline_command.py", "test_pr_pipeline_entries.py"]
   }

@@ -8,7 +8,7 @@ Authors the optional `## MVP Checkpoints` section on a topic-folder `roadmap.md`
 
 Existing MVPs are not overwritten — see *Step 1* for append-mode detection and the `--rewrite` exit.
 
-**Sister surface, mostly-disjoint:** `/update_roadmap` owns Parts + Mermaid + derived views + revision log, and recomputes the MVP section's derived elements each run (`skills/_brainstorm_shared/roadmap_triggers_mvp.md` §6.11 *Auto-computation*). `/mvp_plan` owns the MVP *narrative* (Goal / Validates / Acceptance / Excluded / Playtest / Required-Part membership) and sets the terminal `✅ Verified` status via `verify` mode. Both share the same revision log; both validate against the same `common.md` §6 schema.
+**Sister surface, mostly-disjoint:** `/update_roadmap` owns Parts + Mermaid + derived views + revision log, and recomputes the MVP section's derived elements each run (`skills/_brainstorm_shared/roadmap_triggers_mvp.md` §6.11 *Auto-computation*). `/mvp_plan` owns the MVP *narrative* (Goal / Validates / Acceptance / Excluded / Playtest / Required-Part membership) and sets the terminal `✅ Verified` status via `verify` mode. Both share the same revision log; both validate against the same `roadmap_schema.md` §6 schema.
 
 **When to invoke:**
 - Recommend per the authoring litmus in `skills/_brainstorm_shared/roadmap_triggers_mvp.md` §6.11's *When to author*.
@@ -44,7 +44,7 @@ If target roadmap doesn't exist → print *"No roadmap.md at <path> or ancestors
 
 Find the target `roadmap.md` per Arguments and load its Parts.
 
-**Sub-roadmap guard (FIRST check — runs before any other validation):** if the target roadmap's frontmatter has a `parent-roadmap` field (indicating it's a sub-roadmap per common.md §5.1 *deeper-scope* outcome), abort:
+**Sub-roadmap guard (FIRST check — runs before any other validation):** if the target roadmap's frontmatter has a `parent-roadmap` field (indicating it's a sub-roadmap per doc_conventions.md §5.1 *deeper-scope* outcome), abort:
 
 > *"MVP Checkpoints are top-level-roadmap-only per roadmap_triggers_mvp.md §6.11. This roadmap is a sub-roadmap of `<parent-roadmap path from frontmatter>`. Run `/mvp_plan` on the parent roadmap."*
 
@@ -97,7 +97,7 @@ After the seven fields, **initialize Status** to `🔨 In progress (0/Y parts)` 
 
 ### Step 5 — Render, present diff, apply
 
-Compose the full `## MVP Checkpoints` section per the §6.11 schema. Placement: between `## Ready for you (user-owned)` (last §6.5 derived view) and `## Spawned sub-brainstorms` (§6.6). If the existing roadmap has a non-canonical ordering (e.g., MVP section already between Mermaid and Blocked, per the encounter-extraction example), preserve the existing position — don't relocate; this command is appending content, not restructuring.
+Compose the full `## MVP Checkpoints` section per the §6.11 schema. Placement: between `## Ready for you (user-owned)` (last `roadmap_schema.md` §6.5 derived view) and `## Spawned sub-brainstorms` (§6.6). If the existing roadmap has a non-canonical ordering (e.g., MVP section already between Mermaid and Blocked, per the encounter-extraction example), preserve the existing position — don't relocate; this command is appending content, not restructuring.
 
 Show the user the full proposed section + the revision log entry:
 
@@ -127,7 +127,7 @@ After applying, suggest the user link each MVP from the parent design doc's Open
 Sets MVP-N's Status to `✅ Verified` after the user confirms a successful playtest. This is the **only** writer of the terminal status; `/update_roadmap` preserves it across runs and downgrades it only if a Required Part later regresses out of `complete`.
 
 1. Locate the roadmap (per Step 1) and resolve MVP-N. Miss → list existing MVP numbers + labels, exit (per Arguments edge-case table).
-2. Check every Required Part is `complete` (resolve cross-roadmap deps lazily per §6.8). Any incomplete → refuse: *"MVP-N has incomplete Required Parts: <list>. Verify only after all Required Parts complete and you've playtested."* Exit.
+2. Check every Required Part is `complete` (resolve cross-roadmap deps lazily per `roadmap_schema.md` §6.8). Any incomplete → refuse: *"MVP-N has incomplete Required Parts: <list>. Verify only after all Required Parts complete and you've playtested."* Exit.
 3. Confirm the user actually playtested: *"Mark MVP-N ✅ Verified? This asserts you playtested the milestone and it works."*
 4. On approval, set the Status line to `✅ Verified`, append a revision-log line `- YYYY-MM-DD — MVP-N verified (playtest passed) via /mvp_plan verify.`, and bump `last_revised`. Touch nothing else.
 
@@ -143,15 +143,14 @@ Sets MVP-N's Status to `✅ Verified` after the user confirms a successful playt
 | "Inline-author MVPs during `/architecture_brainstorm` Part authoring instead of routing through `/mvp_plan`" | The `architecture_brainstorm` skill surfaces the recommendation; it doesn't author. The MVP narrative is owned by `/mvp_plan` (`skills/_brainstorm_shared/roadmap_triggers_mvp.md` §6.11). |
 | "Hand-edit MVPs directly in roadmap.md" | The MVP narrative is owned by this command (`skills/_brainstorm_shared/roadmap_triggers_mvp.md` §6.11). Prefer `/mvp_plan refine MVP-N` for material changes. |
 | "Auto-fire /mvp_plan from /update_roadmap when Parts hide a playable milestone" | Routing-confusion failure mode. `/update_roadmap` must not auto-*fire* `/mvp_plan` (`skills/_brainstorm_shared/roadmap_triggers_mvp.md` §6.11). |
-| "Drive sub-roadmap creation from /mvp_plan when an MVP gets too big" | Out of scope. Sub-roadmap creation is a brainstorm-skill spawn-placement decision (`common.md §5.1`), driven by the *deeper scope* criterion. If an MVP's Required Parts span too much surface, that's a signal to invoke `/architecture_brainstorm` for the over-scoped Part, not to author the decomposition here. |
+| "Drive sub-roadmap creation from /mvp_plan when an MVP gets too big" | Out of scope. Sub-roadmap creation is a brainstorm-skill spawn-placement decision (`doc_conventions.md §5.1`), driven by the *deeper scope* criterion. If an MVP's Required Parts span too much surface, that's a signal to invoke `/architecture_brainstorm` for the over-scoped Part, not to author the decomposition here. |
 
 ---
 
 ## Cross-references
 
 - [`_brainstorm_shared/roadmap_triggers_mvp.md §6.11`](../skills/_brainstorm_shared/roadmap_triggers_mvp.md) — MVP Checkpoints schema (source of truth)
-- [`_brainstorm_shared/common.md §6.5`](../skills/_brainstorm_shared/common.md) — derived view section placement (MVPs sit between §6.5 and §6.6)
-- [`_brainstorm_shared/common.md §6`](../skills/_brainstorm_shared/common.md) — full roadmap.md schema
+- [`_brainstorm_shared/roadmap_schema.md §6`](../skills/_brainstorm_shared/roadmap_schema.md) — full roadmap.md schema; §6.5 places the derived views (MVPs sit between §6.5 and §6.6)
 - The `architecture_brainstorm` skill's Part-authoring MVP recommendation surfaces this command
 - [`/update_roadmap`](update_roadmap.md) — sibling executor for Parts + Mermaid + derived views
 - `obsidian_conventions` skill — wikilink and heading-anchor conventions for `Required Parts` links

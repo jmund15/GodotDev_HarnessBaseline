@@ -1,28 +1,21 @@
 #!/usr/bin/env python3
-"""The dispatch facts a launcher's `--check` prints before its verdict: the requested pin, the brief's size and the
-files it names, the profile's tier, the ladder row that serves it and the latest shape rating. Facts only, never a
-recommendation. `lib/sidecar_common.sh` `sc_check_dispatch_facts` runs this as
-
-    dispatch_facts.py <harness root> <default model> [--check] [launcher flags...]
-
-and a proof calls `fact_lines` (a generator of the lines) directly."""
+"""The dispatch facts printed before a launch's verdict: the requested pin, the brief's size and the files it
+names, the profile's tier, the ladder row that serves it and the latest shape rating. Facts only, never a
+recommendation. `fact_lines` is a generator of the lines; its caller hands it the job's values."""
 import sys
 from pathlib import Path
 
 LADDER_COLUMNS = ('model', 'strengths', 'evidence', 'intel', 'deleg', 'speed', 'cost', 'billing', 'taste', 'effort', '±')
 
 
-def fact_lines(root, default_model, args):
+def fact_lines(root, model, effort=None, profile=None, tier=None, brief=None):
     root = Path(root)
     sys.path[:0] = [str(root / 'tools'), str(root / 'hooks')]
-    import sidecar_argv, dispatch_size, model_registry, orchestration_metrics, tool_profiles, _dispatch_checks
-    flags = sidecar_argv.sidecar_flags(args[1:] if args[:1] == ['--check'] else args)
-    model = flags.get('m') or default_model
-    effort = flags.get('e') or 'unspecified'
-    profile = flags.get('G') or 'unspecified'
+    import dispatch_size, model_registry, orchestration_metrics, tool_profiles, _dispatch_checks
+    effort = effort or 'unspecified'
+    profile = profile or 'unspecified'
     kind_row = tool_profiles.load_table()['kinds'].get(profile) or {}
     yield f'requested pin: {model}·{effort}'
-    brief = flags.get('f')
     if brief:
         try:
             content = Path(brief).read_bytes()
@@ -38,7 +31,7 @@ def fact_lines(root, default_model, args):
     else:
         yield 'brief: not supplied'
     try:
-        tier = _dispatch_checks.job_tier(profile, flags.get('Q'))[0]
+        tier = _dispatch_checks.job_tier(profile, tier or None)[0]
     except ValueError as exc:
         tier = None
         yield f'tier: {exc}'
@@ -61,8 +54,3 @@ def fact_lines(root, default_model, args):
                else 'shape rating: none exists')
     except (OSError, ValueError, model_registry.RegistryError) as exc:
         yield f'dispatch facts: unreadable ({exc})'
-
-
-if __name__ == '__main__':
-    for line in fact_lines(sys.argv[1], sys.argv[2], sys.argv[3:]):
-        print(line)

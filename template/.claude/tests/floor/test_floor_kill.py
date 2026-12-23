@@ -1,8 +1,7 @@
-"""Process stops, TaskStop and terminal-window closes: every case of v1's `test_kill_guard.py` (byte-identical in
-both repos) as a row through `_floor.decide`.
+"""Process stops, TaskStop and terminal-window closes, each as a row through `_floor.decide`.
 
-PID resolution is planted (`kill_guard.commandline`), and name kills read a planted process table
-(`KILL_GUARD_PROCESS_TABLE`), so no row reads the live machine.
+A raw stop is judged by the call's own tokens (`kill_guard.stop_verdict`): no row reads a process table. Who owns a
+process is `tools/reap.py`'s question and `tests/test_reap.py`'s proof.
 """
 import json
 import os
@@ -13,34 +12,14 @@ import pytest
 import kill_guard as kg
 from case import bash, decide, derived, taskstop
 
-FAKE = {
-    "21764": "python3 tools/regression_gate_poll.py --live|python.exe",
-    "9001": "grep -rl claude-gpt /c/Users/<user>/|grep.exe",
-    "9002": "node C:/Users/<user>/AppData/.../semantic-search/server.js|node.exe",
-    "9003": "claude.exe --resume|claude.exe",
-    "9004": "pwsh -File .claude/scripts/gate_chain.ps1|pwsh.exe",
-    "9005": "",
-    "9010": "python3 .claude/tools/lf_normalize.py|python.exe",
-    "9011": "bash C:/Users/<user>/Game_Dev/BenchmarkArms/logs/x/run_grid.snapshot.20260915T161253Z.sh x sol:1|bash.exe",
-    # v1's sidecar layer (test_kill_guard.py's FAKE rows): its fan-out and launcher children are billed arms.
-    "9012": "python3 .claude/tools/sidecar_fanout.py .claude/scratch/jobs.json --compare|python.exe",
-    "53236": "C:/Program Files/Git/bin/bash.exe .claude/scripts/codex_proxy_sidecar.sh -m luna|bash.exe",
-    "9006": 'python3 -c "import time; time.sleep(600)  # sidecar_launch.py"|python3.exe',
-    "9007": "python3 .claude/tools/sidecar_launch.py --job x|python3.exe",
-    "9008": "bash .claude/scripts/watch_sidecar.sh|bash.exe",
-    "9013": "python3 .claude/scripts/harness_tests.py --close|python.exe",
-}
-REAL_COMMANDLINE = kg.commandline
-
 
 @pytest.fixture(autouse=True)
-def planted(tmp_path, monkeypatch, project_values):
-    monkeypatch.setattr(kg, "commandline", lambda pid, msys_first=False, deadline=None: FAKE.get(pid))
-    empty = tmp_path / "empty_table.json"
-    empty.write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("KILL_GUARD_PROCESS_TABLE", str(empty))
-    monkeypatch.delenv("HARNESS_ALLOW_KILL", raising=False)
-    return tmp_path
+def planted_job_state(tmp_path, monkeypatch):
+    """A TaskStop reads the session's job records: each case gets its own, never the machine's."""
+    monkeypatch.setenv("HARNESS_HOOK_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("SIDECAR_DISPATCH_OWNER", raising=False)
+    monkeypatch.delenv("SIDECAR_FANOUT_ID", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_REMOTE", raising=False)
 
 
 def reason(command, cwd=None):
@@ -48,312 +27,90 @@ def reason(command, cwd=None):
     return got.reason if got.denied else None
 
 
-# --- pid kills ---------------------------------------------------------------------------------------------------
-PID_DENIED = [
-    ("the incident's form (MSYS_NO_PATHCONV taskkill) on a gate run", "MSYS_NO_PATHCONV=1 taskkill /PID 21764 /T /F", "gate"),
-    ("a peer Claude session", "taskkill /PID 9003 /F", "possibly a peer"),
-    ("a gate run", "taskkill /PID 9004 /F", "gate"),
-    ("an unresolvable pid fails closed", "taskkill /PID 4242 /T /F", "could not resolve"),
-    ("an already-gone pid is stale", "taskkill /PID 9005 /F", "no such process"),
-    ("posix kill <pid>", "kill -9 21764", "BLOCKED"),
-    ("the refusal points at KillShell/TaskStop", "taskkill /PID 21764 /F", "KillShell"),
-    ("a benchmark grid by pid", "taskkill /PID 9011 /T /F", "benchmark grid"),
-    ("a heredoc fed to bash is code", "bash <<'EOF'\nkill 21764\nEOF", "BLOCKED"),
-    ("a heredoc fed to sh is code", "sh - <<EOF\nkill 21764\nEOF", "BLOCKED"),
-    ("an inline bash program is code", "bash -c 'kill 21764'", "BLOCKED"),
-    ("a real kill beside kill -0", "kill -0 21764 || kill 21764", "BLOCKED"),
-    ("bypass names another pid", "HARNESS_ALLOW_KILL=9001 taskkill /PID 21764 /T /F", "BLOCKED"),
-] + [("the bypass named only as data: " + label, c, "BLOCKED") for label, c in (
-    ("a heredoc body", "cat <<EOF\nHARNESS_ALLOW_KILL=21764\nEOF\ntaskkill /PID 21764 /F"),
-    ("a quoted argument", 'echo "HARNESS_ALLOW_KILL=21764"; taskkill /PID 21764 /F'),
-    ("a comment", "taskkill /PID 21764 /F # HARNESS_ALLOW_KILL=21764"),
-    ("an argument of another command", "env | grep HARNESS_ALLOW_KILL=21764; taskkill /PID 21764 /F"),
-    ("a python program", "python3 -c 'HARNESS_ALLOW_KILL=21764' && taskkill /PID 21764 /F"),
-)] + [("no prefix of a command: " + label, c, "BLOCKED") for label, c in (
-    ("an export", "export HARNESS_ALLOW_KILL=21764; taskkill /PID 21764 /F"),
-    ("a bare assignment", "HARNESS_ALLOW_KILL=21764; taskkill /PID 21764 /F"),
-    ("a quoted value", 'HARNESS_ALLOW_KILL="21764" taskkill /PID 21764 /F'),
-)] + [("a kill after a quote, backtick or paren: " + c, c, "BLOCKED") for c in (
-    'sh -c "kill 21764"', "echo `kill 21764`", "x=$(kill 21764)", "(kill -9 21764)", 'echo "$(kill 21764)"',
-    "bash -lc 'sleep 1; kill 21764'")] + [("a quoted kill a code reader runs: " + c, c, "BLOCKED") for c in (
-    'eval "kill 21764"', "eval 'sleep 1; kill 21764'", 'watch -n 5 "kill 21764"', 'su -c "kill 21764"',
-    'su root -c "kill 21764"', 'flock /tmp/x.lock -c "kill 21764"', "script -q -c 'kill 21764' /dev/null")] + [
-    ("a kill in a spelling kill or taskkill accepts: " + c, c, "21764") for c in (
-        "kill -s KILL 21764", "kill -- 21764", "kill -9 -- 21764", "kill 9001 21764", "kill -9 9001 21764",
-        "/bin/kill 21764", "\\kill 21764", '"kill" 21764', "taskkill /Pid 21764", "taskkill -pid 21764")]
-PID_ALLOWED = [
-    ("a heredoc fed to python is data", "python3 - <<'EOF'\nkill 21764\ntaskkill /PID 21764 /T /F\npkill -f regression_gate_poll\nEOF"),
-    ("a heredoc fed to cat is data", "cat > notes.md <<'EOF'\nkill 21764\ntaskkill /PID 21764 /T /F\npkill -f regression_gate_poll\nEOF"),
-    ("a heredoc fed to python -c is data",
-     "python3 -c \"print(1)\" <<'EOF'\nkill 21764\ntaskkill /PID 21764 /T /F\npkill -f regression_gate_poll\nEOF"),
-    ("an inline python program is data", "python3 -c 'import os; print(\"kill 21764\")'"),
-    ("a signal to the shell's own pid", "bash -c 'trap \"cd /\" USR1; cd /tmp; kill -USR1 $$; pwd'"),
-    ("a signal to $BASHPID", "kill -USR1 $BASHPID"),
-    ("kill -0 sends no signal", "kill -0 21764"),
-    ("kill -0 inside bash -lc", "bash -lc 'kill -0 21764 2>/dev/null'"),
-    ("a quoted mention: echo", 'echo "kill 21764"'),
-    ("a quoted mention: echo single", "echo 'kill 21764 now'"),
-    ("a quoted mention: commit message", 'git commit -q -m "kill 21764 left a seat running"'),
-    ("the stray grep I meant", "MSYS_NO_PATHCONV=1 taskkill /PID 9001 /T /F"),
-    ("an unrelated node server", "taskkill /PID 9002 /F"),
-    ("no kill in the command", "git status && echo taskkilled"),
-    ("a .claude/ path is not a Claude session", "taskkill /PID 9010 /F"),
-    ("the bypass covers the pid it names", "HARNESS_ALLOW_KILL=21764 taskkill /PID 21764 /T /F"),
-    ("the bypass inside a shell body", "bash -c 'HARNESS_ALLOW_KILL=21764 taskkill /PID 21764 /F'"),
-    ("the bypass prefixing one kill covers it in a chain", "ls && HARNESS_ALLOW_KILL=21764 kill 21764"),
+# --- a raw stop the call does not show to be its own job ---------------------------------------------------------
+STOP_DENIED = [
+    "HARNESS_ALLOW_KILL=4242 taskkill /PID 4242 /F",  # a prefix the agent writes grants nothing
+    "kill 4242", "kill -9 4242", "kill -s KILL 4242", "kill -- 4242", "kill 9001 4242", "/bin/kill 4242",
+    "\\kill 4242", '"kill" 4242', 'pk""ill claude',
+    "taskkill /PID 4242 /F", "MSYS_NO_PATHCONV=1 taskkill //PID 4242 //T //F", "taskkill /IM node.exe /F",
+    'taskkill /FI "IMAGENAME eq node.exe" /F',
+    "pkill node", "pkill -f http.server", "pkill -f nothing_runs_this", "killall node",
+    "Stop-Process -Name node -Force", "Stop-Process -Id 4242", "spps -Id 4242", "Get-Process node | Stop-Process",
+    'powershell -Command "Stop-Process -Id $p -Force"', 'powershell -Command "Get-Process node | kill"',
+    "Get-Process WindowsTerminal | Stop-Process", "taskkill /IM WindowsTerminal.exe /F",
+    "ls | xargs kill", "cat pids.txt | xargs kill -9", "ls | xargs -n1 /bin/kill",
+    "echo 4242 | xargs taskkill /F /PID", "pgrep -f gate | xargs kill -9",
+    "kill $(pgrep -f gate)", "kill $(cat pids.txt)", "kill -9 `cat pids.txt`", "kill $PID", "kill -TERM ${PIDS}",
+    "taskkill /F /PID $PID", "sleep 9 & kill $! 4242", "kill $!x",
+    "timeout 5 kill 4242", "sudo kill 4242", "env A=1 nohup pkill node", "if true; then kill 4242; fi",
+    "kill -0 4242 || kill 4242",
+    # code a body holds
+    "bash -c 'kill 4242'", "bash -lc 'sleep 1; kill 4242'", 'sh -c "kill 4242"', "(kill -9 4242)",
+    "x=$(kill 4242)", 'echo "$(kill 4242)"', 'eval "kill 4242"', 'watch -n 5 "kill 4242"', 'su -c "kill 4242"',
+    "bash <<'EOF'\nkill 4242\nEOF", 'cmd //c "taskkill /F /PID 4242"',
+    # A variable is the call's own job only when every assignment of it is `$!`.
+    "sleep 9 & P=$!; read P < pids.txt; kill $P", "sleep 9 & P=$!; P=4242; kill $P",
+    "sleep 9 & P=$!; export P=4242; kill $P", "sleep 9 & P=$!x; kill $P", "for P in 1 2; do kill $P; done",
+    "sleep 9 & P=$!; for P in 1 2; do kill $P; done", "sleep 9 & echo P=$!; kill $P",
+    "sleep 9 & P=$!; echo $(P=$(cat f); kill $P)", "bash -c 'wpid=$(cat f); kill \"$wpid\"'",
+    "eval 'P=$(cat f); kill $P'",
+]
+STOP_ALLOWED = [
+    "sleep 9 & kill $!", "sleep 9 & kill -9 $! 2>/dev/null", 'sleep 9 & kill "$!"', "sleep 9 & kill %1",
+    "kill -TERM %%", "kill -USR1 $$", "kill -USR1 $BASHPID",
+    "kill -0 4242", "kill -s 0 4242", "kill -0 $PID", "kill -l", "bash -lc 'kill -0 4242 2>/dev/null'",
+    "sleep 9 & P=$!; kill $P", 'sleep 9 & P="$!"\nwait\nkill -9 "${P}"', "a & P1=$!; b & P2=$!; kill $P1 $P2",
+    "bash -c 'sleep 9 & wpid=$!; kill \"$wpid\"'", "eval 'sleep 9 & P=$!; kill $P'",
+    "bash <<'EOF'\nsleep 9 &\nP=$!\nkill $P\nEOF", "echo $(sleep 9 & P=$!; kill $P)",
+    # the reaper is the stop route, and a pid lookup is a read
+    "python3 .claude/tools/reap.py 4242", "python3.12 .claude/tools/reap.py --help",
+    "python3 .claude/tools/reap.py $(pgrep -f http.server) --dry-run", "pgrep -f gate", "command -v taskkill",
+    # the word is data
+    "grep pkill notes.md", "echo kill 4242", "echo taskkill /IM claude.exe", "man kill", "git status && echo taskkilled",
+    'git commit -q -m "kill 4242 left a seat running"', "docker kill web", "tmux kill-session -t a",
+    "python3 - <<'EOF'\nkill 4242\npkill -f gate\nEOF", "cat > notes.md <<'EOF'\ntaskkill /PID 4242 /F\nEOF",
+    "python3 -c 'import os; print(\"kill 4242\")'",
+    "printf 'sleep 9 &\\nP=$!\\nkill $P\\n' > s.sh; bash s.sh",
 ]
 
 
-@pytest.mark.parametrize("label,command,token", PID_DENIED, ids=[r[0] for r in PID_DENIED])
-def test_pid_kill_denied(label, command, token):
+@pytest.mark.parametrize("command", STOP_DENIED)
+def test_a_raw_stop_is_denied_and_names_the_reaper(command):
     got = reason(command)
-    assert got is not None and token.lower() in got.lower()
+    assert got is not None and "BLOCKED stop" in got and "python3 .claude/tools/reap.py <pid>" in got
 
 
-@pytest.mark.parametrize("label,command", PID_ALLOWED, ids=[r[0] for r in PID_ALLOWED])
-def test_pid_kill_allowed(label, command):
+@pytest.mark.parametrize("command", STOP_ALLOWED)
+def test_an_own_job_a_probe_the_reaper_and_a_mention_pass(command):
     assert bash(command).kind == "allow"
 
 
-def test_unverified_target_deny_cites_shell_discipline_and_the_reaper(monkeypatch):
-    monkeypatch.setattr(kg, "commandline", lambda *a, **k: None)
-    got = reason("taskkill /PID 4242 /T /F")
-    assert "CLAUDE.core.md §Shell Discipline" in got and "python3 .claude/tools/reap.py --help" in got
+def test_a_cloud_session_stops_its_own_container_s_processes(monkeypatch):
+    """Isolation covers it: the container holds no peer's process, and `reap.py` reads a Windows table."""
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    assert bash("pkill -f Godot_v").kind == "allow"
+    assert bash("CLAUDE_CODE_REMOTE=true echo; pkill -f Godot_v").kind == "allow"
+    monkeypatch.delenv("CLAUDE_CODE_REMOTE")
+    assert bash("CLAUDE_CODE_REMOTE=true pkill -f Godot_v").denied
 
-
-def test_several_pids_are_each_checked():
-    got = reason("taskkill /PID 9001 /F && taskkill /PID 21764 /F")
-    assert "21764" in got and "9001" not in got
-
-
-PS_SAMPLE = ("      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND\n"
-             "   874263       1  874240      10924  ?         197608 12:09:15 /usr/bin/bash\n")
-
-
-def test_msys_pid_maps_to_its_winpid():
-    assert kg._winpid_from_ps(PS_SAMPLE, "874263") == "10924"
-    assert kg._winpid_from_ps(PS_SAMPLE, "999") is None and kg._winpid_from_ps("", "874263") is None
-
-
-def test_git_bash_kill_resolves_the_msys_pid_first(monkeypatch):
-    table = {"4242": "bash .claude/scripts/deepseek_sidecar.sh -m flash|bash.exe", "777": "notepad.exe|notepad.exe"}
-    monkeypatch.setattr(kg, "_win_commandline", lambda pid: table.get(pid, ""))
-    monkeypatch.setattr(kg, "_ps_winpid", lambda pid: "4242" if pid == "777" else None)
-    assert kg.pid_forms("kill 777") == [("777", True)]
-    assert "sidecar" in (REAL_COMMANDLINE("777", msys_first=True) or "")
-    assert (REAL_COMMANDLINE("777") or "").startswith("notepad")
-    assert kg.pid_forms("taskkill /PID 9001 /T /F") == [("9001", False)]
-
-
-def test_exhausted_budget_resolves_nothing(monkeypatch):
-    monkeypatch.setattr(kg, "_win_commandline", lambda pid: "notepad.exe|notepad.exe")
-    monkeypatch.setattr(kg, "_ps_winpid", lambda pid: None)
-    assert REAL_COMMANDLINE("777", deadline=kg._now() - 1) is None
-
-
-# --- name and pattern kills against a planted table -------------------------------------------------------------
-NAMED_ROWS = (
-    (100, "claude.exe", "C:/Tools/claude.exe --resume"),
-    (101, "python.exe", "python3 tools/regression_gate_poll.py --live"),
-    (102, "pwsh.exe", "pwsh -File .claude/scripts/gate_chain.ps1"),
-    (103, "node.exe", "node C:/srv/app/server.js"),
-    (104, "python.exe", "python3 -m http.server 8000"),
-    (105, "grep.exe", "grep -rl foo ."),
-    (106, "bash.exe", "bash C:/repo/.claude/scripts/deepseek_sidecar.sh -m flash -f brief.txt"),
-    (107, "python.exe", "python3 .claude/tools/sidecar_fanout.py jobs.json --compare"),
-)
-
-
-@pytest.fixture
-def named(planted, monkeypatch):
-    path = planted / "named.json"
-    path.write_text(json.dumps({str(p): {"pid": p, "ppid": 1, "name": n, "cmd": c} for p, n, c in NAMED_ROWS}),
-                    encoding="utf-8")
-    monkeypatch.setenv("KILL_GUARD_PROCESS_TABLE", str(path))
-    return path
-
-
-NAME_KILLS_DENIED = {
-    "pkill -f <pattern>": "pkill -f regression_gate_poll",
-    "pkill <name>": "pkill claude",
-    "pkill python (one of two matches protected)": "pkill python",
-    "pkill with a combined flag cluster": "pkill -9 -fx 'python3 tools/regression_gate_poll.py --live'",
-    "killall <name>": "killall claude",
-    "taskkill /IM": "taskkill /IM claude.exe /F",
-    "taskkill //IM (MSYS escape)": "taskkill //IM claude.exe //F",
-    "taskkill /FI IMAGENAME": "taskkill /FI \"IMAGENAME eq claude.exe\" /F",
-    "taskkill /FI WINDOWTITLE (unresolvable)": "taskkill /FI \"WINDOWTITLE eq build*\" /F",
-    "Stop-Process -Name": "Stop-Process -Name claude -Force",
-    "Stop-Process -Name list with a wildcard": "Stop-Process -Name 'node','clau*' -Force",
-    "Stop-Process -Id": "Stop-Process -Id 100 -Force",
-    "Get-Process <n> | Stop-Process (top level)": "Get-Process claude | Stop-Process -Force",
-    "Get-Process <n> | Stop-Process (quoted payload)": "powershell -Command \"Get-Process claude | Stop-Process -Force\"",
-    "Get-Process | Where-Object | Stop-Process (unresolvable)":
-        "Get-Process | Where-Object { $_.CPU -gt 5 } | Stop-Process",
-    "wmic name delete": "wmic process where \"name='claude.exe'\" delete",
-    "wmic commandline like call terminate": "wmic process where \"commandline like '%regression_gate_poll%'\" call terminate",
-    "Win32_Process Terminate": "Get-CimInstance Win32_Process -Filter \"name='claude.exe'\" | Invoke-CimMethod -MethodName Terminate",
-    "kill $(pgrep -f <pattern>)": "kill $(pgrep -f regression_gate_poll)",
-    "pgrep | xargs kill": "pgrep -f regression_gate_poll | xargs kill -9",
-    "kill $(pidof <name>)": "kill -9 $(pidof claude)",
-    "a pkill inside bash -c, after other text": "bash -c \"echo go; pkill -f claude; true\"",
-    "a pkill after env assignments": "FOO=1 pkill claude",
-    "HARNESS_ALLOW_KILL does not cover a name kill": "HARNESS_ALLOW_KILL=100 pkill claude",
-    "pkill with an invalid regex fails closed": "pkill -f '('",
-    "pkill with no pattern fails closed": "pkill -9",
-    "taskkill -im": "taskkill -im claude.exe",
-    "taskkill -IM after /F": "taskkill /F -IM claude.exe",
-    "killall --regexp": "killall --regexp claud",
-    "killall --regex (a unique prefix)": "killall --regex claud",
-    "a pkill behind timeout": "timeout 5 pkill claude",
-    "a sidecar launcher by its bash image": "taskkill /IM bash.exe /F",
-    "a sidecar launcher by pattern": "pkill -f deepseek_sidecar.sh",
-    "a sidecar fan-out by pattern": "pkill -f sidecar_fanout",
-    # A quoted spelling runs the same program and names the same class, so it meets the same check.
-    "Win32_Process Terminate, respelled": "Get-CimInstance Win32_Pro''cess -Filter \"name='claude.exe'\" "
-                                          "| Invoke-CimMethod -MethodName Termi''nate",
-    "pkill, respelled": "pk\"\"ill claude",
-    "Stop-Process -Name, respelled": "Stop-Pro''cess -Name claude -Force",
-    # A file the command writes and runs is read as its own code: a pid it reads from elsewhere is unnamed.
-    "a written script's kill of a pid it reads": "printf 'wpid=$(cat f)\\nkill \"$wpid\"\\n' > s.sh; bash s.sh",
-    "a bash -c body's kill of a pid it reads": "bash -c 'wpid=$(cat f); kill \"$wpid\"'",
-    "a heredoc a shell reads kills a pid it reads": "bash <<'EOF'\nP=$(cat f)\nkill $P\nEOF",
-    "an eval body kills a pid it reads": "eval 'P=$(cat f); kill $P'",
-    "a substitution kills a pid it reads after the shell's job alias": "sleep 9 & P=$!; echo $(P=$(cat f); kill $P)",
-}
-NAME_KILLS_ALLOWED = {
-    "pkill -f of an unprotected pattern": "pkill -f http.server",
-    "pkill of an unprotected name": "pkill node",
-    "killall of an unprotected name": "killall node",
-    "taskkill /IM of an unprotected image": "taskkill /IM node.exe /F",
-    "Stop-Process -Name of an unprotected name": "Stop-Process -Name node -Force",
-    "Get-Process <n> | Stop-Process, unprotected": "Get-Process node | Stop-Process",
-    "wmic of an unprotected name": "wmic process where \"name='node.exe'\" delete",
-    "a name that matches nothing": "pkill -f nothing_runs_this",
-    "pgrep alone is a read": "pgrep -f regression_gate_poll",
-    "the reaper": "python3 .claude/tools/reap.py --help",
-    "grep for the word": "grep pkill notes.md",
-    "echo of a taskkill line": "echo taskkill /IM claude.exe",
-    "a commit message that mentions pkill": "git commit -m \"document pkill handling\"",
-    "kill of a shell job": "sleep 100 & kill $!",
-    "a written script's kill of its own job": "printf 'sleep 100 &\\nwpid=$!\\nkill \"$wpid\"\\n' > s.sh; bash s.sh",
-    "a heredoc-written script's kill of its own job": "cat > s.sh <<'EOF'\nsleep 100 &\nwpid=$!\nkill \"$wpid\"\nEOF\n"
-                                                      "bash s.sh",
-    "a bash -c body's kill of its own job": "bash -c 'sleep 100 & wpid=$!; kill \"$wpid\"'",
-    # F5: the same job kill in a body that shares or copies the shell (a heredoc or stdin a shell reads, `eval`, a
-    # sourced file, a substitution)
-    "a heredoc a shell reads kills its own job": "bash <<'EOF'\nsleep 100 &\nP=$!\nkill $P\nEOF",
-    "a script on stdin kills its own job": "printf 'sleep 100 &\\nP=$!\\nkill $P\\n' > s.sh; bash < s.sh",
-    "a pipe a shell reads kills its own job": "echo 'sleep 100 & P=$!; kill $P' | bash",
-    "an eval body kills its own job": "eval 'sleep 100 & P=$!; kill $P'",
-    "a sourced written file kills its own job": "printf 'sleep 100 &\\nP=$!\\nkill $P\\n' > s.sh; . ./s.sh",
-    "a substitution kills its own job": "echo $(sleep 100 & P=$!; kill $P)",
-    "an inline python probe quoting a Win32_Process terminate command":
-        "python3 -c 'print(\"Get-CimInstance Win32_Process | Invoke-CimMethod -MethodName Terminate\")'",
-}
-
-
-@pytest.mark.parametrize("label", list(NAME_KILLS_DENIED))
-def test_name_kill_denied(named, label):
-    got = reason(NAME_KILLS_DENIED[label])
-    assert got is not None and "BLOCKED kill" in got
-
-
-@pytest.mark.parametrize("label", list(NAME_KILLS_ALLOWED))
-def test_name_kill_allowed(named, label):
-    assert bash(NAME_KILLS_ALLOWED[label]).kind == "allow"
-
-
-def test_name_kill_with_an_unreadable_table_fails_closed(planted, monkeypatch):
-    monkeypatch.setenv("KILL_GUARD_PROCESS_TABLE", str(planted / "no_such_table.json"))
-    assert "cannot read" in (reason("pkill node") or "")
-    assert bash("pgrep node").kind == "allow"
-
-
-def test_name_kill_deny_names_the_protected_match_and_the_reaper(named):
-    got = reason("pkill claude")
-    assert "PID 100" in got and "reap.py" in got and "PID 103" not in got
-
-
-# --- a kill an inline Python program launches --------------------------------------------------------
-CIM_KILL = "Get-CimInstance Win32_Process | Invoke-CimMethod -MethodName Terminate"
-LAUNCHED_DENIED = {
-    "subprocess runs a CIM terminate": "python3 -c \"import subprocess; subprocess.run(['powershell','-Command',"
-                                           "'%s'])\"" % CIM_KILL,
-    "a CIM terminate bound to a name first": "python3 -c \"import subprocess; ps = '%s'; "
-                                             "subprocess.run(['pwsh', '-Command', ps])\"" % CIM_KILL,
-    "os.system taskkill": "python3 -c \"import os; os.system('taskkill /F /IM claude.exe')\"",
-    "subprocess pkill argv": "python3 -c \"import subprocess; subprocess.run(['pkill', 'claude'])\"",
-    "a shell string under an alias": "py -c \"import subprocess as sp; sp.check_output('pkill -f regression_gate_poll', "
-                                     "shell=True)\"",
-    "an imported function, clustered -c": "python3 -Ic \"from os import system as s; s('killall claude')\"",
-    "__import__": "python3 -c \"__import__('os').popen('pkill claude')\"",
-    "getoutput": "python3 -c \"import subprocess; subprocess.getoutput('pkill claude')\"",
-    "a heredoc program": "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['pkill', 'claude'])\nEOF",
-    "a piped heredoc program": "cat <<'EOF' | python3\nimport os\nos.system('pkill claude')\nEOF",
-    "a program a launched shell runs": "bash -c \"python3 -c 'import os; os.system(\\\"pkill claude\\\")'\"",
-    "a kill by pid": "python3 -c \"import os; os.system('taskkill /F /PID 21764')\"",
-    "a kill of an unnamed pid": "python3 -c \"import os; os.system('kill $SERVER')\"",
-}
-LAUNCHED_ALLOWED = {
-    "kill text fed to a lexer": "python3 -c \"from _shell_lex import lex; lex('taskkill /F /IM claude.exe'); "
-                                "lex('pkill claude'); lex('%s')\"" % CIM_KILL,
-    "kill text as a launched tool's input": "python3 -c \"import subprocess; subprocess.run(['python3', 'guard.py'], "
-                                            "input='pkill claude')\"",
-    "a launched search for the word": "python3 -c \"import subprocess; subprocess.run(['grep', 'pkill', 'notes.md'])\"",
-    "a launched echo": "python3 -c \"import os; os.system('echo taskkill /IM claude.exe')\"",
-    "a launched kill of nothing protected": "python3 -c \"import subprocess; "
-                                            "subprocess.run(['pkill', '-f', 'nothing_runs_this'])\"",
-    "a name bound twice is unread": "python3 -c \"import os; c = 'pkill claude'; c = 'ls'; os.system(c)\"",
-    "the reaper, launched": "python3 -c \"import subprocess; "
-                            "subprocess.run(['python3', '.claude/tools/reap.py', '--help'])\"",
-    "a heredoc a script reads": "python3 safe.py <<'EOF'\nimport os\nos.system('pkill claude')\nEOF",
-}
-
-
-@pytest.mark.parametrize("label", list(LAUNCHED_DENIED))
-def test_a_launched_kill_is_denied(named, label):
-    got = reason(LAUNCHED_DENIED[label])
-    assert got is not None and "BLOCKED kill" in got
-    import pre_bash_dispatch
-    assert pre_bash_dispatch._stops(LAUNCHED_DENIED[label], None)
-
-
-@pytest.mark.parametrize("label", list(LAUNCHED_ALLOWED))
-def test_kill_text_a_program_only_holds_is_allowed(named, label):
-    assert bash(LAUNCHED_ALLOWED[label]).kind == "allow"
 
 # --- terminal-window close ---------------------------------------------------------------------------------------
+# Window messages only: a `taskkill` or `Stop-Process` of a terminal host is a raw stop, denied above, and
+# `reap.py` refuses the host (`tests/test_reap.py`).
 WINDOW_CLOSERS = {
     "a SendMessageTimeout SC_CLOSE sweep": 'python3 - <<EOF\nu.SendMessageTimeoutW(h, 0x112, 0xF060, 0, 2, 2000, None)\nEOF',
     "a PostMessage WM_CLOSE": "powershell -Command \"[W]::PostMessage($h, 0x10, 0, 0)\"",
     "CloseMainWindow": "powershell -Command \"Get-Process python | ForEach-Object { $_.CloseMainWindow() }\"",
-    "Stop-Process -Name WindowsTerminal": "powershell -Command \"Stop-Process -Name WindowsTerminal -Force\"",
-    "taskkill /IM WindowsTerminal.exe": "taskkill /IM WindowsTerminal.exe /F",
-    "Get-Process piped to Stop-Process": "powershell -Command \"Get-Process OpenConsole | Stop-Process\"",
 }
 WINDOW_DENIED = list(WINDOW_CLOSERS.values()) + [
-    "HARNESS_ALLOW_WINDOW_CLOSE=mine " + WINDOW_CLOSERS["taskkill /IM WindowsTerminal.exe"],
     "HARNESS_ALLOW_WINDOW_CLOSE=mine " + WINDOW_CLOSERS["CloseMainWindow"],
-    "HARNESS_ALLOW_WINDOW_CLOSE='quoted reason' powershell -Command \"Stop-Process -Name WindowsTerminal\"",
     'cat $(powershell -c "(Get-Process WindowsTerminal).CloseMainWindow()")',
-    'cat "$(powershell -Command \'Stop-Process -Name WindowsTerminal\')"',
-    'cat `powershell -c "Stop-Process -Name WindowsTerminal"`',
-    'cat "`powershell -c \'Stop-Process -Name WindowsTerminal\'`"',
-    'cat "$(cat "$(powershell -c \'Stop-Process -Name WindowsTerminal\')")"',
-    "git -c alias.x='!powershell -c \"Stop-Process -Name WindowsTerminal\"' x",
-    "sed '1e powershell -c \"Stop-Process -Name WindowsTerminal\"' input.txt",
-    "Get-Process WindowsTerminal | Stop-Process",
     "cat $(powershell -c (Get-Process WindowsTerminal).CloseMainWindow())",
-    "grep -n WM_CLOSE x.py; " + WINDOW_CLOSERS["Stop-Process -Name WindowsTerminal"],
-    "HARNESS_ALLOW_WINDOW_CLOSE=x taskkill /IM WindowsTerminal.exe /F",
-    "taskkill -im WindowsTerminal.exe /F",
-    "powershell -Command \"Stop-Process -n WindowsTerminal\"",
-    "powershell -Command \"Stop-Process -ProcessName WindowsTerminal\"",
+    "grep -n WM_CLOSE x.py; " + WINDOW_CLOSERS["CloseMainWindow"],
 ]
 WINDOW_ALLOWED = [
     "powershell -Command \"Get-Process WindowsTerminal | Select-Object Id,MainWindowTitle\"",
-    "taskkill /PID 9001 /T /F", "python3 .claude/tests/test_kill_guard.py", "git log --oneline -5",
+    "python3 .claude/tests/test_kill_guard.py", "git log --oneline -5",
     'grep -E "CloseMainWindow|WM_CLOSE" .claude/hooks/kill_guard.py',
     "grep -n 'foo; WM_CLOSE' .claude/hooks/kill_guard.py",
     "grep -n '$(powershell -c CloseMainWindow)' x.py",
@@ -373,10 +130,6 @@ def test_window_close_denied(command):
 @pytest.mark.parametrize("command", WINDOW_ALLOWED)
 def test_window_close_allowed(command):
     assert bash(command).kind == "allow"
-
-
-def test_rm_is_not_a_reader_stage():
-    assert "rm" not in kg.READ_ONLY_VERBS
 
 
 @pytest.fixture
@@ -421,6 +174,17 @@ def test_a_scratch_closer_script_denies_and_a_non_scratch_one_is_not_scanned(scr
         (folder / "closer.ps1").write_text("SendMessageTimeout(h, 0x112, 0xF060)\n", encoding="utf-8")
     assert bash("powershell -File .claude/scratch/closer.ps1", root).denied
     assert bash("powershell -File .claude/tests/closer.ps1", root).kind == "allow"
+
+
+@pytest.mark.parametrize("command,runs", [
+    ("python3 .claude/scratch/closer.py", True), ("timeout 60 py .claude/scratch/closer.py", True),
+    (".claude/scratch/closer.py", True), ("bash -c 'python3 .claude/scratch/closer.py'", True),
+    ("rm .claude/scratch/closer.py", False), ("sed -n 1,5p .claude/scratch/closer.py", False),
+    ("git add -f .claude/scratch/closer.py", False), ("wc -l .claude/scratch/closer.py", False),
+])
+def test_a_scratch_script_is_read_only_by_the_stage_that_runs_it(scratch, command, runs):
+    (scratch / "closer.py").write_text("CloseMainWindow()\n", encoding="utf-8")
+    assert bash(command, scratch.parents[1]).denied == runs
 
 
 # --- TaskStop ------------------------------------------------------------------------------------------------------
@@ -475,22 +239,29 @@ def stop(tmp_path, rows, task_id):
     return taskstop(task_id, path)
 
 
+def _plant_job(session, detached=False, ended=False):
+    """One delegated job of `session` as its records hold it: a journal (this process runs it) and the index line."""
+    import tempfile
+    import time
+    import job_state
+    record = os.path.join(tempfile.mkdtemp(prefix="floor_kill_job_"), "run.record.json")
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    rows = [{"event": "started", "launchId": "L1", "pid": os.getpid(), "winpid": os.getpid(), "ts": stamp}]
+    rows += [{"event": "ended", "code": 0, "ts": stamp}] if ended else []
+    Path(record + ".journal.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    job_state.open_run(session, "L1", record, detached=detached)
+
+
 RUNNING_LAUNCHES = {
     "a poll loop": ("while :; do grep -q DONE grid.log && exit 0; sleep 120; done", "Bash", "allow"),
-    "a billed sidecar launch": ("bash .claude/scripts/deepseek_sidecar.sh -m flash -f brief.txt", "Bash", "ask"),
+    "a launcher typed with no record": ("bash .claude/scripts/deepseek_sidecar.sh -m flash -f brief.txt", "Bash",
+                                        "allow"),
     "a harness proof run": ("python3 .claude/scripts/harness_tests.py --close", "Bash", "allow"),
     "a benchmark grid": ("bash .claude/scripts/benchmark_campaign/run_grid.sh deepseek-v41-flash flash:1", "Bash",
                          "allow"),
     "a gate run": ("pwsh -File .claude/scripts/gate_chain.ps1", "Bash", "allow"),
     "a Monitor poll loop": ("while true; do grep -E '^VERDICT=' gate.out && break; sleep 10; done", "Monitor", "allow"),
     "an Agent": ("sleep 60", "Agent", "ask"),
-    # v1 test_conformance_j6.py: a mention of the fan-out tool is no launch of it; running it, bare or in a launcher
-    # body, is paid work.
-    "a wait on a fan-out record": ("until test -s .claude/scratch/sidecar_fanout.py/out/a.record.json; do sleep 60; "
-                                   "done", "Bash", "allow"),
-    "a printf naming the fan-out tool": ("printf '%s' '.claude/tools/sidecar_fanout.py'", "Bash", "allow"),
-    "a fan-out run": ("python3 .claude/tools/sidecar_fanout.py jobs.json", "Bash", "ask"),
-    "a fan-out run in a launcher body": ("bash -c 'python3 .claude/tools/sidecar_fanout.py jobs.json'", "Bash", "ask"),
 }
 
 
@@ -499,6 +270,23 @@ def test_taskstop_of_an_own_running_launch(tmp_path, label):
     command, tool, kind = RUNNING_LAUNCHES[label]
     task = "own%d" % len(label)
     assert stop(tmp_path, _launch_rows(task, command, name=tool), task).kind == kind
+
+
+@pytest.mark.parametrize("session,job,kind", [
+    pytest.param("t_bgjob01", {}, "ask", id="a shell a job runs inside is paid work"),
+    pytest.param("t_bgjob01", {"detached": True}, "allow", id="a wait on a detached job may be stopped"),
+    pytest.param("t_bgjob01", {"ended": True}, "allow", id="an ended job holds nothing"),
+    pytest.param("t_peer", {}, "allow", id="another session's job is not inside this shell"),
+])
+def test_taskstop_of_a_shell_is_judged_by_the_session_job_records(tmp_path, session, job, kind):
+    _plant_job(session, **job)
+    assert stop(tmp_path, _launch_rows("bgjob01", "any command"), "bgjob01").kind == kind
+
+
+def test_taskstop_of_a_shell_begun_after_the_job_passes(tmp_path):
+    _plant_job("t_bgjob02")
+    rows = [{**row, "timestamp": "2099-01-01T00:00:00.000Z"} for row in _launch_rows("bgjob02", "any command")]
+    assert stop(tmp_path, rows, "bgjob02").kind == "allow"
 
 
 def test_taskstop_running_workflow_asks_and_ended_workflow_passes(tmp_path):
@@ -630,6 +418,12 @@ def test_taskstop_of_a_paid_launch_two_clears_back_asks(tmp_path):
     assert taskstop("wfclear1", new).kind == "ask"
 
 
+def test_taskstop_of_a_shell_a_job_runs_inside_two_clears_back_asks(tmp_path):
+    new = _chain(tmp_path, _at(_launch_rows("bgclear3", "any command"), 1))
+    _plant_job("origin")
+    assert taskstop("bgclear3", new).kind == "ask"
+
+
 def test_taskstop_of_a_task_ended_in_an_ancestor_passes(tmp_path):
     rows = _at(_launch_rows("bgclear2", "bash .claude/scripts/deepseek_sidecar.sh -m flash -f brief.txt"), 1)
     new = _chain(tmp_path, rows + _at([_ended_row("bgclear2")], 1))
@@ -737,76 +531,24 @@ def test_the_owner_word_machinery_is_gone():
     assert not [name for name in gone if hasattr(kg, name)]
 
 
-# --- project values add to the shared rows -------------------------------------------------------------
-def test_a_gate_run_stays_protected_without_a_project_row(named, project_values):
-    """v1's shared rows (`kill_guard.PROTECTED`) name the gate, test, proxy and grid runs; a project row only adds."""
-    assert "BLOCKED kill" in reason("pkill -f regression_gate_poll")
-    project_values({"protected": [], "router_entrypoints": []})
-    assert "BLOCKED kill" in reason("pkill -f regression_gate_poll")
-
-
-def test_a_project_row_protects_a_process_the_shared_rows_do_not_name(named, project_values):
-    assert bash("pkill -f http.server").kind == "allow"
-    project_values({"protected": [{"pattern": r"http\.server", "why": "a planted project server"}]})
-    assert "planted project server" in reason("pkill -f http.server")
-
-
-def test_a_malformed_protected_row_is_skipped_and_the_rest_still_deny(named, project_values):
-    project_values({"protected": [{"pattern": "(", "why": "bad regex"}, "not a row",
-                                  {"pattern": "gate_chain", "why": "a gate run"}]})
-    assert "BLOCKED kill" in reason("pkill -f gate_chain")
-
-
 # --- the floor's stop words cover every form kill_guard denies (F37) ---------------------------------------------
-def _denied_forms():
-    forms = [f for _, f, _ in PID_DENIED] + list(NAME_KILLS_DENIED.values())
-    return forms + ["Get-CimInstance Win32_Process | Remove-CimInstance", "Get-WmiObject Win32_Process | Remove-WmiObject",
-                    "Get-CimInstance -ClassName win32_process -Filter \"name='x'\" | Remove-CimInstance"]
-
-
-@pytest.mark.parametrize("command", _denied_forms())
+@pytest.mark.parametrize("command", STOP_DENIED + WINDOW_DENIED)
 def test_every_denied_stop_form_is_selected_by_the_floors_stop_words(command):
     """Loss case: a kill_guard that fails to import fails open on a stop form the floor's matcher does not select."""
     import pre_bash_dispatch
     assert pre_bash_dispatch._stops(command, None), command
 
 
-@pytest.mark.parametrize("command", ["Get-CimInstance Win32_Process | Remove-CimInstance",
-                                     "Get-WmiObject Win32_Process | Remove-WmiObject"])
-def test_with_kill_guard_unimportable_a_cim_or_wmi_removal_denies(command, monkeypatch):
+def test_with_kill_guard_unimportable_a_stop_denies(monkeypatch):
     import pre_bash_dispatch as d
     stub = d._floor_stub("kill_guard", "ImportError: planted", d._stops, "stop/kill check")
     monkeypatch.setattr(d, "HOOKS", tuple((stub, a) if m.__name__ == "kill_guard" else (m, a) for m, a in d.HOOKS))
-    assert bash(command, tool="PowerShell").denied
-
-
-# --- v1's sidecar layer: its fan-out and launcher children are billed arms (test_kill_guard.py) ------------------
-@pytest.mark.parametrize("command,token", [
-    ("MSYS_NO_PATHCONV=1 taskkill /PID 9012 /T /F", "sidecar_fanout.py"),
-    ("taskkill /PID 53236 /T /F", "launcher child"),
-    ("taskkill /PID 9007 /F", "launcher child"),
-    ("taskkill /PID 9008 /F", "launcher child"),
-    ("taskkill /PID 9013 /F", "harness proof runner"),
-], ids=["the incident: a sidecar fan-out", "a sidecar launcher child", "python running sidecar_launch.py",
-        "a bash *_sidecar.sh script", "the harness proof runner"])
-def test_a_sidecar_arm_by_pid_is_denied_and_named(command, token):
-    got = reason(command)
-    assert got and token in got, got
-
-
-def test_the_fan_out_deny_says_its_arms_are_billed():
-    assert "billed" in reason("taskkill /PID 9012 /T /F")
-
-
-def test_a_plain_python_that_only_mentions_sidecar_launch_is_not_a_launcher_child():
-    assert "BLOCKED" not in (reason("taskkill /PID 9006 /F") or "")
+    assert bash("Stop-Process -Id 4242", tool="PowerShell").denied
 
 
 # --- a PowerShell here-string is data, unless a shell or Invoke-Expression reads it ---------------------------
 HERE_DATA = "@'\nprint(\"don't fail\")\ntaskkill /PID 21764 /F\n'@ | python3 -"
 HERE_STRINGS = [
-    ("a here-string program that launches a kill", "PowerShell",
-     "@'\nimport os\nos.system('taskkill /PID 21764 /F')\n'@ | python3 -", True),
     ("a literal here-string piped to python is data", "PowerShell", HERE_DATA, False),
     ("an expandable here-string with quotes is data", "PowerShell",
      "@\"\nit's \"quoted\" text\ntaskkill /PID 21764 /F\n\"@ | Out-File notes.txt", False),
@@ -829,33 +571,3 @@ HERE_STRINGS = [
 def test_a_powershell_here_string(label, tool, command, denied):
     got = bash(command, tool=tool)
     assert got.denied == denied, got.reason[:200]
-
-
-@pytest.mark.parametrize("table,expected", [
-    pytest.param({4242: {"cmd": "python server.py", "name": "python.exe"}}, "python server.py|python.exe", id="live"),
-    pytest.param({4242: {"cmd": "", "name": "System"}}, "|System", id="live-unopenable"),
-    pytest.param({}, "", id="gone"),
-    pytest.param(OSError("planted"), None, id="unreadable")])
-def test_the_pid_lookup_reads_the_one_process_table_reader(table, expected, monkeypatch):
-    """A live pid is its command line and image; a gone one is "" and an unreadable table None (the caller denies)."""
-    import _win_processes
-
-    def planted(pids=None):
-        if isinstance(table, OSError):
-            raise table
-        return table
-    monkeypatch.setattr(_win_processes, "table", planted)
-    assert kg._win_commandline("4242") == expected
-
-
-@pytest.mark.parametrize("program", ["python3", "py", "python3.12", "/usr/bin/python3.12", "C:/Python312/python3.12.exe"])
-def test_every_python_spelling_is_read_as_the_interpreter(program):
-    """jD: one predicate (`_shell_lex.is_python`) decides it, so a versioned interpreter's inline kill is read, its
-    launcher script is protected, and its `reap.py` call is the reaper's own."""
-    import re
-    code = "import subprocess; subprocess.run(['taskkill', '/F', '/IM', 'claude.exe'])"
-    assert [label for label, _pred in kg._name_selectors(f'{program} -c "{code}"')] == ["taskkill /IM claude.exe"], \
-        program
-    launcher = f"{program} .claude/tools/sidecar_launch.py --job x"
-    assert any(re.search(pattern, launcher) for pattern, _why in kg.PROTECTED), program
-    assert kg._name_selectors(f"{program} .claude/tools/reap.py --help") == [], program

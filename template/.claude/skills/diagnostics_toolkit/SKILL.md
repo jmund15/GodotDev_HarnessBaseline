@@ -31,11 +31,12 @@ Prints test-vs-live verdict, leak-dump accounting, top ERROR/WARNING signatures.
 
 ### Exit-time leak-dump math (the #1 misread)
 
-At process exit Godot prints one ObjectDB dump block: marker `WARNING: ObjectDB instances leaked at exit`, then one `Leaked instance: <Type>:<id>` line per leaked object. Each leaked out-of-tree **Node** additionally emits `ERROR: Cannot get path of node as it is not in a scene tree.` (`at: get_path (scene/main/node.cpp:2419)`).
+At process exit Godot prints one ObjectDB dump block: marker `WARNING: ObjectDB instances leaked at exit`, then one `Leaked instance: <Type>:<id>` line per leaked object. Each leaked out-of-tree **Node** additionally emits `ERROR: Cannot get path of node as it is not in a scene tree.` (`at: get_path (scene/main/node.cpp)`).
 
 - **Error volume scales with orphan count, not bug frequency** — one exit dump can emit many identical errors.
 - **That error text is engine-emitted from node.cpp.** Grepping the codebase finds nothing; there is no C# emit site to hunt.
 - Sibling exit-dump artifacts, same block, same root: `Leaked instance dependency: Bug - ...`, `N RIDs of type "X" were leaked`, `Resource still in use: res://...`, `Orphan StringName: ...`. Counts vary per exit profile.
+- **Audio voices leak until Godot 4.9** (Godot #76745): an exit with audio voices running leaks their `AudioStreamPlayback*` objects and streams. Discount those when hunting a real leak.
 
 ### /analyze_godot_logs — the block-accurate consumer
 
@@ -75,12 +76,3 @@ At process exit Godot prints one ObjectDB dump block: marker `WARNING: ObjectDB 
 | "Why is X failing" (triage procedure) | `debugging` — its Phase-1 feedback loop consumes these instruments |
 | Running tests, filters, `.runsettings`, silent-skip recovery | `testing` + `/regression_gate` |
 | Where/how to WRITE log lines | `logging_methodology` |
-
-## Re-verify before relying
-
-| Claim | Re-verify with |
-|---|---|
-| Classifier runs + verdicts | `pwsh -NoProfile -File ".claude/skills/diagnostics_toolkit/scripts/classify_godot_log.ps1"` |
-| Adapter marker still matches | `Select-String -Path "TestResults\godot_test.log" -Pattern 'gdunit4_testadapter'` (test-run-only; appdata is live-only and will never match) |
-| Leak-dump line shapes / engine line numbers (drift with Godot version) | grep `TestResults\godot_test.log` (or the newest timestamped appdata log) for `ObjectDB instances leaked at exit`, read 5 lines around it |
-| Analyzer modes/flags | `python3 .claude/hooks/analyze_godot_logs.py --help` |

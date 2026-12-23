@@ -1,18 +1,18 @@
-#!/usr/bin/env python3
-"""PostToolUse (every tool): deliver the dispatcher's words to the running job they were sent to.
+"""After a call: deliver the dispatcher's words to the running job they were sent to.
 
 A dispatcher appends to `.claude/scratch/inbox/<key>.md` with `tools/job_inbox.py send`. The key is the payload's
 `agent_id` (a Workflow or Agent-tool job), else the payload's `session_id` when this process is a sidecar child
-(CLAUDE_CODE_SIDECAR set); any other caller, the main session included, exits at once. The bytes past the delivered
+(CLAUDE_CODE_SIDECAR set); any other caller, the main session included, gets nothing. `_hook_parts.job_messages`
+calls `deliver` from `post_edit_dispatch.py` and `post_read_dispatch.py`; a tool neither matches delivers at the job's
+next call that one does. The bytes past the delivered
 offset (`<key>.offset`, the size already delivered) arrive as `additionalContext` under HEAD: whole lines, at most
-CAP_BYTES a call (one line longer than that is cut), and the rest arrives on the job's next tool call. The inbox is the main checkout's, so a job in
+CAP_BYTES a call (one line longer than that is cut), and the rest arrives on a later call. The inbox is the main checkout's, so a job in
 a linked worktree and its dispatcher share it (`main_root`). A seat with no hooks reads `label-<label>.md` itself
 (`guards/common.md`).
 
-Fail posture: process class, never a floor. Any error delivers nothing and exits 0, leaving the offset where it was
+Fail posture: process class, never a floor. Any error delivers nothing, leaving the offset where it was
 so the bytes arrive on a later call. Proof: tests/test_job_inbox_deliver.py.
 """
-import json
 import os
 import re
 import sys
@@ -118,23 +118,11 @@ def take(directory, key):
     return chunk.decode("utf-8", errors="replace")
 
 
-def main():
+def deliver(payload, environ=None):
+    """The dispatcher's undelivered words under HEAD, or "" (no job, nothing new, or a fault)."""
     try:
-        try:
-            payload = json.loads(sys.stdin.read() or "{}")
-        except ValueError:
-            return 0
-        key = job_key(payload, os.environ)
-        if not key:
-            return 0
-        text = take(inbox_dir(project_root()), key)
-        if text:
-            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
-                                                      "additionalContext": HEAD + "\n\n" + text}}))
+        key = job_key(payload, os.environ if environ is None else environ)
+        text = take(inbox_dir(project_root(environ)), key) if key else ""
     except Exception:
-        pass
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+        return ""
+    return HEAD + "\n\n" + text if text else ""

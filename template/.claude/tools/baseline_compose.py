@@ -3,8 +3,7 @@
 baseline_compose.py — the merge rules for every `composed` lock row (§9).
 
 `baseline_sync.py`'s `compose` operation is the only caller of the merge functions (`compose --template`
-renders the baseline template's own shipped copies, with no lock and every layer adopted); `migrate` calls
-`derive_project_settings`, their inverse, once per schema-1 upgrade. `compose` holds the lock mutex, reads
+renders the baseline template's own shipped copies, with no lock and every layer adopted). `compose` holds the lock mutex, reads
 each `composed` row's `inputs`, dispatches to one function here per row shape, writes the
 result with LF bytes, and records `hash`/`inputs` in one mutex-held lock write. This module
 never touches the lock or the mutex, and never does its own I/O beyond what its parameters
@@ -29,7 +28,10 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
+
+_HOOKS_DIR = str(Path(__file__).resolve().parent.parent / "hooks")
 
 MEMORY_DOMAINS_MARKER = "<!-- memory-domains-table -->"
 
@@ -102,9 +104,17 @@ def _merge_hooks(base_hooks, project_hooks):
             for event in events}
 
 
+def hook_line(hook: dict) -> str:
+    """`_hook_entry.line`, imported on use: the engine imports this module in a checkout whose `hooks/` a pull
+    has not yet written."""
+    sys.path.insert(0, _HOOKS_DIR)
+    from _hook_entry import line
+    return line(hook)
+
+
 def _flatten_hook_commands(hooks: dict) -> list[str]:
     return [
-        h.get("command")
+        hook_line(h)
         for groups in hooks.values()
         for group in groups
         for h in group.get("hooks", [])
@@ -121,7 +131,7 @@ def _disable_base_hooks(base_hooks: dict, hook_targets: list[str]) -> dict:
     for event, groups in base_hooks.items():
         new_groups = []
         for group in groups:
-            kept = [h for h in group.get("hooks", []) if h.get("command") not in hook_targets]
+            kept = [h for h in group.get("hooks", []) if hook_line(h) not in hook_targets]
             new_groups.append(dict(group, hooks=kept))
         filtered[event] = new_groups
     return filtered
@@ -174,7 +184,7 @@ def _prune_hooks(hooks: dict, hooks_dir: Path) -> None:
         for group in groups:
             kept_hooks = []
             for h in group.get("hooks", []):
-                match = _HOOK_COMMAND_PATH_PATTERN.search(h.get("command", ""))
+                match = _HOOK_COMMAND_PATH_PATTERN.search(hook_line(h))
                 if match and not (hooks_dir / match.group(1)).exists():
                     continue
                 kept_hooks.append(h)
@@ -262,81 +272,6 @@ def compose_settings(base: dict, project: dict, hooks_dir: Path, overlays=()) ->
         merged["permissions"]["allow"] = _prune_allow(merged["permissions"]["allow"], hooks_dir.parent)
 
     return merged
-
-
-def _value_diff(base, full):
-    """`full` minus what `base` already supplies, recursing into dicts; `None` when nothing is left."""
-    if isinstance(base, dict) and isinstance(full, dict):
-        kept = {}
-        for key, value in full.items():
-            if key not in base:
-                kept[key] = value
-                continue
-            rest = _value_diff(base[key], value)
-            if rest is not None:
-                kept[key] = rest
-        return kept or None
-    return None if base == full else full
-
-
-def derive_project_settings(base: dict, full: dict, base_owned_hook_files: set[str]) -> dict:
-    """The project input for a monolithic settings.json: composed over `base`, it keeps every entry
-    `full` adds. Base entries `full` lacked are adopted, not removed; `base_only_entries` names them.
-    A hook is base's when base registers its exact command for the same event, or when its
-    `.claude/hooks/<file>` is in `base_owned_hook_files` (the hooks base registers or its
-    dispatchers run)."""
-    project: dict = {}
-    base_permissions = base.get("permissions", {})
-    permissions = {}
-    for key, entries in full.get("permissions", {}).items():
-        if not isinstance(entries, list):
-            if base_permissions.get(key) != entries:
-                permissions[key] = entries
-            continue
-        extra = [e for e in entries if e not in base_permissions.get(key, [])]
-        if extra:
-            permissions[key] = extra
-    if permissions:
-        project["permissions"] = permissions
-
-    hooks = {}
-    for event, groups in full.get("hooks", {}).items():
-        base_commands = set(_flatten_hook_commands({event: base.get("hooks", {}).get(event, [])}))
-        kept_groups = []
-        for group in groups:
-            kept = []
-            for hook in group.get("hooks", []):
-                command = hook.get("command", "")
-                match = _HOOK_COMMAND_PATH_PATTERN.search(command)
-                if command in base_commands or (match and match.group(1) in base_owned_hook_files):
-                    continue
-                kept.append(hook)
-            if kept:
-                kept_groups.append(dict(group, hooks=kept))
-        if kept_groups:
-            hooks[event] = kept_groups
-    if hooks:
-        project["hooks"] = hooks
-
-    rest_base = {k: v for k, v in base.items() if k not in ("permissions", "hooks")}
-    rest_full = {k: v for k, v in full.items() if k not in ("permissions", "hooks")}
-    project.update(_value_diff(rest_base, rest_full) or {})
-    return project
-
-
-def base_only_entries(base: dict, full: dict) -> list[str]:
-    """What composing over `base` adds that `full` lacked: permission entries, hook commands per
-    event and `env` keys, one line each."""
-    adopted = []
-    full_permissions = full.get("permissions", {})
-    for key, entries in base.get("permissions", {}).items():
-        if isinstance(entries, list):
-            adopted += [f"permissions.{key} {e}" for e in entries if e not in full_permissions.get(key, [])]
-    for event, groups in base.get("hooks", {}).items():
-        have = set(_flatten_hook_commands({event: full.get("hooks", {}).get(event, [])}))
-        adopted += [f"hook {event}: {c}" for c in _flatten_hook_commands({event: groups}) if c not in have]
-    adopted += [f"env {k}" for k in base.get("env", {}) if k not in full.get("env", {})]
-    return adopted
 
 
 def _hook_entry_key(entry: dict) -> str:

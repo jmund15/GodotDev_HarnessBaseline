@@ -20,9 +20,6 @@ const ENGINES = {
   'dispatch.js': { perJob: true, labels: ['j', 'k'],
     build: (kind) => ({ jobs: [{ ...JOB, label: 'j', kind }, { ...JOB, label: 'k', model: 'sonnet', kind }],
       __toolProfiles: kind ? { j: P[kind], k: P[kind], ...PROFILED } : { ...PROFILED } }) },
-  'dispatch_chains.js': { perJob: true, labels: ['j'],
-    build: (kind) => ({ chains: [{ name: 'c', jobs: [{ ...JOB, label: 'j', kind }] }],
-      __toolProfiles: kind ? { j: P[kind], ...PROFILED } : { ...PROFILED } }) },
   'idea_fanout.js': { labels: ['gen:t', 'gen:u'],
     build: (kind) => ({ generators: [{ key: 't', instr: 'i' }, { key: 'u', instr: 'j' }], contextPrefix: 'ctx', kind, __kindProfile: kind ? P[kind] : undefined }) },
   'worklog_relevance.js': { labels: ['worklog:relevance'],
@@ -47,17 +44,16 @@ const ENGINES = {
 
   // A job still carrying a retired key is refused with the replacement named, before any agent() call.
   for (const [file, key, value] of [['dispatch.js', 'agentType', 'general-purpose'], ['dispatch.js', 'shape', 'review'],
-    ['dispatch.js', 'readOnly', true], ['dispatch_chains.js', 'agentType', 'Explore']]) {
+    ['dispatch.js', 'readOnly', true]]) {
     const a = ENGINES[file].build('reviewer')
     for (const site of ['jobs', 'lenses', 'agents']) if (a[site]) a[site][0][key] = value
-    if (a.chains) a.chains[0].jobs[0][key] = value
     const r = await run(file, a)
     check(file + ': a job carrying ' + key + ' is refused naming the replacement',
       r.calls.length === 0 && new RegExp(key).test(errOf(r)) && /kind/.test(errOf(r)), errOf(r))
   }
 
   // A job whose kind the hook did not resolve (no __toolProfiles entry) fails closed: the engine infers nothing.
-  for (const file of ['dispatch.js', 'dispatch_chains.js']) {
+  for (const file of ['dispatch.js']) {
     const a = ENGINES[file].build('reviewer')
     a.__toolProfiles = { ...PROFILED }
     const r = await run(file, a)

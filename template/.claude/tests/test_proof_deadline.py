@@ -7,6 +7,7 @@ was ended by the main check for being slow, never for hanging.
 
     python3 .claude/tests/test_proof_deadline.py
 """
+import ctypes
 import importlib.util
 import json
 import os
@@ -164,7 +165,7 @@ def case_the_bridge_asks_git_for_its_variable_list_before_its_workers_start(fail
                         % (done.returncode, done.stdout[-200:], done.stderr[-200:]))
 
 
-SLOWEST_PASS_ON_RECORD_S = 1670  # test_harness_tests_pass_cache.py in a main check, the longest pass seen
+SLOWEST_PASS_ON_RECORD_S = 1670  # the longest single proof a main check has passed
 
 
 def _bound_handed_to_the_launcher(name, known, shard=None, shards=1):
@@ -268,12 +269,66 @@ def case_the_longest_recorded_proof_starts_first(failures):
         failures.append("start order: got %r want %r" % (got, want))
 
 
+def case_a_recorded_pass_orders_the_next_run(failures):
+    """The bridge is the durations file's writer: a whole pass it records is what the next run orders by, over an
+    older receipt."""
+    proof = "test_slow.py"
+    with tempfile.TemporaryDirectory() as tmp:
+        claude = os.path.join(tmp, ".claude")
+        os.makedirs(claude)
+        store = deadline.durations_path(claude)
+        os.makedirs(os.path.dirname(store), exist_ok=True)
+        with open(store, "w", encoding="utf-8") as fh:
+            json.dump({"__last_passes__": {proof: {"run_s": 500.0}}}, fh)
+        deadline.record_pass(claude, proof, 100.0)
+        got = deadline.recorded_time(proof, deadline.read_known(claude))
+    ok = got == 100.0
+    print("%-4s a recorded pass orders the next run" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("a recorded pass of 100s reads back as %s" % got)
+
+
+def case_a_run_keeps_windows_from_idle_sleep(failures):
+    """A second request returns the one in force, so the prior value is what `keep_awake` set. The runner and the
+    pytest bridge both ask before a proof starts."""
+    held = deadline.keep_awake()
+    if sys.platform == "win32":
+        prior = ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint32(0x80000000)) & 0xFFFFFFFF
+        if not held or prior != 0x80000001:
+            failures.append("keep_awake: held=%r prior=%#x" % (held, prior))
+    elif held:
+        failures.append("keep_awake took a request off Windows")
+
+    class Asked(Exception):
+        pass
+
+    def ask():
+        raise Asked
+
+    with patch.object(deadline, "keep_awake", ask):
+        try:
+            runner._run_proofs(os.path.dirname(CLAUDE), [])
+            failures.append("the runner starts proofs without asking Windows to stay awake")
+        except Asked:
+            pass
+        try:
+            spec = importlib.util.spec_from_file_location("bridge_conftest_again", os.path.join(HERE, "conftest.py"))
+            again = importlib.util.module_from_spec(spec)
+            with patch.dict(sys.modules, {spec.name: again}):
+                spec.loader.exec_module(again)
+            failures.append("the pytest bridge starts proofs without asking Windows to stay awake")
+        except Asked:
+            pass
+
+
 CASES = (
+    case_a_run_keeps_windows_from_idle_sleep,
     case_a_proof_slower_than_its_old_bound_is_given_the_flat_limit,
     case_the_runner_gives_a_proof_with_no_timeout_the_flat_limit,
     case_a_proof_that_never_finishes_is_ended_and_reads_as_a_timeout,
     case_the_watchdog_ends_a_case_that_never_finishes_and_spares_one_that_does,
     case_the_longest_recorded_proof_starts_first,
+    case_a_recorded_pass_orders_the_next_run,
     case_the_bridge_reads_the_file_the_runner_writes,
     case_the_runner_reads_the_same_durations_file,
     case_a_child_process_reads_the_common_dir_its_parent_asked_for,

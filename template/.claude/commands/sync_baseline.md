@@ -16,7 +16,6 @@ The universal portion of this project's `.claude/` harness is shared with other 
 - `fork <relpath>`: **Fork**;
 - `candidates`: **Candidates**;
 - `doctor`: **Doctor**;
-- `upgrade`: **Upgrade**, for a consumer whose lock is still schema 1 (run from a baseline checkout with `--project <consumer>`);
 - `audit`: **Audit**, run in a baseline checkout, not a consumer project;
 - `full`: **Check**, **Pull**, judging, **Candidates** and **Publish**, unpaused, to Check's done-condition.
 
@@ -54,7 +53,6 @@ Before judging, read [Verdicts](reference/sync_baseline_publish.md#verdicts).
    - `composed-drift`: `compose`;
    - `removed-upstream`: a tracked row is retired by `pull` (an unmodified file is deleted with its row, a modified one is kept as `local`); for a forked row, `forget <relpath>` when the project agrees, else republish the file;
    - `unpublished`: a tracked row the baseline never shipped; `pull` leaves it, and **Publish** ships it once judged `push`;
-   - `base-unknown`: no baseline commit's rendered copy matches the row's legacy `hash` (or it recorded none), so its reconcile point is unknown and no drift can be computed. Re-judge it: `pull <relpath>` takes upstream, `judge <relpath> --verdict keep-local` keeps the local copy; either settles the row at the pin;
    - `local-shadows-upstream`: a `local` row for a file the baseline ships, so no upstream change ever reaches it. A copy that should follow upstream takes `pull --force <relpath>`, a commit, then `classify <relpath> --status tracked --force` (its identity scan reads the committed copy); a deliberate divergence takes `fork <relpath>`, which records its base so upstream moves surface;
    - a row whose local file is gone: `gc` lists it; `gc --apply` drops `local` and `forked` rows. A `keep-tracked` row whose file the baseline still ships stays: `judge <relpath> --verdict push` publishes the deletion, or `classify <relpath> --status local` declines the file. `forget <relpath>` removes only a row the baseline does not ship, and refuses one it ships, because a forgotten shipped row returns as `new-upstream` on the next pull;
    - `unimported-layer-file`: add its `@CLAUDE.<layer>.md` line under `@CLAUDE.core.md` in `CLAUDE.md`;
@@ -71,7 +69,7 @@ Before judging, read [Verdicts](reference/sync_baseline_publish.md#verdicts).
    - **A bare pull settles every row before it writes.** A row changed on both sides merges over its recorded `base` (or the lock's `synced_commit`). A merged fork stays `forked` with its base moved to the upstream it merged.
    - If any row cannot settle, the pull exits 1 and writes no live file. For a hunk conflict, resolve the copy named on the `unsettled:` line under `.claude/scratch/baseline_merge/`, then rerun bare `pull`. The rerun uses the resolution while the local and rendered upstream text are unchanged. Commit or discard dirty edits before retrying. A binary conflict needs a decision: `fork <relpath>` keeps local, or `pull --force <relpath>` takes upstream. A named pull is the explicit partial choice: it never merges, and a `diverged` row needs `--force`. Never blind-overwrite local work.
 3. Run `compose --check` after every pull; it must exit 0. A `drift:` line means a composition input changed: run `compose`. A `retired:` line names a key in your `adaptation.json` that a shared reader no longer reads and what replaces it: edit the file as the line says.
-4. After all rows land, `pull` runs `harness_tests.py --for <paths it wrote or retired>` and scans the remaining local hooks/tools/scripts Python callers for names missing from pulled modules. A red proof exits 1 and leaves the full delivered set in place. `check --strict`, the next settled pull and the close name it until a proof passes. It prints `proofs: green`, or `red proof(s) after pull (exit <code>): <names>` with a rerun command. Fix each red proof or `fork` its row, then rerun that command. A `local reference(s) to an attribute a pulled module no longer defines` line also exits 1 and leaves the caller unchanged. Fix the call or `fork` the module.
+4. After all rows land, `pull` proves only what the base could not: every proof bound to a row it merged, and this project's own proofs bound to the base copies it wrote or retired. It also scans the remaining local hooks/tools/scripts Python callers for names missing from pulled modules. A red proof exits 1, leaves the full delivered set in place, and prints its name with a rerun command: fix it or `fork` its row before the commit, then rerun that command. A `local reference(s) to an attribute a pulled module no longer defines` line also exits 1 and leaves the caller unchanged. Fix the call or `fork` the module.
 5. `git add -f` each path `pull` printed as `ignored: <path> (add with git add -f)`, then commit the pulled files and the lock by pathspec as `chore(harness): pull baseline updates`.
 
 **Publish (upstream universal changes):** follow [Publish](reference/sync_baseline_publish.md#publish).
@@ -84,4 +82,4 @@ Before judging, read [Verdicts](reference/sync_baseline_publish.md#verdicts).
 - **Split from an existing file** → `classify <relpath> --status <s> --from <source relpath>`.
 - **Project-specific** → `python3 .claude/tools/baseline_sync.py ignore <relpath>` (records status `local`; the candidate never resurfaces, except a `tests/test_*` proof whose subjects all ship: `ignore` prints it as `held-proof`, and it stays listed until judged).
 
-**Upgrade** and **Audit:** read [`reference/sync_baseline_maintainer.md`](reference/sync_baseline_maintainer.md) and run the form from it.
+**Audit:** read [`reference/sync_baseline_maintainer.md`](reference/sync_baseline_maintainer.md) and run the form from it.

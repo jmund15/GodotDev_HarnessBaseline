@@ -4,7 +4,7 @@ description: Refresh the subsystem registry after folder-shape or substantial su
 
 # /sync_subsystems
 
-Source of truth for the upcoming `architecture_brainstorm` subsystem-breadth scope-litmus. Invoked from `/session_end` Phase 4 (conditional) or manually after subsystem-shape work.
+Source of truth for the `architecture_brainstorm` subsystem-breadth scope-litmus. Invoked from `/session_end` Phase 4 (conditional) or manually after subsystem-shape work.
 
 ## Step 0: Signal gate
 
@@ -17,7 +17,7 @@ A `null` value (digest or registry absent) runs the command. If **neither** sign
 
 ## Step 1: Enumerate
 
-Walk top-level directories under the project root. Exclude reserved names listed in `project_subsystems/SKILL.md`: `.claude/`, `addons/`, `Jmodot/`, `Docs/`, `logs/`, `TestResults/`, `Temp/`, `gdunit4_testadapter_v5/`, `script_templates/`.
+Walk top-level directories under the project root. Exclude the `conventions.reserved_paths` names in `project_subsystems/SKILL.md`.
 
 ## Step 2: Parse registry
 
@@ -28,7 +28,7 @@ Extract every `paths:` token from the `subsystems:` YAML block in `.claude/skill
 - **Add candidates** — on disk, not in registry.
 - **Remove candidates** — in registry, not on disk.
 - **Rename candidates** — one add + one remove with overlapping git history (use `git log --diff-filter=R --follow`).
-- **Refresh candidates** — Step 0's density signal flagged an existing subsystem; the per-subsystem entry's summary may be stale.
+- **Refresh candidates** — Step 0's density signal flagged an existing subsystem; the per-subsystem entry's summary may be stale. Search each backticked name in that entry and fix any the code no longer holds.
 
 ## Step 4: Propose per candidate
 
@@ -41,10 +41,10 @@ Decide each candidate from its evidence (paths, git history, the files' contents
 
 ## Step 5: Apply
 
-Edit `project_subsystems/SKILL.md`:
-- YAML block updated for adds/removes/renames.
-- For new subsystems: also append a *Subsystem Details* section entry (don't leave human-readable section out of sync with YAML).
-- For refresh: edit the per-subsystem details paragraph.
+Edit the `project_subsystems` registry:
+- YAML block in `SKILL.md` updated for adds/removes/renames.
+- For new subsystems: also add a `### <id>` entry under *Subsystem Details* (in `SKILL.md`, or the details file it links, where split) in registry order.
+- For refresh: edit that subsystem's entry.
 
 If R12 placement rules in [`structure_rules.md`](../skills/architecture_philosophy/structure_rules.md) need new entries, remind the user — do not edit `structure_rules.md` directly.
 

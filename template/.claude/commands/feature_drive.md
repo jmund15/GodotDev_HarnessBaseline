@@ -15,11 +15,11 @@ Which entry command fits a piece of work follows [`_brainstorm_shared/execution_
 
 ## Design capture
 
-A drive whose input is a batch of owner words (a review page's comments, one message holding several asks) folds the batch first, by the project's UI skill's fold step: one job reads the batch whole and writes `synthesis.md`, and capture and the plan's job map start from its causes.
+A drive whose input is a batch of owner words (a review page's comments, one message holding several asks) folds the batch first, by the project's UI skill's fold step where it has one: one job reads the batch whole and writes `synthesis.md`, and capture and the plan's job map start from its causes.
 
 Ground at the depth the sizing states (`drive_spine.md` §Stages): the session's own reads for a narrow change, else [`/explore`](explore.md) on the design's questions, with step 2's design job launched with the closed dossier's path. `TOPIC` is the conversation's resolved design. Then:
 
-0. Work a person sees loads the project's UI skill first.
+0. Work a person sees loads the project's UI skill first, where it has one.
 1. Ground every captured claim per [`design_contract`](../skills/_brainstorm_shared/design_contract.md) clause 1: cite documentation for authored intent, and verify shipped-behavior claims in code. Clauses 2 and 9 bind here too, at the design's depth; the rest governs `/design_drive`.
 2. When decisions are left open and they need evidence the session lacks or judgment deeper than a ruling (`orchestration` reference `brief_checks.md` §Gather, then judge), dispatch one design job over them: its brief holds the owner's words and rulings from the record and what this session knows that bears on the design, as evidence and questions, never conclusions; an `/explore` grounding result reaches it as the closed dossier's path. It returns `design_contract.md` clause 9's hand-off; its decisions enter the capture with their evidence, and the session routes what it returns (`drive_spine.md` §After each stage). When `drive_spine.md` §Sizing *Plan drafts* routes the plan draft to an architect arm, this job drafts the plan from its decisions.
 3. Check fit against `architecture_philosophy` (modular, data-driven, deletion-test, §Orthogonal axis, §Authored-Data Integrity). The owner stop settles taste, so this step verifies the design is non-redundant and extension-shaped.

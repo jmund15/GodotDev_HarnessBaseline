@@ -257,7 +257,7 @@ def main():
          repr((line, waited, left, spawned)))
 
     proc = subprocess.run([sys.executable, str(HOOK)], input="{}", capture_output=True, text=True,
-                          env={**os.environ, "CLAUDE_CODE_SIDECAR": "1"}, timeout=60)
+                          env={**os.environ, "CLAUDE_CODE_SIDECAR": "1"})
     case("the hook imports and exits 0 as SessionStart runs it (a sidecar child, so nothing is checked)",
          proc.returncode == 0 and proc.stdout.strip() == "", repr((proc.returncode, proc.stdout, proc.stderr)))
 

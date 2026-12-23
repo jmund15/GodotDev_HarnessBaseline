@@ -19,7 +19,8 @@ LIVE = json.loads((ROOT / ".claude/reference/external_models.json").read_text(en
 # Synthetic ids: planted() renames four live rows so a roster change never breaks a planted case. The
 # reference row keeps the alias `sonnet` because quota weights are relative to that alias.
 SONNET, OPUS, SOL, ASTRA = "zz-quota-a", "zz-quota-b", "zz-plan-a", "zz-plan-b"
-LIVE_ROWS = {"claude-sonnet-5-6": SONNET, "claude-opus-5-6": OPUS, "gpt-6.1-sol": SOL, "gpt-6-astra": ASTRA}
+LIVE_ROWS = {mr.resolve(alias, LIVE)["id"]: planted_id for alias, planted_id in
+             (("sonnet", SONNET), ("opus", OPUS), ("sol", SOL), ("astra", ASTRA))}
 GAP = {"reason": "the vendor publishes no rate", "checked": "https://example.test/pricing", "asOf": "2026-09-30"}
 
 
@@ -34,6 +35,8 @@ def planted():
             new = LIVE_ROWS[row["id"]]
             row.update(id=new, alias="sonnet" if new == SONNET else new + "-alias", version=new, family=new)
             row.pop("servedIds", None)
+            if "measuredVersion" in row["effort"]:  # a row that carries its predecessor's cells names that version
+                row["effort"]["measuredVersion"] = new
     data["aliasHistory"] = {}
     rates = {
         SONNET: dict(cacheMissPer1M=2, cacheHitPer1M=0.2, outputPer1M=10, cacheWrite5mPer1M=2.5,

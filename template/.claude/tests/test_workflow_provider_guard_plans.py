@@ -77,27 +77,25 @@ def run_plan(config_dir, exhausted, rooms, data=PLAN_SYN):
         "args": {"jobs": [{"label": "j0", "model": "host-exec-1", "tier": "executor", "effort": "high",
                            "promptPath": "x", "kind": "reviewer"}]}}}
     state_dir = tempfile.mkdtemp(prefix="wpg_plan_")
-    with open(os.path.join(state_dir, "plan0001.json"), "w", encoding="utf-8", newline="\n") as fh:
-        json.dump({"skills_loaded": ["orchestration"]}, fh)
     saved = [(st, "_registry"), (st, "HOST_TRANSPORT"), (wpg, "band_and_pressure"),
-             (wpg.provider_capacity_guard.provider_capacity, "reading"), (mr, "load"), (mr, "role_tiers"),
-             (wpg._hook_state, "state_path"), (checks, "read_capacity"), (sys, "stdin"),
+             (wpg.provider_bands.provider_capacity, "reading"), (mr, "load"), (mr, "role_tiers"),
+             (checks, "read_capacity"), (sys, "stdin"),
              (wpg._tp(), "load_registrations")]
     saved = [(o, a, getattr(o, a)) for o, a in saved]
     env_saved = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_TRANSPORT",
-                                                  "ANTHROPIC_BASE_URL")}
+                                                  "ANTHROPIC_BASE_URL", "HARNESS_HOOK_STATE_DIR")}
     out = io.StringIO()
     try:
         os.environ.pop("CLAUDE_CODE_TRANSPORT", None)
         os.environ.pop("ANTHROPIC_BASE_URL", None)
         os.environ["CLAUDE_CONFIG_DIR"] = config_dir
+        os.environ["HARNESS_HOOK_STATE_DIR"] = state_dir
         st._registry = lambda: data
         st.HOST_TRANSPORT = "host"
         wpg.band_and_pressure = lambda *_a, **_k: ("On pace", None)
-        wpg.provider_capacity_guard.provider_capacity.reading = capacity
+        wpg.provider_bands.provider_capacity.reading = capacity
         mr.load = lambda *_a, **_k: data
         mr.role_tiers = lambda *_a, **_k: {"executor": ["h-exec"]}
-        wpg._hook_state.state_path = lambda s: os.path.join(state_dir, str(s or "default")[:8] + ".json")
         checks.read_capacity = lambda t, *_a, **_k: rooms.get(t)
         # The planted config dirs register no MCP server; the kind row's servers are not this case's subject.
         wpg._tp().load_registrations = lambda *_a, **_k: [("semantic-search", {}), ("ai-worker", {})]
@@ -125,31 +123,31 @@ def main():
         cases.append((name, bool(ok), detail))
 
     text = steps("host", SYN)
-    case("a hot primary plan's job is offered the other plan's launcher",
-         "bash " + PLAN_LAUNCHER in text and "-l j0" in text and "bash " + HOST_LAUNCHER not in text, text)
+    case("a hot primary plan's job is offered the runner call on the other plan",
+         "job_runner.py host-b " in text and "-l j0" in text and "job_runner.py host " not in text, text)
 
     text = steps("host-b", SYN)
-    case("a hot secondary plan's job is offered the primary launcher",
-         "bash " + HOST_LAUNCHER in text and "bash " + PLAN_LAUNCHER not in text, text)
+    case("a hot secondary plan's job is offered the runner call on the primary",
+         "job_runner.py host " in text and "job_runner.py host-b " not in text, text)
 
     mixed = copy.deepcopy(SYN)
     mixed["transports"]["off"] = {"costModel": "marginal-usd", "launcher": ".claude/scripts/off_sidecar.sh"}
     mixed["models"].append({"transport": "off", "id": "off-exec-1", "alias": "o-exec", "roles": ["executor"]})
     text = steps("host", mixed)
     case("the other plan of the session's route is offered ahead of a cross-transport row (same model)",
-         "bash " + PLAN_LAUNCHER in text and "off_sidecar.sh" not in text, text)
+         "job_runner.py host-b " in text and "job_runner.py off " not in text, text)
 
     off = copy.deepcopy(SYN)
     off["transports"]["host-b"]["status"] = {"state": "unavailable", "reason": "planted"}
     text = steps("host", off)
     case("an unavailable plan is not offered; the job waits",
-         PLAN_LAUNCHER not in text and "no cross-transport row serves executor" in text, text)
+         "job_runner.py host-b " not in text and "no cross-transport row serves executor" in text, text)
 
     home = os.path.expanduser("~")
     rooms = {"host": reading(40), "host-b": None}
     decision, reason, asked, _ctx = run_plan(os.path.join(home, ".claude-host-b"), "host-b", rooms)
     case("a secondary session with the secondary exhausted is denied natively and offered the primary",
-         decision == "deny" and "host-b" in reason and HOST_LAUNCHER in reason, repr((decision, asked, reason[:400])))
+         decision == "deny" and "host-b" in reason and "sidecar_dispatch.md): host" in reason, repr((decision, asked, reason[:400])))
 
     decision, reason, asked, _ctx = run_plan(os.path.join(home, ".claude-host-b"), "host",
                                        {"host": None, "host-b": reading(40)})

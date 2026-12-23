@@ -180,7 +180,7 @@ function Invoke-ClaudeDeepSeek {
     if ($model.id -ne $sub.id) { Write-Host "  (NOT $($model.alias) - reaching $($model.alias) is always deliberate)" -ForegroundColor DarkGray }
     else { Write-Host "" }
     if ($model.authTier -eq 'gated') {
-        Write-Host "    $($model.alias) is GATED for agent-initiated sidecar dispatch (band $($model.gate.minBand), balance `$$($model.gate.minBalanceUSD)); driving it from here is your authorization." -ForegroundColor DarkYellow
+        Write-Host "    $($model.alias) is GATED for agent-initiated sidecar dispatch (balance `$$($model.gate.minBalanceUSD)); driving it from here is your authorization." -ForegroundColor DarkYellow
     }
     Write-Host "    mid-session /model switches alias BY TIER: Opus -> pro, Sonnet/Haiku/Fable -> flash." -ForegroundColor DarkGray
     Write-Host "    The statusline shows which model is live at any moment - trust it over this banner." -ForegroundColor DarkGray
@@ -222,8 +222,8 @@ function claude-deepseek       { Invoke-ClaudeDeepSeek -Alias 'pro'   -Passthru 
 # A per-session claude-code-proxy translates Anthropic Messages traffic to the
 # Codex backend. Model and effort stay request-scoped so `/model`, `/effort`, and
 # pinned Workflow jobs work live; the launcher clears proxy-wide CCP pins before
-# startup. The sidecar has the opposite contract (server-wide pins and attestation):
-# .claude/scripts/codex_proxy_sidecar.sh.
+# startup. A delegated job has the opposite contract (server-wide pins and attestation):
+# .claude/tools/job_proxy.py.
 # --------------------------------------------------------------------------
 
 function Invoke-ClaudeGpt {
@@ -479,7 +479,7 @@ function claude-gpt-astra-1m { Invoke-ClaudeGpt -Model 'astra' -Effort 'medium' 
 # available') rather than silently rerouting; relaunch with a different
 # alias instead.
 #
-# Mechanism, auth shape and privacy caveat: .claude/scripts/opencode_sidecar.sh header.
+# Mechanism and auth shape: .claude/tools/job_proxy.py.
 # --------------------------------------------------------------------------
 
 function Get-OpencodeAliases {

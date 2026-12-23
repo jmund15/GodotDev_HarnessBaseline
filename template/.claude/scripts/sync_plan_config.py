@@ -76,6 +76,7 @@ CLAUDE_DIR = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS.parent / "hooks"))
 from _bounded_run import run_bounded  # noqa: E402
+import _hook_entry  # noqa: E402
 from _hook_state import replace_path  # noqa: E402
 import adaptation  # noqa: E402
 import model_registry  # noqa: E402
@@ -148,8 +149,9 @@ def merged_settings(source, dest, snapshot=None, commands=None):
     for groups in hooks.values():
         for group in groups if isinstance(groups, list) else ():
             for hook in (group.get("hooks") or []) if isinstance(group, dict) else ():
-                if isinstance(hook, dict) and hook.get("command") in (commands or {}):
-                    hook["command"] = commands[hook["command"]]
+                if isinstance(hook, dict) and _hook_entry.line(hook) in (commands or {}):
+                    hook["command"] = commands[_hook_entry.line(hook)]
+                    hook.pop("args", None)
     dest = dest or {}
     own = dest if snapshot is None else snapshot
     for key in PER_ACCOUNT_KEYS:

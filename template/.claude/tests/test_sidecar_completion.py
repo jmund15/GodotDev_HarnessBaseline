@@ -4,15 +4,14 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 TOOLS = Path(__file__).resolve().parents[1] / 'tools'
 sys.path.insert(0, str(TOOLS))
-COMMON = TOOLS.parent / 'scripts/lib/sidecar_common.sh'
 
 
 class Completion(unittest.TestCase):
@@ -125,61 +124,19 @@ class Completion(unittest.TestCase):
             self.assertEqual(checked['verification']['counts']['UNCHECKED'], 2)
             self.assertTrue(all(r['verdict'] == 'UNCHECKED' for r in checked['claims']))
 
-    def test_detached_publishes_checked_before_exit(self):
-        import time
-        import sidecar_launch
-        launcher = self.root / 'launcher.sh'
-        capture = self.root / 'capture.json'
-        record = self.root / 'detached.json'
-        capture.write_text(json.dumps({'type': 'result', 'result': {'claims': self.rows()}}))
-        launcher.write_text('source "' + COMMON.as_posix() + '"\n'
-                            'sc_check_duplicate_launch() { return 0; }\n'
-                            'sc_reexec_snapshot "$@"\nsc_parse_flags "$@"\n'
-                            'OUTPUT="$(<"$CAPTURE")"\nprintf "%s" "$OUTPUT"\n', newline='\n')
-        env = dict(os.environ, CAPTURE=capture.as_posix())
-        env.pop('SIDECAR_FANOUT_ID', None)
-        run = subprocess.run([sidecar_launch.git_bash(), launcher.as_posix(), '-X', '-R', record.as_posix(),
-                              '-d', self.root.as_posix()], env=env, capture_output=True, text=True, timeout=60)
-        self.assertEqual(run.returncode, 0, run.stderr)
-        deadline = time.monotonic() + 30  # the exit mark is the event; this only catches a hang
-        while not Path(str(record) + '.exit').exists() and time.monotonic() < deadline:
-            time.sleep(.05)
-        self.assertTrue(Path(str(record) + '.exit').exists(), 'detached completion did not land')
-        self.assertTrue(Path(str(record) + '.claims.json').exists(), 'completion beat checked output')
-        checked = json.loads(Path(str(record) + '.claims.json').read_text())
-        self.assertEqual([r['verdict'] for r in checked['claims']], ['VERIFIED', 'UNVERIFIED'])
-        self.assertEqual(Path(str(record) + '.out').read_text(), capture.read_text())
-
-    def test_record_publication_follows_check(self):
-        body = COMMON.read_text().split('sc_write_record() {', 1)[1]
-        self.assertTrue('sc_check_completion' in body, 'record publishes before host check')
-        self.assertLess(body.index('sc_check_completion'), body.index('RAW_V='))
-
-    def test_shell_checks_before_exit_and_skips_children(self):
-        self.module()
-        for child in (False, True, 'nested'):
-            record = self.root / ('shell' + str(child) + '.json')
-            raw = self.raw(record)
-            script = self.root / ('case' + str(child) + '.sh')
-            script.write_text('source "$1"\nSC_RECORD="$2"\nSC_WORKDIR="$3"\n'
-                              'SC_LAUNCH_ID=fixture\nOUTPUT="$(<"${SC_RECORD}.out")"\nsc_write_durable_files 0\n'
-                              '[ -f "${SC_RECORD}.exit" ]\n'
-                              + ('[ ! -f "${SC_RECORD}.claims.json" ]\n' if child is True else
-                                 '[ -f "${SC_RECORD}.claims.json" ]\n'), newline='\n')
-            env = dict(os.environ)
-            env.pop('SIDECAR_FANOUT_ID', None)
-            env.pop('SIDECAR_CHECK_OWNER', None)
-            if child:
-                env['SIDECAR_FANOUT_ID'] = 'owned-fanout'
-                env['SIDECAR_CHECK_OWNER'] = 'fixture' if child is True else 'outer-launch'
-            import sidecar_launch
-            run = subprocess.run([sidecar_launch.git_bash(), script.as_posix(), COMMON.as_posix(), record.as_posix(), self.root.as_posix()],
-                                 env=env, capture_output=True, text=True)
-            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            self.assertEqual(Path(str(record) + '.out').read_text(), raw)
-            if child is not True:
-                self.assertIn('VERIFIED=1 UNVERIFIED=1 UNCHECKED=0', run.stdout + run.stderr)
-
+    def test_a_run_its_fanout_checks_is_not_checked_again(self):
+        """The fan-out names the one launch whose claims it checks itself; a launch nested under it checks its own."""
+        import job_runner
+        for owner in (None, 'mine', 'outer-launch'):
+            record = self.root / ('run-%s.json' % owner)
+            self.raw(record)
+            job = SimpleNamespace(claims_checked=False, launch_id='mine', record=str(record), workdir=str(self.root))
+            env = {} if owner is None else {'SIDECAR_CHECK_OWNER': owner}
+            with patch.dict(os.environ, env):
+                if owner is None:
+                    os.environ.pop('SIDECAR_CHECK_OWNER', None)
+                job_runner.check_claims(job, None)
+            self.assertEqual(Path(str(record) + '.claims.json').is_file(), owner != 'mine', owner)
 
 def live_record(record, progress):
     import hashlib

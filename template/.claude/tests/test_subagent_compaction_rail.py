@@ -262,13 +262,10 @@ class SubagentPrecompactMarkTest(unittest.TestCase):
 
 class RailModuleTest(unittest.TestCase):
     def test_routes(self):
-        for rail in cr.RAILS:
-            self.assertIn(cr._SIDECAR_FIRST, cr.rail_text(rail, "sidecar"))
-            sub = cr.rail_text(rail, "subagent")
-            self.assertIn(cr._SUBAGENT_TASK, sub)
-            self.assertNotIn(cr._SIDECAR_FIRST, sub)
-        self.assertEqual(cr.DEFAULT_RAIL, 4)
-        self.assertEqual(set(cr.RAILS), {3, 4})
+        self.assertIn(cr._SIDECAR_FIRST, cr.rail_text("sidecar"))
+        sub = cr.rail_text("subagent")
+        self.assertIn(cr._SUBAGENT_TASK, sub)
+        self.assertNotIn(cr._SIDECAR_FIRST, sub)
 
 
 if __name__ == "__main__":

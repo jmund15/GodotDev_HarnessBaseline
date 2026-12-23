@@ -15,7 +15,7 @@ description: >-
 | Mechanism | Use |
 |---|---|
 | Inline | What `CLAUDE.interactive.md` §When work becomes a job keeps with you; anything else is a job |
-| Fan-out | Every pinned job list: `tools/sidecar_fanout.py <jobs file> --detach` applies the ladder's selection line across each job's listed rows (§5b). A job it places on the session's own plan runs as a Workflow agent; the rest run as sidecars |
+| Fan-out | Every pinned job list: `tools/sidecar_fanout.py <jobs file> --wait` applies the ladder's selection line across each job's listed rows (§5b). A job it places on the session's own plan runs as a Workflow agent; the rest run as sidecars |
 | Workflow | The call the fan-out prints for the jobs it placed on the session's own plan; an engine the fan-out lacks; or a measurement of the session model itself |
 | Sidecar | A fan-out job on another plan, or one whose fields need its own process (a `SIDECAR_ONLY_FIELDS` field, or a `workdir` naming another checkout), or a measurement of process-level configuration; never a hand-written launch |
 
@@ -46,16 +46,16 @@ A `reference/` path below without "read" arrives on its own, when its artifact i
 - The brief's premises, paths, done-condition and the change's runs, a judged job's launch check and the return checklist: `reference/brief_checks.md`.
 - Read the preflight (`tools/dispatch_size.py`): its fit line gives each job's reading against its compaction point with room for work, and it lists every unmet launch precondition; a clean preflight is the launch's go. Check required reading outside its scan, including standing doctrine. If the set does not fit, hand paths and search targets for on-demand reads. Pin a larger window (`-M`) only when the work needs everything resident at once; it can bill at a long-context rate (`reference/dispatch_rows.md` §A larger window).
 - A multi-job run is marked concurrent, and `guards/single_flight.json` owns what its rail bars. A job needing a machine-wide single-flight tool gets its own dispatch; runtime-test jobs use a solo dispatch or a chain lane within the runtime-slot rule (§2).
-- Tell the owner one line before dispatch, from the preflight facts (`reference/sidecar_dispatch.md` step 3; a Workflow-routed job's preflight is the guard's plan-room check at the call). It names the work measure; the jobs with model, effort, paying plan and reading; the cheapest shape that would deliver the same accepted result (fewer or merged jobs, a lower pin, a search before reading, inline); and the fact that made this shape beat it; and each open item that waits on this job, with the shared file or output that makes it wait. §8 compares the line with what ran.
+- Tell the owner one line before dispatch: the jobs, their models, and what waits on them.
 - Which rows a job lists and its cache lifetime: `reference/dispatch_rows.md`.
 
 ## 2. Width
 
 Run independent work together when it cuts elapsed time without hiding integration cost; independent review buys another perspective, not a guarantee from vote count. Keep coupled debugging, one shared design decision, overlapping writes and consistent prose authoring with one owner: width costs reconciliation and context even when agents only read.
 
-At every dispatch decision and after each measured run, map everything open in the session's work (plan slices, review findings, failing proofs, files to change, the session's own gates and renders, the drive's remaining items and owner rulings, and each requirement §10 judged unmet, which no step list schedules) to jobs by write set and dependency, and state the map. A priority order orders launches; it never by itself holds an independent item back. Items with disjoint write sets and no shared seam may run as concurrent jobs, up to the transport's concurrency limit (§5b's one-native-job rule; the fan-out's sidecar limits are `reference/sidecar_dispatch.md`'s), in worktrees (§7) when they share a checkout. Items sharing a file or a seam serialize, and coupled items merge into one job only within §11's context bound. Set the job count by §11's complete-task cost.
+At every dispatch decision and after each measured run, map everything open in the session's work (plan slices, review findings, failing proofs, files to change, the session's own gates and renders, the drive's remaining items and owner rulings, and each part of the goal §10 judged unmet, which no step list schedules) to jobs by write set and dependency, and state the map. A priority order orders launches; it never by itself holds an independent item back. Items with disjoint write sets and no shared seam may run as concurrent jobs, up to the transport's concurrency limit (§5b's one-native-job rule; the fan-out's sidecar limits are `reference/sidecar_dispatch.md`'s), in worktrees (§7) when they share a checkout. Items sharing a file or a seam serialize, and coupled items merge into one job only within §11's context bound. Set the job count by §11's complete-task cost.
 
-A non-gate job whose runs take machine slots (runtime tests, renders) cannot wait out a pool another run holds, your own whole-machine run included, and no wake retries it: dispatch it after the pool frees, or for work needing no slot. Lane counts and the rest of the rule: [`reference/worktrees.md`](reference/worktrees.md).
+A non-gate job whose runs take machine slots (several test workers, parallel renders) cannot wait out a pool another run holds, your own whole-machine run included, and no wake retries it: dispatch it after the pool frees, or for work needing no slot. Run no more runtime-test lanes at once than the test harness has slots.
 
 ### Sizing the width
 
@@ -78,7 +78,7 @@ A brief states its own task first, then context, purpose, the expected write set
 
 Debugging lanes gather discriminating evidence before fixes, especially after a failed fix. An executor's brief orders only runs sized by its change. A run sized by the product or a corpus (the gate, a whole suite or spec file, a second project or mode, a full replay or timing run, all-state renders) is the dispatcher's, once at merge or close, since the job idles through it and merge reruns it. A findings or claims job's post-check follows §8.
 
-A running job's course changes by amendment, never by a relaunch or a stop: write `<brief>.amend.md` beside its brief, and never edit a running writer's write set (`reference/integration.md` §While a job runs).
+A running job's course changes by amendment, never by a relaunch or a stop: write the brief's full file name plus `.amend.md` beside it (`brief.md.amend.md`; any other name is never delivered), and never edit a running writer's write set (`reference/integration.md` §While a job runs).
 
 ## 5. Model & Effort Selection
 
@@ -112,7 +112,7 @@ A job in another checkout (a worktree or `workdir`) reads its harness rules from
 
 ## 8. Verification After Integration
 
-When a dispatch returns, `reference/integration.md` arrives with the first read of a job's output: the engine's `verification` block, the manifest join and recovery before a rerun.
+When a dispatch returns, `reference/integration.md` arrives with the first read of a job's output: the engine's `verification` block and recovery before a rerun.
 
 Reviewers report every finding that passes `commands/agents/orchestrator_action_protocol.md` §Reporting Filter, in its §Finding Schema and tagged with its `minRigor` (`reference/rigor.md`). A cosmetic issue (whitespace, comment style) passes only when it shows a real problem. Check a symbol's call sites, not only its public surface.
 
@@ -122,12 +122,12 @@ Write a new Workflow script only where no existing engine fits: literal metadata
 
 ## 10. Goal Tracking and Context Checkpointing (long-horizon runs)
 
-A long run (a drive, an `/overnight` or `/goal` run, any task with a record) is steered by its goal's requirements, never its plan's step list. At each checkpoint (a job's return, a compaction, a finished slice, a wait on jobs) judge each task-record requirement, by the owner's aim behind it, met, partial or not met against current evidence; the unmet ones are the next work. That reading steers the work and never closes the drive: closeout starts when every requirement reads met or blocked by an owner fork, and the close review judges each requirement against the owner's words. Read `reference/checkpointing.md` for the task state kept across compactions.
+A long run (a drive, an `/overnight` or `/goal` run, any task with a record) is steered by the goal the owner's messages set, never by its plan's step list or by a task-record row an agent worded, because a run steered by its own wording works on what the owner never asked. At each checkpoint (a job's return, a compaction, a finished slice, a wait on jobs) judge each thing those messages ask for, by the aim behind it, met, partial or not met against current evidence; what is unmet is the next work. That reading steers the work and never closes the drive: closeout starts when all of it reads met or blocked by an owner fork, and the close review judges it against the owner's words. Read `reference/checkpointing.md` for the task state kept across compactions.
 
 ## 11. Dispatch Doctrine (efficiency-to-quality)
 
 Dispatch a converged spec, work enumerated with a check (a plan slice, a close-out recipe, a known follow-on step), at the ladder's tight-spec cell; the parent keeps final judgment: a red's ruling, what lands, the commit. A delegatable unit is one coherent job whose file set you can enumerate now and which finishes in one session. A verified finding ledger with exact old/new text is a converged spec. Author the verification and first exemplar before batching clones.
 
-A job set over disjoint units takes the fewest agents that fit: `reference/drive_dispatch.md` §Context bound.
+A job set over disjoint units takes the fewest agents that fit: `reference/slice_pins.md` §Context bound.
 
 Count complete-task cost: preparation, cold starts, model work, repair, verification and recovery. Bound parent prose, not evidence.

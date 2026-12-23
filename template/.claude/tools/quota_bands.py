@@ -145,31 +145,6 @@ def band_rank(name):
     return BAND_NAMES.index(name)
 
 
-def band_satisfies(current, required):
-    """FLOOR: is `current` at or above `required` quota risk?
-
-    This is the shape a paid-transport gate wants. deepseek's `On pace` floor refuses
-    dispatch at Surplus -- spending dollars while prepaid quota expires unused is waste --
-    and permits it at Hot, where dollars are the cheaper currency.
-    """
-    if current == EXHAUSTED_BAND:
-        return False
-    return band_rank(current) >= band_rank(required)
-
-
-def band_within_ceiling(current, ceiling):
-    """CEILING: is `current` at or below `ceiling` quota risk?
-
-    The shape a PROVIDER'S OWN quota gate wants, and the exact inverse of the floor above.
-    A plan-quota provider running Hot is the case to refuse; a floor would permit dispatch
-    precisely then. Two names because one comparison cannot serve both directions and a
-    single misread `min`/`max` prefix silently inverts a gate.
-    """
-    if current == EXHAUSTED_BAND:
-        return False
-    return band_rank(current) <= band_rank(ceiling)
-
-
 # A provider reports a fresh window's reset as its own now + the window; our clock may trail it. The one
 # observed skew is a few seconds (live codex, 2026-10-02); 300 s is a ceiling chosen to cover it with room,
 # not a measured skew. A reset further past now + the window stays uncomputable.

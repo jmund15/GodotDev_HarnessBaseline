@@ -44,10 +44,10 @@ Phase 0's Route column may end the investigation here; otherwise work the phases
 |---|---|---|
 | 1 LOOP | memory seed (`disposal`/`pool`/`process`) → one fast, deterministic, agent-runnable pass/fail signal, **seen RED** before Phase 2 | `.claude/skills/debugging/reference/phase1-loop.md` |
 | 2 REPRO | the **user's** symptom reproduced, minimised until every element is load-bearing, recent changes checked | `.claude/skills/debugging/reference/phase2-reproduce.md` |
-| 3 PATTERN | a working example found via LSP `findReferences`, and the difference from the failing site named | `.claude/skills/debugging/reference/phase3-pattern.md` |
+| 3 PATTERN | a working example found via LSP `findReferences`, and the difference from the failing site named (code, authored data or lifecycle) | no file |
 | 4 RANK+TEST | every surviving hypothesis written visibly with its kill condition, tested one at a time; refuted ≠ done | `.claude/skills/debugging/reference/phase4-hypothesise.md` |
 | 5 FIX | a failing test at the right seam first, then one fix, then verification against the original scenario | `.claude/skills/debugging/reference/phase5-fix.md` |
-| 6 CLEAN | loop re-run green, `[DIAG-` removed, the Debug switch restored, the gotcha saved to auto-memory | `.claude/skills/debugging/reference/phase6-cleanup.md` |
+| 6 CLEAN | loop re-run green, `[DIAG-` removed, the Debug switch restored, the gotcha saved to auto-memory | the Phase 5 file, §Phase 6 |
 
 ## Red Flags & Rationalizations
 

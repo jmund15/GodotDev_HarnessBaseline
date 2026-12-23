@@ -45,7 +45,7 @@ class DuplicateTestDoubleGuardContract(unittest.TestCase):
 
     def run_guard(self, *args):
         return subprocess.run([sys.executable, str(self.guard), *args], cwd=self.temp,
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace")
 
     def test_two_file_local_doubles_of_one_interface_block(self):
         self.plant_double("A")

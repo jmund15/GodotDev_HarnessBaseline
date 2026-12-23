@@ -18,10 +18,6 @@ Godot items for [`test_quality.md`](test_quality.md), which reads this file when
 
 - [ ] **Deterministic scene behavior has a runner test**: scene, physics and UI behavior that is deterministic has an `ISceneRunner` test in `Tests/Integration/` or `Tests/Sanity/`
 
-## Godot Curation
-
-- [ ] **Double already exists**: Any hand-rolled fake/spy/mock was checked against `Tests/Framework/Mocks/` first
-
 ## Godot Testability
 
 - [ ] **Lifecycle-trapped logic**: Business logic embedded in Node lifecycle methods (`_Ready`, `_Process`) that could be extracted for unit testing — as a pure static, an injectable service, or a standalone class. A pure static needs no `[RequireGodotRuntime]`

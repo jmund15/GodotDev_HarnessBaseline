@@ -10,7 +10,7 @@ capture's windows.
 
 A provider seat (`CLAUDE_CODE_TRANSPORT` naming another transport) emits no Anthropic pace line.
 Provider rows, warm, routing advice and the lean offer live at the point of
-dispatch (`provider_bands.py for-role`, the launcher's preflight), not here.
+dispatch (`model_registry.py for-role`, the launcher's preflight), not here.
 
 The line speaks at the first prompt of a session, again after a compaction, and whenever a
 window's band changes or its pressure moves by `PRESSURE_DELTA`. An unchanged posture is never
@@ -31,8 +31,7 @@ compaction re-injects an unchanged line once. Normal says nothing; the hook does
 
 Fail open, always: missing file, absent rate_limits, malformed JSON, or a reset in the past all
 exit 0 silently. The `--band` CLI mode is the one exception to fail-open: it is a gate INPUT, so
-an unreadable band exits 3 rather than pretending to a value. `--why` names why a band is
-unreadable for a caller that already got exit 3.
+an unreadable band exits 3 rather than pretending to a value.
 """
 
 import glob
@@ -73,20 +72,6 @@ def pressure_for(window, window_seconds, now):
         return None
     return quota_bands.pressure_for(
         window.get("used_percentage"), window.get("resets_at"), window_seconds, now)
-
-
-def headroom_ratio(seven, now):
-    """The weekly row's projected run-out ratio when it is a HEADROOM fact, else None.
-
-    Only a ratio below 1 is headroom: at or above it the allowance outlasts its own reset, which
-    raw pace has already said, so there is nothing for a routing comparison or a warning to add.
-    `quota_bands.runout_ratio_for` owns the arithmetic and every numeric guard behind it.
-    """
-    ratio = quota_bands.runout_ratio_for(seven.get("used_percentage"), seven.get("resets_at"),
-                                         SEVEN_DAY_SECONDS, now)
-    if ratio is None or not math.isfinite(ratio) or ratio >= 1.0:
-        return None
-    return ratio
 
 
 # Entrypoints whose statusline payload carries no `rate_limits` block at all. The band is
@@ -220,10 +205,6 @@ def capture_capacity(rl, now):
 def band_cli():
     """`--band`: print the current ANTHROPIC 7d band name for a caller with no session id.
 
-    `--band --transport <name>` reads that transport through normalized live-first provider
-    capacity. An unregistered name prints `unregistered`/4; an unavailable reading prints
-    `unknown`/3. Bare `--band` keeps the local Anthropic telemetry compatibility contract.
-
     Callers must never re-derive pressure; `.claude/tools/quota_bands.py` owns the formula.
 
     Exit 0 with the band name on stdout; exit 3 printing `unknown` when no state is
@@ -244,41 +225,17 @@ def band_cli():
     A refusal message quoting only the name reads as though a low band meant
     plenty of room; quoting the number with it removes the ambiguity.
 
-    `--used` after `--five-hour` adds a sixth field, the 5h window's used percent (0 to 100, one decimal),
-    after a fifth that is empty unless the weekly run-out ratio is present. The pace formula stays with
-    `quota_bands`; a caller that prints the window's quota left reads this field and never inverts the pace.
+    `--used` after `--five-hour` adds a fifth field, the 5h window's used percent (0 to 100, one decimal).
+    The pace formula stays with `quota_bands`; a caller that prints the window's quota left reads this field and
+    never inverts the pace.
 
     `--band --pressure --five-hour` prints four tab-separated fields: band, 7d
-    pressure, 5h pressure, 5h `resets_at` (epoch seconds), and appends a fifth
-    carrying the weekly run-out ratio when it is headroom (below 1: the week will
-    not last to its own reset). An unreadable 5h window leaves its two fields
+    pressure, 5h pressure, 5h `resets_at` (epoch seconds). An unreadable 5h window leaves its two fields
     empty; an unreadable 7d window prints `unknown` with an empty pressure and still
     exits 3, with the 5h fields filled when they are readable. A 100%-used week
     prints `Exhausted` rather than the pace band its burn rate alone would grade.
     """
-    # `--band --transport <name>` reads that transport's OWN band. Bare `--band` keeps its
-    # contract exactly: sc_gate_band gates ANTHROPIC-currency spend and must keep reading the
-    # Anthropic band, whatever seat the calling session runs on.
     argv = sys.argv[1:]
-    if "--transport" in argv:
-        i = argv.index("--transport")
-        name = argv[i + 1] if i + 1 < len(argv) else ""
-        if not name:
-            print("unknown")
-            return 3
-        known = registered_transports()
-        if known is not None and name not in known:
-            # Distinct from `unknown`: a typo cannot be fixed by warming a cache, and a caller that
-            # cannot tell them apart retries the wrong one.
-            print("unregistered")
-            return 4
-        b, p = provider_band_live(name)
-        if not b:
-            print("unknown")
-            return 3
-        print(f"{b}\t{p:.2f}" if "--pressure" in argv and p is not None else b)
-        return 0
-
     session = argv[argv.index("--session") + 1] if "--session" in argv[:-1] else None
     five = "--five-hour" in argv
     state_file = find_state(session)
@@ -297,9 +254,8 @@ def band_cli():
     try:
         p7, band = quota_bands.compute_band(seven.get("used_percentage"), seven.get("resets_at"),
                                             SEVEN_DAY_SECONDS, now)
-        ratio = headroom_ratio(seven, now)
     except Exception:
-        p7, band, ratio = None, None, None
+        p7, band = None, None
     if p7 is not None and quota_bands.is_exhausted(seven.get("used_percentage")):
         # A spent week grades mid-band late in its window, so the pace band reads as room left.
         # The gate is told Exhausted, which is what the injected line says too.
@@ -313,14 +269,9 @@ def band_cli():
             p5 = None
         reset = window.get("resets_at") if p5 is not None else None
         tail = f"\t{p5:.2f}\t{int(reset)}" if p5 is not None else "\t\t"
-        # Field 5 is the SAME comparison input the guard needs, so a caller cannot be handed a
-        # band raised by headroom with no way to weigh it. Absent when the week lasts to its reset,
-        # which keeps the four-field shape every other consumer parses.
-        if ratio is not None:
-            tail += f"\t{ratio:.4f}"
         if "--used" in argv:
             used = float(window["used_percentage"]) if p5 is not None else None
-            tail += ("\t" if ratio is None else "") + (f"\t{used:.1f}" if used is not None else "\t")
+            tail += f"\t{used:.1f}" if used is not None else "\t"
     if p7 is None:
         print("unknown\t" + tail if five else "unknown")
         return 3
@@ -464,15 +415,6 @@ if __name__ == "__main__":
     # unreadable" signal the sidecar gate depends on. It also reads no stdin.
     if "--band" in sys.argv[1:]:
         sys.exit(band_cli())
-    # `--why`: one line explaining an unreadable band, for a caller that already got
-    # exit 3 from --band. Exit 1 when the cause is not one this file can name, so a
-    # consumer can tell "no explanation" from an empty explanation.
-    if "--why" in sys.argv[1:]:
-        reason = telemetry_gap_reason()
-        if not reason:
-            sys.exit(1)
-        print(reason)
-        sys.exit(0)
     try:
         main()
     except Exception:

@@ -61,7 +61,7 @@ def planted_repo(name, copies):
     for args in (("init", "-q"), ("config", "user.email", "proof@example.test"), ("config", "user.name", "Proof"),
                  ("config", "commit.gpgsign", "false"), ("config", "core.longpaths", "true"),
                  ("add", "-A"), ("commit", "-qm", "planted")):
-        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=60)
+        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
         assert done.returncode == 0, (args, done.stderr)
     return root
 
@@ -83,7 +83,7 @@ _CITED = None
 def verdicts(claims, root=None):
     proc = subprocess.run([sys.executable, str(TOOL), "-", "--root", str(root or cited_checkout())],
                           input=json.dumps(claims), text=True,
-                          capture_output=True, cwd=str(REPO), timeout=60, encoding="utf-8")
+                          capture_output=True, cwd=str(REPO), encoding="utf-8")
     if proc.returncode not in (0, 1) or "Traceback" in proc.stderr:
         return ["CRASH"] * len(claims), proc.stderr
     rows = [line.split()[0] for line in proc.stdout.splitlines()
@@ -97,7 +97,7 @@ F29_LINES = (
     "9. **Batch-mechanical output → " + F29_QUOTE + "** When an agent batch-edits N files, run one script.\n"
     "10. Recover from the agent transcript (`<transcript dir>/agent-*.jsonl`) before redispatching.\n"
 )
-F37 = (".claude/workflows/dispatch_chains.js", "out.push([j.label, r])")
+F37 = (".claude/workflows/dispatch.js", "then(r => [j.label, r])")
 P19_CLAIMS = FIXTURES / "p19" / "claims.json"
 
 
@@ -190,7 +190,7 @@ def part_one():
                   for name in ("context7", "WebSearch", "memory")), doc)
         proc = subprocess.run([sys.executable, str(TOOL), "-", "--root", str(cited_checkout())], input=json.dumps([
             {"subject": "relative", "file": F37[0], "evidence": F37[1]}]), text=True,
-            capture_output=True, cwd=tmp, timeout=60, encoding="utf-8")
+            capture_output=True, cwd=tmp, encoding="utf-8")
         check("a repo-relative legacy citation resolves from outside the repo root",
               proc.stdout.startswith("VERIFIED"), proc.stdout + proc.stderr)
         manifest = os.path.join(tmp, "manifest.tsv")
@@ -200,13 +200,13 @@ def part_one():
                               input=json.dumps([
             {"subject": "fetched", "file": "https://example.test/page", "evidence": "pins 4.6.1 as the engine"},
             {"subject": "unfetched", "file": "https://example.test/other", "evidence": "pins 4.6.1 as the engine"}]),
-            text=True, capture_output=True, cwd=tmp, timeout=60, encoding="utf-8")
+            text=True, capture_output=True, cwd=tmp, encoding="utf-8")
         rows = [line.split()[0] for line in proc.stdout.splitlines() if line.split()[:1] and line.split()[0].isupper()]
         check("a legacy URL claim resolves through the fetch manifest and is UNCHECKED without a row",
               rows[:2] == ["VERIFIED", "UNCHECKED"], proc.stdout + proc.stderr)
         proc = subprocess.run([sys.executable, str(TOOL), "-", "--root", str(cited_checkout())], input=json.dumps([
             {"subject": "ranged", "file": F37[0] + ":2", "evidence": F37[1]}]), text=True,
-            capture_output=True, cwd=tmp, timeout=60, encoding="utf-8")
+            capture_output=True, cwd=tmp, encoding="utf-8")
         check("a legacy citation with a `:N` suffix resolves (legacy mode took the path whole before)",
               proc.stdout.startswith("VERIFIED"), proc.stdout + proc.stderr)
 
@@ -271,7 +271,7 @@ def part_two(vc):
         for args in (("init", "-q", "-b", "main"), ("config", "user.email", "proof@example.test"),
                      ("config", "user.name", "Proof"), ("config", "commit.gpgsign", "false"),
                      ("add", "-A"), ("commit", "-qm", "tool")):
-            subprocess.run(["git", "-C", str(cmd_repo), *args], check=True, capture_output=True, timeout=60)
+            subprocess.run(["git", "-C", str(cmd_repo), *args], check=True, capture_output=True)
         token = fx.ABSENT_TERM
         v = run([{"command": "git ls-files -- .claude/tools/verify_claims.py",
                   "output": ".claude/tools/verify_claims.py"}], cmd_repo)
@@ -344,7 +344,7 @@ def part_two(vc):
 
         def git(*args):
             done = subprocess.run(["git", "-C", str(planted), *args], capture_output=True, text=True,
-                                  encoding="utf-8", timeout=60)
+                                  encoding="utf-8")
             assert done.returncode == 0, (args, done.stderr)
             return done.stdout
 
@@ -901,19 +901,6 @@ def part_owner_turn_cache(vc):
             vc.prepare, task_record._session_transcript = real_prepare, real_transcript
 
 
-def part_contract_examples():
-    """The premises examples the evidence contract prints are the block shape the checker reads."""
-    text = (REPO / ".claude" / "reference" / "evidence_contract.md").read_text(encoding="utf-8")
-    blocks = re.findall(r"```premises\n(.*?)\n```", text, re.S)
-    check("the contract prints at least one premises example", bool(blocks))
-    claims = [json.loads(line) for block in blocks for line in block.splitlines()]
-    check("each example line is a claim with an evidence list",
-          bool(claims) and all(isinstance(c["claim"], str) and isinstance(c["evidence"], list) for c in claims))
-    check("an example names a task-record item", any("task" in item for c in claims for item in c["evidence"]))
-    rows, out = verdicts(claims)
-    check("the checker gives every printed example a verdict, no crash", len(rows) == len(claims) and "CRASH" not in rows, out[-300:])
-
-
 COMMIT_SUBJECT = "a planted subject that only the plant's commit holds"
 
 
@@ -1015,7 +1002,6 @@ def main():
     part_three(vc)
     part_body_cache(vc)
     part_owner_turn_cache(vc)
-    part_contract_examples()
     part_commit_citations()
     part_wrapped_comments()
     if FAILURES:

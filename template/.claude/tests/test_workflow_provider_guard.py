@@ -76,7 +76,7 @@ def run_engine(name, args):
     result = subprocess.run(
         ["node", "-e", NODE_ENGINE_RUNNER],
         input=json.dumps({"workflow": os.path.join(WORKFLOWS, name + ".js"), "args": args}),
-        capture_output=True, text=True, encoding="utf-8", timeout=60,
+        capture_output=True, text=True, encoding="utf-8",
     )
     if result.returncode != 0 or not result.stdout.strip():
         return {"thrown": result.stderr or result.stdout, "calls": [], "logs": []}
@@ -172,10 +172,9 @@ def run_channel(payload, band="On pace", rooms=EVEN, registry_ok=True, state_dir
         return data
 
     st, mr = wpg._session_transport, wpg.model_registry
-    capacity_reader = wpg.provider_capacity_guard.provider_capacity.reading
+    capacity_reader = wpg.provider_bands.provider_capacity.reading
     saved = (st.resolve, st._registry, st.HOST_TRANSPORT, wpg.band_and_pressure,
-             capacity_reader, mr.load, mr.role_tiers,
-             wpg._hook_state.state_path, sys.stdin)
+             capacity_reader, mr.load, mr.role_tiers, sys.stdin)
     saved_patches = [(owner, attr, getattr(owner, attr, _ABSENT)) for owner, attr, _v in patches]
     capture = io.StringIO()
     try:
@@ -183,10 +182,9 @@ def run_channel(payload, band="On pace", rooms=EVEN, registry_ok=True, state_dir
         st._registry = lambda: data
         st.HOST_TRANSPORT = "host"
         wpg.band_and_pressure = lambda *_a, **_k: (band, None)
-        wpg.provider_capacity_guard.provider_capacity.reading = available_capacity
+        wpg.provider_bands.provider_capacity.reading = available_capacity
         mr.load = load
         mr.role_tiers = lambda *_a, **_k: tiers
-        wpg._hook_state.state_path = lambda s: os.path.join(state_dir, str(s or "default")[:8] + ".json")
         for owner, attr, value in patches:
             setattr(owner, attr, value)
         sys.stdin = io.StringIO(json.dumps(payload))
@@ -199,8 +197,7 @@ def run_channel(payload, band="On pace", rooms=EVEN, registry_ok=True, state_dir
             else:
                 setattr(owner, attr, value)
         (st.resolve, st._registry, st.HOST_TRANSPORT, wpg.band_and_pressure,
-         wpg.provider_capacity_guard.provider_capacity.reading, mr.load, mr.role_tiers,
-         wpg._hook_state.state_path, sys.stdin) = saved
+         wpg.provider_bands.provider_capacity.reading, mr.load, mr.role_tiers, sys.stdin) = saved
     raw = capture.getvalue().strip()
     return ((json.loads(raw).get("hookSpecificOutput") if raw else {}) or {}), raw
 
@@ -285,14 +282,6 @@ def _entries(key, label, pins, extra, sid, script, effort="high"):
             "tool_input": {"scriptPath": ".claude/workflows/" + script, "args": args}}
 
 
-def chains(pins, extra=None, sid="s0000001"):
-    p = _entries("jobs", "label", pins, None, sid, "dispatch_chains.js")
-    args = {"chains": [{"name": "lane", "jobs": p["tool_input"]["args"]["jobs"]}]}
-    args.update(extra or {})
-    p["tool_input"]["args"] = args
-    return p
-
-
 def job(label, model, kind="author", tier="architect", **extra):
     """One dispatch.js job with exactly the fields the case cares about."""
     row = {"label": label, "promptPath": "x", "model": model, "effort": "high", "kind": kind, "tier": tier}
@@ -312,13 +301,6 @@ def job_call(rows, extra=None, sid="s0000001", script="dispatch.js"):
             "tool_input": {"scriptPath": ".claude/workflows/" + script, "args": args}}
 
 
-def chain_call(rows, extra=None, sid="s0000001"):
-    args = {"chains": [{"name": "lane", "jobs": rows}]}
-    args.update(extra or {})
-    return {"tool_name": "Workflow", "session_id": sid,
-            "tool_input": {"scriptPath": ".claude/workflows/dispatch_chains.js", "args": args}}
-
-
 def inline(model, extra=None, sid="s0000001"):
     return {"tool_name": "Workflow", "session_id": sid,
             "tool_input": {"script": "await agent(p, {model: '%s', effort: 'low'})" % model,
@@ -332,12 +314,6 @@ def script_path(model, extra=None, sid="s0000001"):
         fh.write("await agent(p, {model: '%s', effort: 'low'})\n" % model)
     return {"tool_name": "Workflow", "session_id": sid,
             "tool_input": {"scriptPath": path, "args": dict(extra or {})}}
-
-
-def agent_tool(model, lines=(), sid="s0000009"):
-    return {"tool_name": "Agent", "session_id": sid, "tool_input": {
-        "model": model, "subagent_type": "general-purpose",
-        "prompt": "\n".join(list(lines) + ["TASK: x"])}}
 
 
 def currency(reason, transport="host"):
@@ -386,46 +362,6 @@ def channel_cases():
          run_channel(jobs([("h-arch", "architect"), "h-fan"], {"tier": "fanout"})), "allow")
     case("validation folds onto fanout",
          run_channel(jobs([("h-fan", "validation")])), "allow")
-    case("an Agent pin with no TIER line passes RULE 3",
-         run_channel(agent_tool("h-fan")), "allow")
-    case("an Agent TIER the pin does not serve -> denied",
-         run_channel(agent_tool("h-arch", ["TIER: fanout"])), "deny", ("`fanout`", EFFORT_LINE))
-
-    # -- S3: a job that declares a wide test run is refused before launch; its brief's prose is never read --
-    wide_root = tempfile.mkdtemp(prefix="wpg_wide_")
-    wide_folder = os.path.join(wide_root, ".claude", "skills", "project_subsystems")
-    os.makedirs(wide_folder)
-    with open(os.path.join(wide_folder, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
-        json.dump({"gate_cadence": {"slice": [], "merge": [], "close": [],
-                                    "wide": [{"runner": r"npm\s+run\s+verify\b", "exempt": [],
-                                              "narrow": None}]}}, fh)
-    wide_brief = os.path.join(wide_root, "brief.md")
-    with open(wide_brief, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write("1. Run `npm run verify` before you finish.\n")
-    at_wide = [(wpg, "_brief_root", lambda _payload: wide_root)]
-    wide_runs = ["npm run verify"]
-    case("S3: an author job declaring a wide run is denied at launch",
-         run_channel(job_call([job("wide-op", "h-arch", kind="author", promptPath=wide_brief, runs=wide_runs)]),
-                     patches=at_wide),
-         "deny", ("npm run verify", "gate"))
-    case("S3: a gate job declaring the same run passes",
-         run_channel(job_call([job("wide-op", "h-arch", kind="gate", promptPath=wide_brief, runs=wide_runs)]),
-                     patches=at_wide),
-         "allow")
-    case("S3: a scout declaring the same run is denied: every kind but gate holds Bash",
-         run_channel(job_call([job("wide-op", "h-arch", kind="scout", promptPath=wide_brief, runs=wide_runs)]),
-                     patches=at_wide),
-         "deny", ("npm run verify", "gate"))
-    case("S3: an operations gap and a wide run in one call are named in one deny",
-         run_channel(job_call([job("ops-gap", "h-arch", kind="scout", writes=["out.md"]),
-                               job("wide-op", "h-arch", kind="author", promptPath=wide_brief, runs=wide_runs)]),
-                     patches=at_wide),
-         "deny", ("ops-gap", "wide-op", "npm run verify"))
-    case("S3: a brief naming a wide run its declared runs do not hold passes (onr-idle; prose is never read)",
-         run_channel(job_call([job("wide-op", "h-arch", kind="author", promptPath=wide_brief,
-                                   runs=["python3", "git", "node"])]), patches=at_wide),
-         "allow")
-
     # -- U4: every unmet precondition the preflight reads is named in ONE deny (instruction_quality §3) ----------
     case("U4: a bad kind and an operations gap in one call are both named",
          run_channel(job_call([job("bad-kind", "h-arch", kind="nosuch"),
@@ -454,10 +390,8 @@ def channel_cases():
     sites = [
         ("jobs", lambda m: jobs([(m, "fanout")])),
         ("lenses", lambda m: lenses([(m, "fanout")])),
-        ("chains", lambda m: chains([(m, "fanout")])),
         ("inline script", lambda m: inline(m, {"tier": "fanout"})),
         ("scriptPath", lambda m: script_path(m, {"tier": "fanout"})),
-        ("Agent model + TIER line", lambda m: agent_tool(m, ["TIER: fanout"])),
     ]
     for site, build in sites:
         case("site %s: fitting pin -> allow" % site, run_channel(build("h-fan")), "allow")
@@ -503,9 +437,6 @@ def channel_cases():
          run_channel(reviewer_jobs([("h-arch", "architect")], effort="low")), "allow")
     case("RULE 0: a job of another kind at the non-thinking rung -> allow",
          run_channel(job_call([job("scan", "h-fan", kind="scout", tier="fanout", effort="low")])), "allow")
-    case("site Agent: no model pin is no dispatch pin -> nothing to decide",
-         run_channel({"tool_name": "Agent", "tool_input": {"prompt": "x"}}), "allow")
-
     # -- currency: the plan rooms are the posture line's, so an admitted call carries no currency note -------
     for band in ("On pace", "Hot", None):
         case("band %s: a host job while off has more room -> allowed, no currency note" % band,
@@ -517,9 +448,6 @@ def channel_cases():
     case("a retired currency statement lifts nothing, denies nothing and adds no note",
          run_channel(jobs([("h-arch", "architect")], currency(CAPABILITY)), band="Hot", rooms=OFF_ROOMIER),
          "allow", absent=NOTE_FREE)
-    case("an Agent call gets no currency note either",
-         run_channel(agent_tool("h-arch", ["TIER: architect"]), band="Hot", rooms=OFF_ROOMIER), "allow",
-         absent=NOTE_FREE)
     case("an untiered pin with a roomier plan elsewhere gets no currency note",
          run_channel(jobs(["h-arch"]), rooms=OFF_ROOMIER), "allow", absent=NOTE_FREE)
     case("a tier only the host serves has no pick elsewhere -> no currency line",
@@ -533,11 +461,9 @@ def channel_cases():
          absent=("currency (orchestration §5b)",))
 
     # -- the plan rooms are the posture line's: a plan spending faster than its window adds no note -----------
-    no_deny_text = ("owner: <their words>", "`tools:`", "lifted", "off_sidecar.sh", "sidecar_fanout.py", "pick")
+    no_deny_text = ("owner: <their words>", "`tools:`", "lifted", "job_runner.py", "sidecar_fanout.py", "pick")
     case("a native job on a plan spending faster than its window -> allowed, no note and no deny text",
          run_channel(jobs([("h-arch", "architect")]), rooms=OFF_SPARE), "allow", absent=NOTE_FREE + no_deny_text)
-    case("an Agent call on such a plan is allowed with no note",
-         run_channel(agent_tool("h-arch", ["TIER: architect"]), rooms=OFF_SPARE), "allow", absent=NOTE_FREE)
     case("an untiered pin on such a plan is allowed with no note",
          run_channel(jobs(["h-arch"]), rooms=OFF_SPARE), "allow", absent=NOTE_FREE)
     for label, reason in (("an unclassed reason", "please let this dispatch through right now"),
@@ -561,11 +487,11 @@ def channel_cases():
     case("seat off: plan far has more quota for its window -> allowed, no note",
          seat_run(jobs([("off-arch-1", "architect")]), "off", off_seat,
                   {"off": plan_reading(80, 0.9), "off-b": plan_reading(80, 0.9), "far": plan_reading(10, 0.3)}),
-         "allow", absent=NOTE_FREE + ("host_sidecar.sh", "far_sidecar.sh"))
+         "allow", absent=NOTE_FREE + ("job_runner.py host", "job_runner.py far"))
     case("seat far: plan off-b has more quota for its window -> allowed, no note",
          seat_run(jobs([("far-arch-1", "architect")]), "far", {"CLAUDE_CODE_TRANSPORT": "far"},
                   {"off": plan_reading(80, 0.9), "off-b": plan_reading(10, 0.3), "far": plan_reading(80, 0.9)}),
-         "allow", absent=NOTE_FREE + ("host_sidecar.sh",))
+         "allow", absent=NOTE_FREE + ("job_runner.py host",))
     case("seat far: the session's own plan spends slower than its window -> no currency line",
          seat_run(jobs([("far-arch-1", "architect")]), "far", {"CLAUDE_CODE_TRANSPORT": "far"},
                   {"off": plan_reading(80, 0.9), "off-b": plan_reading(80, 0.9), "far": plan_reading(10, 0.3)}),
@@ -583,7 +509,7 @@ def channel_cases():
          seat_run(jobs([("off-arch-1", "architect")]), "off", off_seat,
                   {"off": plan_reading(80, 0.9), "off-b": plan_reading(80, 0.9), "far": plan_reading(10, 0.3)},
                   data=SEAT_SYN_NO_FAR_LAUNCHER),
-         "allow", absent=NOTE_FREE + ("far_sidecar.sh", "sidecar_fanout.py"))
+         "allow", absent=NOTE_FREE + ("job_runner.py far", "sidecar_fanout.py"))
     case("RULE 3 decides fit through _dispatch_checks.tier_fit",
          run_channel(job_call([job("j0", "h-fan", kind="reviewer")]), real_kind_tiers=True, patches=[
              (checks, "tier_fit", lambda *_a, **_k: "planted tier_fit refusal")]), "deny",
@@ -629,10 +555,10 @@ def channel_cases():
             return {"status": "exhausted", "sourceKind": "live"}
         return available_capacity(transport)
 
-    host_exhausted = (wpg.provider_capacity_guard.provider_capacity, "reading", host_capacity)
+    host_exhausted = (wpg.provider_bands.provider_capacity, "reading", host_capacity)
     case("capacity refusal routes the job to the currency pick among the other plans",
          run_channel(jobs([("h-fan", "fanout")]), patches=[host_exhausted]),
-         "deny", ("orchestration §5b", "off: 7d On pace: 50% used", ".claude/scripts/off_sidecar.sh"),
+         "deny", ("orchestration §5b", "off: 7d On pace: 50% used"),
          absent=("re-issue only after the provider reports availability",))
     case("capacity refusal with no other plan that has room says so",
          run_channel(jobs([("h-fan", "fanout")]), rooms=dict(EVEN, off=None), patches=[host_exhausted]),
@@ -643,7 +569,7 @@ def channel_cases():
         return {"status": "rate-limited", "sourceKind": "live", "quota": None, "balance": None,
                 "error": {"kind": "rate-limit", "message": "rate limited until 12:00Z"}}
 
-    unreadable_meter = (wpg.provider_capacity_guard.provider_capacity, "reading", rate_limited)
+    unreadable_meter = (wpg.provider_bands.provider_capacity, "reading", rate_limited)
     # The guard reads plans other than the host through these seams: each must forward its transport,
     # never call the shared reading helper with no argument.
     try:
@@ -677,8 +603,8 @@ def channel_cases():
     with open(loaded_tx, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(json.dumps({"type": "tool_result", "content": "orchestration skill text"}) + "\n")
     gate = dmg.model_ladder_gate
-    ladder_read = (gate, "ladder_credit", lambda *_a, **_k: gate.LadderCredit(gate.CURRENT, True, frozenset()))
-    ladder_unread = (gate, "ladder_credit", lambda *_a, **_k: gate.LadderCredit(gate.NONE, False, frozenset()))
+    ladder_read = (gate, "ladder_credit", lambda *_a, **_k: gate.LadderCredit(True, frozenset()))
+    ladder_unread = (gate, "ladder_credit", lambda *_a, **_k: gate.LadderCredit(False, frozenset()))
 
     def with_tx(path):
         payload = jobs([("h-fan", "fanout")])
@@ -729,7 +655,7 @@ def shaped(kind, model, script="dispatch.js", tier=None, sid="s0000001"):
         job["kind"] = kind
     if tier:
         job["tier"] = tier
-    args = {"jobs": [job]} if script == "dispatch.js" else {"chains": [{"name": "c", "jobs": [job]}]}
+    args = {"jobs": [job]}
     return {"tool_name": "Workflow", "session_id": sid,
             "tool_input": {"scriptPath": ".claude/workflows/" + script, "args": args}}
 
@@ -794,15 +720,9 @@ def implied_tier_cases():
          run_channel(shaped("reviewer", "h-fan", tier="fanout")), "allow")
     case("...and a pin the written tier does not serve is denied even when the kind's tier would take it",
          run_channel(shaped("reviewer", "h-exec", tier="fanout")), "deny", ("`fanout`", EFFORT_LINE))
-    case("a kind tier fills only dispatch.js: a chain job with a kind implies nothing",
-         run_channel(shaped("reviewer", "h-exec", script="dispatch_chains.js")), "allow",
-         absent=("No tier declared",))
     case("a kind-implied tier is checked even when args.tier names the pin's tier",
          run_channel(job_call([job("j0", "h-fan", kind="reviewer", tier=None)], {"tier": "fanout"})), "deny",
          (kind_tier("reviewer") or "executor", EFFORT_LINE))
-    case("a TOOL-PROFILE header carrying a delta and no kind denies",
-         run_channel(agent_tool("h-fan", ['TOOL-PROFILE: {"add": ["Bash"]}'])), "deny", ("kind",))
-
     # Data: every declared kind tier is legal.
     rows = TOOL_PROFILES.load_table()["kinds"]
     declared = {k: r.get("tier") for k, r in rows.items() if r.get("tier") is not None}
@@ -881,30 +801,29 @@ def injection_cases():
         out.append(("JSON-string args stay a string and carry __transport",
                     isinstance((s or {}).get("args"), str) and "__transport" in json.loads(s["args"]), repr(s)[:200]))
 
-        # Guard -> engine handoff, both wire forms, through the real chain engine.
-        chain_args = {"chains": [{"name": "lane", "jobs": [{"label": "handoff", "promptPath": "h.md",
-                                                            "model": "off-fan-1", "effort": "max",
-                                                            "kind": "scout", "tier": "fanout"}]}]}
+        # Guard -> engine handoff, both wire forms, through the real engine.
+        handoff_args = {"jobs": [{"label": "handoff", "promptPath": "h.md", "model": "off-fan-1", "effort": "max",
+                                "kind": "scout", "tier": "fanout"}]}
         for form in ("object", "string"):
-            raw = chain_args if form == "object" else json.dumps(chain_args)
+            raw = handoff_args if form == "object" else json.dumps(handoff_args)
             upd = wpg.transport_injection({"tool_name": "Workflow", "tool_input": {
-                "scriptPath": ".claude/workflows/dispatch_chains.js", "args": raw}}, "off", SYN)
-            run = run_engine("dispatch_chains", upd.get("args"))
+                "scriptPath": ".claude/workflows/dispatch.js", "args": raw}}, "off", SYN)
+            run = run_engine("dispatch", upd.get("args"))
             call = (run.get("calls") or [{}])[0]
-            out.append(("%s args survive injection and run in the chain engine" % form,
+            out.append(("%s args survive injection and run in the engine" % form,
                         not (run.get("result") or {}).get("error") and call.get("model") == "off-fan-1"
                         and call.get("effort") == "max", repr(run)[:300]))
         declared_empty = {"transports": {"off": {"serverSidePins": {"effortValues": []}}},
                           "models": [{"transport": "off", "id": "off-fan-1", "alias": "o-fan"}]}
         upd = wpg.transport_injection({"tool_name": "Workflow", "tool_input": {
-            "scriptPath": ".claude/workflows/dispatch_chains.js", "args": chain_args}}, "off", declared_empty)
-        run = run_engine("dispatch_chains", upd.get("args"))
+            "scriptPath": ".claude/workflows/dispatch.js", "args": handoff_args}}, "off", declared_empty)
+        run = run_engine("dispatch", upd.get("args"))
         out.append(("a declared-but-empty effort vocabulary fails loudly in the engine",
                     bool((run.get("result") or {}).get("error")) and not run.get("calls"), repr(run)[:300]))
         no_rows = {"transports": {"off": {"serverSidePins": {"effortValues": ["max"]}}}, "models": []}
         upd = wpg.transport_injection({"tool_name": "Workflow", "tool_input": {
-            "scriptPath": ".claude/workflows/dispatch_chains.js", "args": chain_args}}, "off", no_rows)
-        run = run_engine("dispatch_chains", upd.get("args"))
+            "scriptPath": ".claude/workflows/dispatch.js", "args": handoff_args}}, "off", no_rows)
+        run = run_engine("dispatch", upd.get("args"))
         out.append(("an empty model roster fails loudly in the engine",
                     bool((run.get("result") or {}).get("error")) and not run.get("calls"), repr(run)[:300]))
 
@@ -1001,7 +920,7 @@ def failure_cases():
             hook, raw = _crash_safe(lambda: run_channel(call, band="Surplus", patches=[
                 (wpg, "band_and_pressure", REAL_BAND), (subprocess, "run", band_run),
                 (wpg.time, "monotonic", lambda: clock[0]),
-                (wpg.provider_capacity_guard.provider_capacity, "reading", slow_capacity)]))
+                (wpg.provider_bands.provider_capacity, "reading", slow_capacity)]))
             left = wpg.DEADLINE_SECONDS - spent if hasattr(wpg, "DEADLINE_SECONDS") else None
             bounded = (not timeouts and "skipped" in advice(hook)) \
                 if left is not None and left < 0.5 else bool(timeouts) and timeouts[-1] <= (left or 0) + 0.01
@@ -1021,12 +940,6 @@ def failure_cases():
         out.append(("no run log is written, whatever HARNESS_PROVIDER_GUARD_LOG names",
                     not os.path.exists(log), log))
 
-        agent = agent_tool("h-exec", ["TIER: executor"])
-        hook, raw = _crash_safe(lambda: run_channel(agent, band="Surplus", patches=[
-            (wpg, "decide_tiers", _raiser("planted agent-path failure"))]))
-        out.append(("an Agent call (no vocabulary to inject) keeps its allow path on a guard failure",
-                    not hook.get("crash") and hook.get("permissionDecision") != "deny",
-                    (hook.get("crash") or raw)[:300]))
     finally:
         if saved_env is None:
             os.environ.pop("HARNESS_PROVIDER_GUARD_LOG", None)
@@ -1147,7 +1060,7 @@ def five_hour_cases():
     exec_ = jobs([("h-exec", "executor")])
     case("5h hot, one live native job -> a new single-job dispatch is denied",
          run(with_transcript(arch, one_live), HOT_5H), "deny",
-         ("5h Hot: 86% used", "wf_live-001", "review:alpha", "o-arch", ".claude/scripts/off_sidecar.sh",
+         ("5h Hot: 86% used", "wf_live-001", "review:alpha", "o-arch", "job_runner.py off ",
           "or wait for wf_live-001 or the reset at"))
     case("5h hot, no live job -> a single-job dispatch is allowed",
          run(with_transcript(arch, none_live), HOT_5H), "allow",
@@ -1159,8 +1072,8 @@ def five_hour_cases():
     two["tool_input"]["args"]["spillDir"] = handoff
     case("5h hot, a fan-out hand-off call: the deny names the fan-out's native.jobs.json, not one Bash call per job",
          run(with_transcript(two, none_live), HOT_5H), "deny",
-         (os.path.join(handoff, "native.jobs.json"), "sidecar_fanout.py", "--detach"),
-         ("one Bash call each", "off_sidecar.sh"))
+         (os.path.join(handoff, "native.jobs.json"), "sidecar_fanout.py", "--wait"),
+         ("one Bash call each", "job_runner.py off"))
     two_plain = jobs([("h-arch", "architect"), ("h-exec", "executor")])
     two_plain["tool_input"]["args"]["spillDir"] = tempfile.mkdtemp(prefix="wpg_nohand_")
     case("5h hot, a spillDir with no native.jobs.json keeps the per-job steps",
@@ -1205,7 +1118,7 @@ def five_hour_cases():
          run(with_transcript(arch, finished), HOT_5H), "allow")
     top_live = plant_session(top=[("a0e1000000000001", "resumed builder", False, 45)])
     case("5h hot: a resumed agent whose transcript is fresh and has no end_turn counts as live",
-         run(with_transcript(agent_tool("h-exec", ["TIER: executor"]), top_live), HOT_5H), "deny",
+         run(with_transcript(exec_, top_live), HOT_5H), "deny",
          ("resumed builder", "wait"), absent=("o-arch",))
     case("deny text: an executor-tier job has no cross-transport row and can only wait",
          run(with_transcript(exec_, one_live), HOT_5H), "deny", ("executor", "wait"), absent=("o-arch",))
@@ -1225,23 +1138,15 @@ def five_hour_cases():
              patches=[(wpg, "live_native_jobs", _raiser("planted live-job scan failure"))]),
          "deny", ("planted live-job scan failure", "Re-issue"))
 
-    # An `owner:` statement lifts only when an owner turn holds the `--host` token; no answered question lifts.
+    # The lift is the owner's own `--host` token in a turn of this session, outside a pasted block: no call text
+    # states it and no answered question grants it.
     owned_live = plant_session(runs=[("wf_live-001", [("a1", "review:alpha", "live", 60)])],
                                owner=[OWNER_WORDS + " --host"])
-    owner = {"currency": "host", "currencyReason": OWNER_QUOTE}
-    shared = tempfile.mkdtemp(prefix="wpg_state_")
-    case("the 5h deny cites the rule it enforces and names the owner override as the owner's to grant",
+    case("the 5h deny cites the rule it enforces and names the lift as the owner's to type",
          run(with_transcript(arch, one_live), HOT_5H), "deny",
-         ("orchestration §5b", "Only the owner", "owner: <their words>", "-l j0"), absent=("AskUserQuestion",))
-    case("an owner: statement lifts the 5h rule",
-         run(with_transcript(jobs([("h-arch", "architect")], extra=owner), owned_live), HOT_5H,
-             state_dir=shared), "allow", absent=("lifted for this session", "5h used faster"))
-    case("...and holds for the rest of the session without being restated",
-         run(with_transcript(arch, one_live), HOT_5H, state_dir=shared), "allow")
-    case("an unclassed reason does not lift the 5h rule, and the deny says why",
-         run(with_transcript(jobs([("h-arch", "architect")], extra={
-             "currency": "host", "currencyReason": "please let this dispatch through right now"}), one_live),
-             HOT_5H), "deny", ("is not an `owner:` statement",))
+         ("orchestration §5b", "Only the owner", "--host", "-l j0"), absent=("AskUserQuestion",))
+    case("the owner's --host token lifts the 5h rule with nothing stated on the call",
+         run(with_transcript(arch, owned_live), HOT_5H), "allow", absent=("5h used faster",))
 
     noted = plant_session(top=[("a0f1000000000001", "notified agent", False, 60),
                                ("a0f2000000000002", "resumed agent", False, 30)],
@@ -1250,23 +1155,8 @@ def five_hour_cases():
          "one resumed after its notification is",
          run(with_transcript(arch, noted), HOT_5H), "deny", ("resumed agent",), absent=("notified agent",))
 
-    owner_quote = OWNER_QUOTE
-    shared = tempfile.mkdtemp(prefix="wpg_state_")
-    case("owner: a verified owner statement lifts the 5h rule and is held",
-         run(with_transcript(jobs([("h-arch", "architect")], currency(owner_quote)), owned_live), HOT_5H,
-             band="Hot", state_dir=shared), "allow",
-         absent=("owner: owner:", "lifted for this session", "5h used faster"))
-    try:
-        with open(os.path.join(shared, "s5h00001.json"), encoding="utf-8") as fh:
-            held = json.load(fh).get("ownerOverride") or {}
-    except OSError:
-        held = {}
-    out.append(("owner: ...and the session record holds it for the rest of the session",
-                held.get("transport") == "host" and "use anthropic only" in str(held.get("reason")),
-                repr(held)[:300]))
     def lift_case(name, transcript, verdict, **kw):
-        case(name, run(with_transcript(jobs([("h-arch", "architect")], currency(OWNER_QUOTE)), transcript),
-                       HOT_5H, state_dir=tempfile.mkdtemp(prefix="wpg_state_")), verdict, **kw)
+        case(name, run(with_transcript(arch, transcript), HOT_5H), verdict, **kw)
     lift_case("owner: a quote that is a substring of an owner turn without the --host token does not lift",
               plant_session(runs=[("wf_live-001", [("a1", "review:alpha", "live", 60)])],
                             owner=[OWNER_WORDS + " please"]), "deny", musts=("5h Hot: 86% used",))
@@ -1289,13 +1179,6 @@ def five_hour_cases():
                             owner=[OWNER_WORDS + " --host"],
                             answers=[("Lift the 5h one-job rule on host for this session?", "No, keep it")]),
               "allow")
-    case("owner: a too-short owner reason does not lift",
-         run(with_transcript(jobs([("h-arch", "architect")], currency('owner: "use host"')), one_live),
-             HOT_5H), "deny", ("5h Hot: 86% used",))
-    case("a capability: reason does not lift the 5h rule",
-         run(with_transcript(jobs([("h-arch", "architect")],
-                                  currency(CAPABILITY)),
-                             one_live), HOT_5H, band="Hot"), "deny", ("5h Hot: 86% used", "wf_live-001"))
     case("a cool 5h window in the Hot weekly band denies nothing",
          run(with_transcript(jobs([("h-arch", "architect")]), none_live), COOL_5H, band="Hot"), "allow")
 
@@ -1315,15 +1198,13 @@ def five_hour_cases():
 ENGINE_ARGS = {
     "dispatch": {"jobs": [{"label": "a", "promptPath": "x", "model": "h-fan", "effort": "low",
                            "kind": "scout", "tier": "fanout"}]},
-    "dispatch_chains": {"chains": [{"name": "c", "jobs": [{"label": "a", "promptPath": "x", "model": "h-fan",
-                                                          "effort": "low", "kind": "scout", "tier": "fanout"}]}]},
     "idea_fanout": {"kind": "scout", "contextPrefix": "ctx", "generators": [{"key": "a", "instr": "i", "model": "h-arch", "effort": "low"},
                                                            {"key": "b", "instr": "j", "model": "h-fan", "effort": "low"}],
                     "critic": {"model": "h-fan", "effort": "low"}},
     "worklog_relevance": {"kind": "scout", "scope": "x", "model": "h-fan", "effort": "low"},
     "test_agents_fixtures": {"kind": "scout", "fixtures": [], "checklists": {}},
 }
-TIER_LOGGED = ("dispatch", "dispatch_chains")
+TIER_LOGGED = ("dispatch",)
 
 
 def engine_cases():
@@ -1364,7 +1245,7 @@ def live_case():
     pin = rows[0].get("alias") or rows[0]["id"]
     payload = jobs([(pin, "fanout")])
     r = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True,
-                       text=True, encoding="utf-8", timeout=60, env=hook_env())
+                       text=True, encoding="utf-8", env=hook_env())
     raw = (r.stdout or "").strip()
     hook = (json.loads(raw).get("hookSpecificOutput") if raw else {}) or {}
     got = hook.get("permissionDecision", "advise" if hook.get("additionalContext") else "silent")
@@ -1432,10 +1313,10 @@ def main():
 
     # Planted live-capacity refusal through the real PreToolUse output channel.
     st = wpg._session_transport
-    saved = (wpg.provider_capacity_guard.provider_capacity.reading, st.resolve, st._registry, sys.stdin)
+    saved = (wpg.provider_bands.provider_capacity.reading, st.resolve, st._registry, sys.stdin)
     capture = io.StringIO()
     try:
-        wpg.provider_capacity_guard.provider_capacity.reading = lambda t, data=None: (
+        wpg.provider_bands.provider_capacity.reading = lambda t, data=None: (
             {"status": "exhausted", "sourceKind": "live"} if t == "off" else available_capacity(t))
         checks = getattr(wpg, "_dispatch_checks", None)
         if checks is not None:
@@ -1447,7 +1328,7 @@ def main():
         with contextlib.redirect_stdout(capture):
             wpg.main()
     finally:
-        (wpg.provider_capacity_guard.provider_capacity.reading, st.resolve, st._registry, sys.stdin) = saved
+        (wpg.provider_bands.provider_capacity.reading, st.resolve, st._registry, sys.stdin) = saved
         if checks is not None:
             checks.read_capacity = saved_read
     raw = capture.getvalue().strip()

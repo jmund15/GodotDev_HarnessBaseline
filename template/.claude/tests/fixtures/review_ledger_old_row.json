@@ -5,4 +5,4 @@
  "reviewer": "panel", "family": "unknown", "model": "model-a", "modelObserved": true,
  "identityBasis": "servedModel", "record": "/work/seat.record.json", "tier": "architect", "effort": "high",
  "seat": "pc-seat", "seatMandates": ["MANDATE"], "findings": 0, "mustReadEvidence": "observed",
- "findingFiles": ["src/a.cs"], "id": "review:pc-seat:MANDATE", "files": {"src/a.cs": "BLOB"}, "outcome": "clean"}
+ "findingFiles": ["src/a.cs"], "id": "review:pc-seat:MANDATE", "files": {"src/a.cs": "BLOB"}, "outcome": "clean", "decision_hashes": ["sha256:00"], "input_hashes": ["sha256:00"]}

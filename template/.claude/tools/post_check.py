@@ -8,7 +8,7 @@ check its code can; the checks that need disk or shell run here, over inputs the
   post_check.py review   (--run-label L | --workflow-dir D | --sidecar-dir D |
                           --result F | --findings F [--digest G --snapshot M]...)
                          [--root R --spill-dir S --expect-total N --expect-sources N]
-                         [--reviewed-snapshot M]... [--seats-file S --inputs D --head H --blobs B]
+                         [--reviewed-snapshot M]... [--seats-file S --head H --blobs B]
                          [--stage S --subject X --roster R [--task T]] --out OUT
   post_check.py claims   (--run-label L | --workflow-dir D | --sidecar-dir D | --result F)
                          [--root R --spill-dir S] --out OUT
@@ -31,12 +31,12 @@ excludes `--digest` and `--snapshot`.
 `held`, `failures`, `ledger`, `changedPaths`, `unverified`, `foldReport`; `OUT.fold.json` holds the fold checker's report.
 
 Both check modes write `status`, `counts`, the per-id `verdicts` map and `errors`, through
-verify_claims.check_claims, plus `mode` and `source`, the resolved read flags the Stop audit replays. Claims without evidence are UNCHECKED, never skipped. `--root` resolves
+verify_claims.check_claims, plus `mode` and `source`, the resolved read flags. Claims without evidence are UNCHECKED, never skipped. `--root` resolves
 relative evidence through verify_claims.resolve_path; folded reviews retain each subject's root and snapshot.
 Caller artifact flags become absolute at intake against the invoking cwd; subject-relative `--files` and
 `--new-paths`, git revisions and identifiers stay unchanged. Ledger calls run in process against the subject's
 checkout as their repo, so a relative store path resolves there, not in the invoking cwd.
-`--spill-dir` supplies `<label>.md` when a job's inline result has no block. `--expect-total` supplies
+`--spill-dir` supplies `<label>.md` when a job's inline result has no block. A Workflow run's own spill folder is its default. `--expect-total` supplies
 the consolidated review count before the host record exists; `--expect-sources` is the raw source count. An unfolded
 branch that reads consolidated findings checks `--expect-total`, one that reads raw seat rows checks `--expect-sources`,
 and each ignores the flag for a count it does not read. A folded run fails routing only when the engine's consolidated
@@ -270,7 +270,7 @@ def read_source(args):
 
 
 def source_flags(args):
-    """The resolved inputs a check read, as flags: the Stop audit replays exactly this source."""
+    """The resolved inputs a check read, as flags."""
     flags = []
     for name in ("workflow_dir", "sidecar_dir", "findings", "spill_dir"):
         if getattr(args, name, None):
@@ -458,7 +458,7 @@ def _common_dir(root):
 def ledger_home(subjects, root):
     """(ledger checkout, subjects it records, subjects from another repository). The ledger lives in the
     invoking repository: the first subject in it (a worktree subject records in its own checkout), else `root`.
-    A subject from another repository is never the home, since the frozen head and premises name this one."""
+    A subject from another repository is never the home, since the frozen head names this one."""
     home_repo = _common_dir(root)
     recorded = [s for s in subjects if home_repo is not None and _common_dir(s.root) == home_repo]
     foreign = [s for s in subjects if s not in recorded]
@@ -485,7 +485,7 @@ def record_panel(cwd, args, src, subjects):
     files = sorted(files)
     if not files and not args.blobs:
         return (1, "", "the review names no reviewed file (no fold subject or --blobs), so its ledger row would "
-                       "cover nothing: record it with the reviewed blob map (fan-out --ledger-blobs) or a fold "
+                       "cover nothing: record it with the reviewed blob map (review_panel.py --ledger-blobs) or a fold "
                        "subject (--fold-subject)")
     blobs_path = None
     blobs = {rel: sha for s in subjects for rel, sha in reviewed_blobs(s).items()}
@@ -500,7 +500,7 @@ def record_panel(cwd, args, src, subjects):
     request = review_ledger.RecordRequest(
         stage=args.stage, subject=args.subject,
         **{flag.lstrip("-").replace("-", "_"): value}, roster=args.roster, files=files or None,
-        blobs=blobs_path, inputs=args.inputs, head=args.head, task=args.task,
+        blobs=blobs_path, head=args.head, task=args.task,
         seats_file=args.seats_file if flag == "--workflow-dir" else None)
     code, rows, _out, err = review_ledger.attempt(review_ledger.record, request, Path(cwd))
     return code, rows or "", err
@@ -548,7 +548,6 @@ def review(args, *, independent=None):
     else:
         checker_rows = [dict(id=row['id'], evidence=verify_claims.items_of(row, root=args.root or REPO)) for row in src.rows]
         checked = verify_claims.check_claims(checker_rows, root=args.root or REPO)
-    verify_claims.store_blobs(checked)
     independent = {key: value['verdict'] for key, value in checked['verdicts'].items()}
     subjects = [job["subject"] for job in src.jobs]
     subjects += [fold_check.subject_from_manifest(m) for m in getattr(args, "reviewed_snapshot", None) or []]
@@ -795,9 +794,7 @@ def result_claims(label, value, *, preserve=False, source_indices=False, require
 
 
 def claims_rows(args):
-    """(rows, errors, session id): every claim the claims mode checks, keyed as its engine keys it.
-
-    The Stop audit reads through this too, so its recompute keys match the in-run report's."""
+    """(rows, errors, session id): every claim the claims mode checks, keyed as its engine keys it."""
     import verify_claims
     directory, session_id = None, None
     if args.run_label:
@@ -827,6 +824,11 @@ def claims_rows(args):
         except ValueError:
             value = text
         results = [(path.stem, value)]
+    if directory is not None and not args.spill_dir:
+        # A spilled job's journal holds only its digest, so the run's own spill folder is where its claims are.
+        import dispatch_result
+        spill = dispatch_result._spill_dir_of(directory)
+        args.spill_dir = str(REPO / spill) if spill else None
     rows, errors = [], []
     for label, value in results:
         # A seat's structured return is its deliverable; its spill file is prose that stands in only for text.
@@ -834,7 +836,8 @@ def claims_rows(args):
             isinstance(value, dict) and any(isinstance(value.get(key), list) for key in CLAIM_MEMBERS))
         has_block = returned_rows or (isinstance(value, str) and _BLOCK.search(value))
         if not has_block and args.spill_dir:
-            spill = Path(args.spill_dir) / f'{label}.md'
+            import dispatch_result
+            spill = dispatch_result.deliverable_path(args.spill_dir, label)
             if spill.is_file():
                 value = spill.read_text(encoding='utf-8')
         if value is None:
@@ -854,7 +857,6 @@ def claims_report(args):
     import verify_claims
     rows, errors, session_id = claims_rows(args)
     report = verify_claims.check_claims(rows, root=args.root or REPO, session_id=session_id)
-    verify_claims.store_blobs(report)
     report['errors'].extend(errors)
     if report['errors']:
         report['status'] = 'fail'
@@ -918,8 +920,6 @@ def build_parser():
     rev.add_argument("--subject")
     rev.add_argument("--roster")
     rev.add_argument("--seats-file", help="launched seats beside the report; numbers review sources in launch order and records from the live workflow journal")
-    rev.add_argument("--inputs", help="the frozen audit input directory (decisions.json, task.json, plan.md), "
-                                      "passed unchanged to record")
     rev.add_argument("--head", help="the frozen reviewed commit, passed unchanged to record")
     rev.add_argument("--blobs", help="the frozen reviewed blob map, passed unchanged to record")
     rev.add_argument("--task", help="the task id every ledger row carries, so a drive's reviews list as one unit")
@@ -949,7 +949,7 @@ def _expand_path_lists(args):
         raise Unusable(str(exc)) from exc
 
 
-RETIRED_FLAGS = {"--premise-commits": "--inputs <dir>, the directory holding decisions.json, task.json and plan.md",
+RETIRED_FLAGS = {"--premise-commits": "none: the ledger reads no frozen inputs, so drop the flag",
                  "--scope-json": "--blobs <map.json>, or the fold subjects, name the reviewed files",
                  "--no-new-decision": "none: the flag is gone"}
 
@@ -962,7 +962,7 @@ def main(argv=None, *, independent=None):
             return 2
     args = build_parser().parse_args(argv)
     for field in ("root", "out", "workflow_dir", "sidecar_dir", "findings", "result", "spill_dir",
-                  "roster", "seats_file", "inputs", "blobs"):
+                  "roster", "seats_file", "blobs"):
         if getattr(args, field, None):
             setattr(args, field, str(Path(getattr(args, field)).resolve()))
     for field in ("digest", "snapshot"):

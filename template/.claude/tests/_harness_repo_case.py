@@ -1,7 +1,5 @@
 """Shared fixture for harness_tests.py proofs: a throwaway git repo with an origin/main upstream and
 the runner's module state patched to it, so a proof can plant harness paths and run `close`."""
-import contextlib
-import io
 import os
 from pathlib import Path
 import subprocess
@@ -57,19 +55,15 @@ class RepoCase(unittest.TestCase):
         self.repo = Path(self.tmp.name)
         template, self.base = type(self)._template()
         copy_repo(template, self.repo)
-        self.stamp = self.repo / 'stamp.json'
-        self.env = {'HARNESS_TEST_STAMP': str(self.stamp), 'HARNESS_NO_PASS_CACHE': '1',
-                    'HARNESS_SLOT_DIR': str(self.repo / 'slots'),
+        self.env = {'HARNESS_SLOT_DIR': str(self.repo / 'slots'),
                     'HARNESS_MACHINE_ROOT': str(self.repo / 'slots'), 'HARNESS_SLOT_BUDGET': ''}
         self.addCleanup(patch.stopall)
         patch.dict(os.environ, self.env).start()
         os.environ.pop('CLAUDE_CODE_SESSION_ID', None)  # a proof's close never waits on the live session's dispatches
-        for key, value in [('STAMP_PATH', str(self.stamp)), ('PROOF_BINDINGS', {}),
-                           ('EXCLUDED', {}), ('HEAVY', {}), ('SERIAL', {}),
-                           ('DURATIONS_PATH', None), ('KNOWN_RED_LOG', None), ('PASSES_PATH', None)]:
+        for key, value in [('PROOF_BINDINGS', {}),
+                           ('HEAVY', {}), 
+                           ('DURATIONS_PATH', None)]:
             patch.object(runner, key, value).start()
-        # The machine's CPU is an ambient input: a loaded machine would read a planted red as contended.
-        patch.object(runner._slot_pool, 'cpu_read', lambda: None).start()
 
     def git(self, *args):
         result = subprocess.run(['git', '-C', str(self.repo), *args], capture_output=True, text=True)
@@ -84,12 +78,6 @@ class RepoCase(unittest.TestCase):
     def commit(self, message):
         """`git add -f --all && git commit -qm <message>`, written without a spawn where `commit_all` can; returns HEAD."""
         return commit_all(self.repo, message, force=True)
-
-    def close(self):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            rc = runner.run_close(str(self.repo))
-        return rc, out.getvalue()
 
     def plant(self, value='good'):
         self.write('.claude/hooks/unit.py', 'VALUE = ' + repr(value) + '\n')

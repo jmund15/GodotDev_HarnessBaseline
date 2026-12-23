@@ -257,7 +257,7 @@ def _meta_command_rows(line: str, index: int) -> list[dict]:
         label, goal = found
         recovered.append({
             "index": index, "timestamp": entry.get("timestamp"),
-            "content": f"{label} {goal}", "signals": [], "matched_patterns": [],
+            "content": f"{label} {goal}",
             "recovered": "command_arguments",
             "issuer": "model" if entry.get("sourceToolUseID") else "owner",
         })
@@ -305,7 +305,7 @@ def _answer_rows(line: str, index: int, asked: dict) -> list[dict]:
         return []
     row = classify(entry, index, raw=line)
     return [{"index": index, "timestamp": entry.get("timestamp"),
-             "content": f"(answer) {text.strip()}", "signals": [], "matched_patterns": [],
+             "content": f"(answer) {text.strip()}",
              "recovered": "question_answer"}
             for tool_use_id, text, is_error in (row.tool_results if row else ())
             if tool_use_id and tool_use_id in asked and not is_error and text.strip()]
@@ -356,7 +356,7 @@ def _comment_rows(line: str, index: int, pending: dict, seen: dict) -> list[dict
              for c in fresh]
     stamps = [c["at"] for c in fresh if c["at"]]
     return [{"index": index, "timestamp": max(stamps, key=lambda at: _aw_epoch(at) or 0) if stamps else entry.get("timestamp"),
-             "content": "\n".join(lines), "signals": [], "matched_patterns": [], "recovered": "owner_comments",
+             "content": "\n".join(lines), "recovered": "owner_comments",
              "comments": fresh}]
 
 
@@ -1140,7 +1140,7 @@ def build_evidence_index(d: dict) -> dict:
         content = row.get("content") or ""
         prompts.append({
             "id": _evidence_id("U", row), "timestamp": row.get("timestamp"),
-            "signals": row.get("signals") or [], "chars": len(content),
+            "chars": len(content),
             "excerpt": clip(" ".join(content.split()), 160),
             "attribution": _mode_row_attribution(row),
         })
@@ -1909,8 +1909,7 @@ def _mode_row_attribution(row: dict) -> str:
 def _mode_row_tag(row: dict) -> str:
     timestamp = row.get("timestamp") or ""
     stamp = timestamp[11:16] if len(timestamp) >= 16 else "--:--"
-    signals = ",".join(row.get("signals") or []) or "-"
-    return f"{stamp} {signals} {_mode_row_attribution(row)}"
+    return f"{stamp} {_mode_row_attribution(row)}"
 
 
 def _mode_prompt_line(row: dict, limit: int) -> str:
@@ -1946,27 +1945,6 @@ def _mode_is_task_anchor(row: dict) -> bool:
 def _mode_task_anchor(rows: list[dict]) -> dict | None:
     owned = [row for row in rows if row.get("recovered") != "command_arguments"]
     return next((row for row in owned if _mode_is_task_anchor(row)), owned[0] if owned else None)
-
-
-def _mode_unique_rows(rows: list[dict]) -> list[dict]:
-    seen = set()
-    unique = []
-    for row in rows:
-        key = _evidence_id("U", row)
-        if key in seen:
-            continue
-        seen.add(key)
-        unique.append(row)
-    return sorted(unique, key=lambda row: row.get("index", -1))
-
-
-def _mode_priority_timeline(rows: list[dict]) -> list[dict]:
-    anchor = _mode_task_anchor(rows)
-    priority = [anchor] if anchor else []
-    priority += [row for row in rows
-                 if row.get("signals") or row.get("recovered") == "question_answer"]
-    priority += rows[-12:]
-    return _mode_unique_rows([row for row in priority if row is not None])
 
 
 def _mode_files(d: dict, project_dir: str) -> list[tuple[str, int]]:
@@ -2080,7 +2058,6 @@ def _render_handoff_mode(d: dict, path: Path, outcome: str, project_dir: str = "
                          task_record: str = "") -> str:
     """Render a deterministic bounded resume packet, shedding optional evidence first."""
     rows = _mode_filtered_prompts(d)
-    priority = _mode_priority_timeline(rows)
     timeline = list(rows)
     friction_limit = min(8, len(d.get("friction") or []))
     file_limit = min(16, len(d.get("files_modified_counts") or {}))
@@ -2096,10 +2073,6 @@ def _render_handoff_mode(d: dict, path: Path, outcome: str, project_dir: str = "
             continue
         if friction_limit > 1:
             friction_limit = 1
-            continue
-        minimum = _mode_unique_rows(priority + rows[-4:])
-        if timeline != minimum and len(timeline) > len(minimum):
-            timeline = minimum
             continue
         if d.get("agent_work") and agent_limit > 0:
             agent_limit = {6: 3, 3: 1}.get(agent_limit, 0)
@@ -2390,22 +2363,23 @@ def adoption_note(target: str) -> str:
     """Hand the running sidecars of `target`, a session with no live host, to this session, and say which.
 
     A resume packet is the pickup, so its run moves the jobs: this session's `watch_records.py --session`
-    reads only its own hook state, and the jobs' wakes would otherwise stay with a session that is gone.
-    `dispatch_table.adopt_sidecars` owns the live-host test and the move. Empty when nothing moved; a failure
+    reads only its own index, and the jobs' wakes would otherwise stay with a session that is gone.
+    `job_state.adopt` owns the move, `reap.host_gone` the live-host test. Empty when nothing moved; a failure
     is reported, because the jobs then wake nobody."""
     current = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
     if not current or not target or current == target:
         return ""
     try:
-        import dispatch_table
-        moved = dispatch_table.adopt_sidecars(target, current)
+        import job_state
+        import reap
+        moved = job_state.adopt(target, current, reap.host_gone)
     except Exception as exc:
         return "\n\nAdopting the running jobs of session %s failed (%s: %s); their ends wake no session.\n" % (
             target[:8], type(exc).__name__, exc)
     if not moved:
         return ""
     return "\n\nAdopted %d running job(s) of session %s; this session's watcher wakes on each end:\n%s\n" % (
-        len(moved), target[:8], "\n".join("- %s  %s" % (e["jobs"][0].get("label"), e.get("record")) for e in moved))
+        len(moved), target[:8], "\n".join("- %s  %s" % (job.label, job.record) for job in moved))
 
 
 def task_record_block(session_id: str, project_dir: str) -> str:

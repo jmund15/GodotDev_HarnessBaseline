@@ -1,54 +1,52 @@
 #!/usr/bin/env python3
-"""dispatch_facts proof: the facts a launcher's `--check` prints (pin, brief size, named files, tier, ladder row,
-shape rating), on the launch fixture `test_sidecar_common_registration.py` plants."""
+"""dispatch_facts proof: the facts a launch's `--check` prints (pin, brief size, named files, tier, ladder row, shape
+rating), over a planted roster and archive files."""
+import contextlib
 import json
 import os
 from pathlib import Path
 import sys
+import tempfile
+import unittest
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_sidecar_common_registration import BASH, CLAUDE, LAUNCHER, ROOT, LaunchFixture, posix  # noqa: E402
+CLAUDE = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(CLAUDE / folder) for folder in ('hooks', 'tools', 'tests')]
 import dispatch_facts  # noqa: E402
+import orchestration_metrics  # noqa: E402
 
 
-class DispatchFacts(LaunchFixture):
-    def facts_args(self, shape):
-        return ['--check', '-m', 'fixture-sol', '-e', 'high', '-G', shape, *(['-D', 'bare'] if shape == 'arm' else [])]
-
-    def facts_cli(self, shape='scout'):
-        """The launcher's own `--check` answer, spawned: the one case that proves the CLI path."""
-        env = dict(self.env, CLAUDE_PROJECT_DIR=str(self.work))
-        return self.run_cmd([BASH, posix(LAUNCHER), *self.facts_args(shape), '-f', posix(self.brief)], env=env)
+class DispatchFacts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='dispatch-facts-')
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        registry = json.loads((CLAUDE / 'reference/external_models.json').read_text(encoding='utf-8'))
+        row = next(row for row in registry['models'] if row.get('transport') == 'codex' and 'fanout' in row.get('roles', []))
+        registry['aliasHistory'] = {}
+        registry['models'] = [dict(row, alias='fixture-sol', id='fixture-model', version='fixture-model', roles=['fanout'])]
+        for transport in registry['transports'].values():
+            transport['imageRoute'] = {'state': 'unverified'}
+        self.roster = self.work / 'registry.json'
+        self.roster.write_text(json.dumps(registry), encoding='utf-8')
+        self.brief = self.work / 'brief.md'
+        self.brief.write_text('Reply READY.\n', encoding='utf-8')
 
     def facts(self, shape='scout'):
-        """The facts `--check` prints, from the unit that owns them, in process: the cases below decide what the
-        facts say, not how the launcher starts. The verdict module reads its verdict files from constants fixed at
-        import, so they are pointed at this case's project dir."""
-        import orchestration_metrics
+        """The facts of one launch. The verdict module reads its files from constants fixed at import, so they are pointed
+        at this case's folder."""
         data = self.work / '.claude'
-        planted = dict(ARCHIVE=str(data / 'orchestration_metrics.jsonl'),
-                       PENDING_VERDICTS=str(data / 'orchestration_verdicts.json'),
-                       LEGACY_PENDING_VERDICTS=str(data / 'scratch' / 'orchestration_verdicts.json'))
-        here = os.getcwd()
-        os.chdir(ROOT)
-        try:
-            with mock.patch.dict(os.environ, HARNESS_MODEL_REGISTRY=self.env['HARNESS_MODEL_REGISTRY']), \
-                    mock.patch.multiple(orchestration_metrics, **planted):
-                return '\n'.join(dispatch_facts.fact_lines(
-                    CLAUDE, 'fixture-sol', [*self.facts_args(shape), '-f', str(self.brief)]))
-        finally:
-            os.chdir(here)
+        planted = dict(ARCHIVE=str(data / 'orchestration_metrics.jsonl'))
+        with contextlib.chdir(CLAUDE.parent), mock.patch.dict(os.environ, HARNESS_MODEL_REGISTRY=str(self.roster)), \
+                mock.patch.multiple(orchestration_metrics, **planted):
+            return '\n'.join(dispatch_facts.fact_lines(CLAUDE, 'fixture-sol', 'high', shape, '', str(self.brief)))
 
     def test_check_brief_size_and_requested_pin(self):
         self.brief.write_bytes('é文abc'.encode('utf-8'))
-        proc = self.facts_cli()
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn('brief: 8 bytes; estimated tokens=2', proc.stdout)
-        self.assertIn('requested pin: fixture-sol·high', proc.stdout)
-        self.assertNotRegex(proc.stdout.lower(), r'recommend|right pin|wrong pin|use instead')
-        self.assertEqual(self.pending(), [])
-        self.assertEqual(self.facts().splitlines()[:2], proc.stdout.splitlines()[:2], 'the unit and the CLI print the same facts')
+        facts = self.facts()
+        self.assertIn('brief: 8 bytes; estimated tokens=2', facts)
+        self.assertIn('requested pin: fixture-sol·high', facts)
+        self.assertNotRegex(facts.lower(), r'recommend|right pin|wrong pin|use instead')
 
     def test_check_sizes_files_the_brief_names(self):
         named = self.work / 'big_reading.md'
@@ -75,16 +73,17 @@ class DispatchFacts(LaunchFixture):
         archived = {'shape': 'under', 'shape_model': 'fixture-model', 'shape_profile': 'survey',
                     'shape_rated_at': '2026-01-01T00:00:00Z', 'note': 'older archive'}
         (data / 'orchestration_metrics.jsonl.1').write_text(json.dumps(archived) + '\n', encoding='utf-8')
-        pending = {str(i): dict(archived, **extra) for i, extra in enumerate([
+        current = [dict(archived, **extra) for extra in [
             {'shape': 'over', 'shape_rated_at': '2026-02-01T00:00:00Z', 'note': 'less width sufficed'},
             {'shape': 'right', 'shape_profile': 'author', 'shape_rated_at': '2026-03-01T00:00:00Z'},
             {'shape': 'right', 'shape_model': 'other-model', 'shape_rated_at': '2026-04-01T00:00:00Z'},
-            {'shape': None, 'shape_rated_at': '2026-05-01T00:00:00Z'}])}
-        (data / 'orchestration_verdicts.json').write_text(json.dumps(pending), encoding='utf-8')
+            {'shape': None, 'shape_rated_at': '2026-05-01T00:00:00Z'}]]
+        live = data / 'orchestration_metrics.jsonl'
+        live.write_text(''.join(json.dumps(row) + '\n' for row in current), encoding='utf-8')
         facts = self.facts()
         self.assertIn('shape rating: over; note: less width sufficed', facts)
         self.assertNotIn('older archive', facts)
-        (data / 'orchestration_verdicts.json').unlink()
+        live.unlink()
         self.assertIn('shape rating: under; note: older archive', self.facts())
 
     def test_check_no_shape_rating_and_unreadable_brief(self):
@@ -95,10 +94,5 @@ class DispatchFacts(LaunchFixture):
         self.assertNotIn('brief: 0 bytes', missing)
 
 
-def main():
-    from _case_pool import run_cases, unittest_cases
-    return run_cases(unittest_cases(DispatchFacts))
-
-
 if __name__ == '__main__':
-    sys.exit(main())
+    unittest.main()

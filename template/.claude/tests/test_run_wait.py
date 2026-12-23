@@ -15,7 +15,6 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / '.claude/tools/run_wait.py'
 sys.path.insert(0, str(TOOL.parent))
 import run_wait
-import watch_records  # noqa: E402
 
 GODOT_ROWS = TOOL.parent / 'run_wait.godot.json'
 
@@ -235,19 +234,23 @@ class NotARun(Base):
 
 
 class Bound(unittest.TestCase):
-    def test_the_default_bound_returns_inside_the_callers_clamp(self):
+    def test_the_default_bound_returns_inside_the_bash_default_timeout_and_the_clamp(self):
+        import foreground_wait_guard
         env = dict(os.environ)
         try:
-            os.environ.pop('CLAUDE_CODE_PROMPT_CACHE_TTL', None)
-            short = run_wait.default_max()
+            for name in ('BASH_DEFAULT_TIMEOUT_MS', 'CLAUDE_CODE_PROMPT_CACHE_TTL'):
+                os.environ.pop(name, None)
+            unset = run_wait.default_max()
+            os.environ['BASH_DEFAULT_TIMEOUT_MS'] = '600000'
+            short_cache = run_wait.default_max()
             os.environ['CLAUDE_CODE_PROMPT_CACHE_TTL'] = '1h'
-            long = run_wait.default_max()
+            long_cache = run_wait.default_max()
         finally:
             os.environ.clear()
             os.environ.update(env)
-        import foreground_wait_guard
-        self.assertEqual((short, long), (foreground_wait_guard.SUBAGENT_WAIT_MS // 1000 - run_wait.MARGIN_S,
-                                         foreground_wait_guard.BASH_CEILING_MS // 1000 - run_wait.MARGIN_S))
+        self.assertEqual((unset, short_cache, long_cache),
+                         (120 - run_wait.MARGIN_S, foreground_wait_guard.SUBAGENT_WAIT_MS // 1000 - run_wait.MARGIN_S,
+                          600 - run_wait.MARGIN_S))
 
     def test_the_client_closing_rows_come_first_and_are_the_only_exit_record(self):
         rows = run_wait.RUNNERS
@@ -297,16 +300,15 @@ class TerminalFact(Base):
         cut = self.log('xxEND cut ok\n' + 'p' * 100)
         self.assertTrue(run_wait.terminal_fact(str(cut), tail_bytes=111).startswith('no terminal line'))
 
-    def test_a_records_exit_file_is_its_terminal_fact(self):
+    def test_a_records_journaled_end_is_its_terminal_fact(self):
         path = self.log('{"transport": "x"}')
-        Path(str(path) + '.exit').write_text('0\n', encoding='utf-8')
+        Path(str(path) + '.journal.jsonl').write_text('{"event": "ended", "code": 0}\n', encoding='utf-8')
         self.assertEqual(run_wait.terminal_fact(str(path)), 'ended: record exit=0')
 
     def test_a_native_records_own_exit_code_is_its_terminal_fact(self):
         for code in (0, 1):
             path = self.log(json.dumps({"exitCode": code, "schemaValid": code == 0, "native": True}), "seat.record.json")
             self.assertEqual(run_wait.terminal_fact(str(path)), 'ended: record exit=%d' % code)
-            self.assertEqual(watch_records.record_state(str(path))[:2], ("DONE", str(code)))
 
     def test_a_record_with_no_exit_reports_its_last_write_age(self):
         path = self.log('{"transport": "x"}')
@@ -328,7 +330,7 @@ class WriterProbe(Base):
 class Cli(Base):
     def test_the_command_line_prints_the_block_and_exits_with_the_code(self):
         r = subprocess.run([sys.executable, str(TOOL), '--max', '5', str(self.log(SUITE_DONE))],
-                           capture_output=True, text=True, encoding='utf-8', timeout=60)
+                           capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('STATUS=DONE  label=s1', r.stdout)
 

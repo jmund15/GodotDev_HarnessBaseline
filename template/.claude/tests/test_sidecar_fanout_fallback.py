@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""A job that names no plan moves to the next plan with room when the picked plan's launcher refuses
+"""A job that names no plan moves to the next plan with room when the runner refuses on the picked plan
 before spawning (capacity exits, nothing billed); a named plan never moves; a refusal after spend never
 retries."""
 import contextlib
 import io
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -19,12 +21,10 @@ PROMPT = TMP / 'p.md'
 PROMPT.write_text('body\n', encoding='utf-8')
 DATA = {
     'transports': {
-        'anthropic': {'costModel': 'plan-quota', 'launcher': '.claude/scripts/anthropic_sidecar.sh'},
+        'anthropic': {'costModel': 'plan-quota'},
         'anthropic-secondary': {'costModel': 'plan-quota', 'planOf': 'anthropic',
-                                'launcher': '.claude/scripts/anthropic_secondary_sidecar.sh',
                                 'status': {'state': 'available'}},
         'anthropic-third': {'costModel': 'plan-quota', 'planOf': 'anthropic',
-                            'launcher': '.claude/scripts/anthropic_third_sidecar.sh',
                             'status': {'state': 'available'}},
     },
     'models': [{'transport': 'anthropic', 'id': 'host-exec-1', 'alias': 'h-exec', 'roles': ['executor']}],
@@ -40,34 +40,23 @@ def rooms(table):
     return patch.object(sf, 'plan_room', room_of)
 
 
-def launcher_of(argv):
-    return argv[1]
-
-
 class PlanFallback(unittest.TestCase):
-    def setUp(self):
-        # Stubbed boundary: the fixture's launchers are synthetic, so none is on disk; every plan here counts as launchable.
-        stub = patch.object(sf.model_registry, 'missing_launcher', lambda name, data=None: None)
-        stub.start()
-        self.addCleanup(stub.stop)
-
     def plan(self, job):
         with contextlib.redirect_stderr(io.StringIO()):
-            return sf.plan_job(dict(job), DATA, TMP, False)
+            return sf.plan_job(dict(job), DATA, TMP)
 
     def test_unnamed_job_records_the_other_plans_with_room_roomiest_first(self):
         sf.FALLBACKS.clear()
         with rooms({'anthropic': 0.5, 'anthropic-secondary': 2.0, 'anthropic-third': 1.0}):
             _label, argv, _out = self.plan(JOB)
-        self.assertTrue(launcher_of(argv).endswith('anthropic_secondary_sidecar.sh'))
-        self.assertEqual([plan for plan, _l in sf.FALLBACKS['fb']], ['anthropic-third', 'anthropic'])
-        self.assertTrue(sf.FALLBACKS['fb'][0][1].endswith('anthropic_third_sidecar.sh'))
+        self.assertEqual(sf.plan_of(argv), 'anthropic-secondary')
+        self.assertEqual(sf.FALLBACKS['fb'], [('anthropic-third',), ('anthropic',)])
 
     def test_a_plan_without_room_is_no_fallback(self):
         sf.FALLBACKS.clear()
         with rooms({'anthropic': None, 'anthropic-secondary': 2.0, 'anthropic-third': 1.0}):
             self.plan(JOB)
-        self.assertEqual([plan for plan, _l in sf.FALLBACKS['fb']], ['anthropic-third'])
+        self.assertEqual(sf.FALLBACKS['fb'], [('anthropic-third',)])
 
     def test_a_named_plan_records_no_fallback(self):
         sf.FALLBACKS.clear()
@@ -76,48 +65,43 @@ class PlanFallback(unittest.TestCase):
         self.assertEqual(sf.FALLBACKS, {})
 
     def run_job(self, calls, waits=(), fallbacks=None, argv_extra=('-X',)):
-        """run_jobs over one job whose launcher returns `calls` in turn; -> (result, argvs, stderr)."""
+        """run_jobs over one job whose runner returns `calls` in turn; -> (result, argvs, stderr)."""
         out = Path(tempfile.mkdtemp(prefix='run_', dir=TMP))
         stream = out / 'fb.stream'
-        argv = [sys.executable, 'primary.sh', '-l', 'fb', '-R', str(out / 'fb.record.json'),
+        argv = [sys.executable, sf.RUNNER, 'anthropic-secondary', '-l', 'fb', '-R', str(out / 'fb.record.json'),
                 '-P', str(stream), *argv_extra]
         seen = []
 
         def call(a, **_kw):
             seen.append(list(a))
-            # The launcher truncates -P once it passes its last gate, before the model runs: a written
+            # The runner truncates -P once it passes its last gate, before the model runs: a written
             # stream is what marks a detached exit as a mid-run stop rather than a pre-spawn refusal.
             stream.write_text('', encoding='utf-8')
             return calls[len(seen) - 1]
 
-        def admitted(label, child, env=None, argv=None):
-            return child()
-
         err = io.StringIO()
         with patch.object(sf.subprocess, 'call', side_effect=call), \
-                patch.object(sf, 'supervised_launch', admitted), \
                 patch.object(sf, '_wait_detached', side_effect=list(waits) or [(0, False)] * 3), \
                 patch.object(sf, 'freeze_fingerprint', return_value=None), \
                 contextlib.redirect_stderr(err):
             result = sf.run_jobs([('fb', argv, str(out / 'fb.out.json'))], 1, out, fallbacks=fallbacks)
         return result['fb'], seen, err.getvalue()
 
-    ALT = {'fb': [('anthropic-third', '.claude/scripts/anthropic_third_sidecar.sh'),
-                  ('anthropic', '.claude/scripts/anthropic_sidecar.sh')]}
+    ALT = {'fb': [('anthropic-third',), ('anthropic',)]}
 
     def test_a_pre_spawn_capacity_refusal_moves_to_the_next_plan_and_says_so(self):
-        for code in (5, 6, 8, 10):
+        for code in (6, 8, 10):
             result, seen, err = self.run_job([code, 0], fallbacks=self.ALT)
             self.assertEqual(len(seen), 2, code)
-            self.assertEqual(seen[1][1], '.claude/scripts/anthropic_third_sidecar.sh')
-            self.assertEqual(seen[1][2:4], seen[0][2:4])  # the rest of the argv is unchanged
+            self.assertEqual(seen[1][2], 'anthropic-third')
+            self.assertEqual(seen[1][3:5], seen[0][3:5])  # the rest of the argv is unchanged
             self.assertEqual(result['exit'], 0)
             self.assertIn('anthropic-third', err)
             self.assertIn('exit %d' % code, err)
 
     def test_the_record_path_of_a_refused_attempt_is_not_reused(self):
         out = Path(tempfile.mkdtemp(prefix='rec_', dir=TMP))
-        argv = [sys.executable, 'primary.sh', '-R', str(out / 'fb.record.json'), '-X']
+        argv = [sys.executable, sf.RUNNER, 'anthropic-secondary', '-R', str(out / 'fb.record.json'), '-X']
         seen = []
 
         def call(a, **_kw):
@@ -128,7 +112,6 @@ class PlanFallback(unittest.TestCase):
             return 0
 
         with patch.object(sf.subprocess, 'call', side_effect=call), \
-                patch.object(sf, 'supervised_launch', lambda l, child, e=None, a=None: child()), \
                 patch.object(sf, '_wait_detached', return_value=(0, False)), \
                 patch.object(sf, 'freeze_fingerprint', return_value=None), \
                 contextlib.redirect_stderr(io.StringIO()):
@@ -138,7 +121,7 @@ class PlanFallback(unittest.TestCase):
     def test_each_refusal_walks_on_and_the_last_refusal_is_reported(self):
         result, seen, _err = self.run_job([8, 10, 5], fallbacks=self.ALT)
         self.assertEqual(len(seen), 3)
-        self.assertEqual(seen[2][1], '.claude/scripts/anthropic_sidecar.sh')
+        self.assertEqual(seen[2][2], 'anthropic')
         self.assertEqual(result['exit'], 5)
 
     def test_a_job_with_no_fallback_runs_once(self):
@@ -148,7 +131,7 @@ class PlanFallback(unittest.TestCase):
         self.assertEqual((len(seen), result['exit']), (1, 8))
 
     def test_a_failure_that_is_not_a_refusal_never_moves(self):
-        for code in (1, 2, 3, 7, 11, 13):
+        for code in (1, 2, 11, 13):
             _result, seen, _err = self.run_job([code], fallbacks=self.ALT)
             self.assertEqual(len(seen), 1, code)
 
@@ -174,6 +157,40 @@ class PlanFallback(unittest.TestCase):
         # no -X: the exit is the run's own, after any spend
         _result, seen, _err = self.run_job([10], fallbacks=self.ALT, argv_extra=())
         self.assertEqual(len(seen), 1)
+
+
+class MovedThenLimited(unittest.TestCase):
+    """A job its first plan refused runs on the next one; the pacing must know, or a continuation goes back."""
+
+    def test_a_usage_limit_after_a_move_continues_on_a_plan_that_has_not_refused_the_job(self):
+        out = Path(tempfile.mkdtemp(prefix='moved_', dir=TMP))
+        plans = ('anthropic', 'anthropic-secondary', 'anthropic-third')
+        signature = ('host-exec-1', None, 'scout')
+        argv = [sys.executable, sf.RUNNER, 'anthropic', '-m', 'h-exec', '-f', str(PROMPT), '-R',
+                str(out / 'fb.record.json'), '-P', str(out / 'fb.stream'), '-X']
+        fallbacks = {'fb': [('anthropic-secondary',), ('anthropic-third',)]}
+        ran = []
+
+        def call(a, env=None, **_kw):
+            ran.append(a[2])
+            if a[2] == 'anthropic':
+                return 10  # refused before it spawned: nothing ran
+            record = Path(a[a.index('-R') + 1])
+            record.write_text(json.dumps({'launchId': env['SIDECAR_LAUNCH_ID'], 'parentSessionId': None,
+                                          'transport': a[2]}),
+                              encoding='utf-8')
+            return 0
+
+        env = {name: value for name, value in os.environ.items() if name != 'CLAUDE_CODE_SESSION_ID'}
+        with rooms({name: 1.0 for name in plans}), patch.dict(os.environ, env, clear=True), \
+                patch.object(sf.subprocess, 'call', side_effect=call), \
+                patch.object(sf, '_wait_detached', side_effect=[(10, False), (0, False), (0, False)]), \
+                patch.object(sf, 'freeze_fingerprint', return_value=None), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            waves = sf.Waves({'fb': sf.Slot('anthropic', signature, plans)}, DATA, lambda *a: {}, say=lambda _: None)
+            result = sf.run_jobs([('fb', argv, str(out / 'fb.out.json'))], 1, out, fallbacks=fallbacks, waves=waves)
+        self.assertEqual(ran, list(plans))
+        self.assertEqual((result['fb']['exit'], result['fb']['continuedFrom'][0]['continuedOn']), (0, 'anthropic-third'))
 
 
 if __name__ == '__main__':

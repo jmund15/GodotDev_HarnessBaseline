@@ -9,7 +9,7 @@ checkout's run to its twin worktree (`scripts/TwinCheckout.ps1`) and refuse only
 this guard closes the two ways around that route. Instruction it backs: `skills/testing/reference/running.md`'s
 entry-guard paragraph.
 
-Matches executing invocations only, in every body of the one production of the command's code (`_shell_code`);
+Matches executing invocations only, in every shell body the command runs (`_shell_place`);
 mentions in quotes, comments and heredoc bodies a program reads as data pass. The target checkout
 is a runner's `-Repo` value, a dotnet project or solution path's checkout, or the working directory after
 any `cd`. Liveness is `Get-LiveEditor` from `scripts/GodotProcess.ps1`, skipped when no Godot process runs.
@@ -71,29 +71,25 @@ def _is_live(root):
 
 
 def _targets(command, cwd):
-    """Yield (checkout_root, what) for each executing build into a checkout, in every body of the one production of
-    the code `command` holds (`_shell_code`), each word as bash passes it there and each build placed in the directory
-    the walk holds for it (the payload's `cwd` where the walk does not fix one)."""
-    import _shell_code
-    from _shell_writes import command_at
-    for piece in _shell_code.pieces(command, cwd or None):
-        if piece.kind != "sh" or piece.values is None:
+    """Yield (checkout_root, what) for each executing build into a checkout, in every shell body `command` runs, each
+    build placed where `_shell_place` places it (the payload's `cwd`, or a literal `cd` earlier in its body)."""
+    import _shell_place
+    for place in _shell_place.places(command, cwd or os.getcwd()):
+        if place.kind != "sh":
             continue
-        for seg in piece.values.segments:
-            state = piece.values.at(seg.start)
-            _at, here, words = command_at(seg.words, state, _shell_code.placed(state.get("PWD")))
-            here = here or cwd
-            if not words:
-                continue
-            if words[0] == "dotnet" and len(words) > 1 and words[1] in DOTNET_BUILDS:
-                project = next((w for w in words[2:] if w.endswith((".csproj", ".sln"))), None)
-                base = project if project and os.path.isabs(project) else os.path.join(here, project or ".")
-                yield _root(base), "dotnet " + words[1]
-                continue
-            runner = next((w for w in words if os.path.basename(w.replace("\\", "/")) in RUNNERS), None)
-            if runner and any(w.lower().split(":", 1)[0] == "-ignoreeditor" for w in words):
-                repo = next((words[i + 1] for i, w in enumerate(words[:-1]) if w.lower() == "-repo"), None)
-                yield _root(repo if repo else here), os.path.basename(runner.replace("\\", "/")) + " -IgnoreEditor"
+        at, _env = _shell_place.program(place.words)
+        words, here = list(place.words[at:]), place.here
+        if not words:
+            continue
+        if words[0] == "dotnet" and len(words) > 1 and words[1] in DOTNET_BUILDS:
+            project = next((w for w in words[2:] if w.endswith((".csproj", ".sln"))), None)
+            base = project if project and os.path.isabs(project) else os.path.join(here, project or ".")
+            yield _root(base), "dotnet " + words[1]
+            continue
+        runner = next((w for w in words if os.path.basename(w.replace("\\", "/")) in RUNNERS), None)
+        if runner and any(w.lower().split(":", 1)[0] == "-ignoreeditor" for w in words):
+            repo = next((words[i + 1] for i, w in enumerate(words[:-1]) if w.lower() == "-repo"), None)
+            yield _root(repo if repo else here), os.path.basename(runner.replace("\\", "/")) + " -IgnoreEditor"
 
 
 def main():

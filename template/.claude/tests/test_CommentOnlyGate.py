@@ -57,6 +57,7 @@ $script:GateIdentity = 'gate-fixture'
 $suiteResults = @{}
 $StaticOnly = $false
 $NoReuse = $false
+$script:DocDefects = @()
 $RetryOnly = $false
 $runId = 'current'
 $repo = '@REPO@'
@@ -135,7 +136,7 @@ def main(tmp):
         body += post + "\n$script:RunTree = Get-FixtureTree\n"
         if static:
             body += "$StaticOnly = $true; $script:Mode = 'static-only'\n"
-        body += "$route = Get-CommentOnlyRoute -Repo $repo -Tree $script:RunTree -LedgerDir $ledgerDir\n"
+        body += "$route = Get-CommentOnlyRoute -Repo $repo -Tree $script:RunTree -LedgerDir $ledgerDir -GateIdentity $script:GateIdentity\n"
         body += "Write-Output ('ROUTE=' + ($route | ConvertTo-Json -Depth 8 -Compress))\n"
         body += "Exit-IfStaticRoute -Route $route\nWrite-Output 'FULL_GATE'\n"
 
@@ -166,6 +167,8 @@ def main(tmp):
     case('D5 no prior green base -> full', base, base + '// note', routed=False, seed_base=False)
     case('D6 tokenizer error -> full', base, base + ' /* unterminated', routed=False)
     case('-NoReuse refuses the comment-only route -> full', base, base + '// note\n', routed=False, pre='$NoReuse = $true')
+    for name, identity in (('changed', 'gate-b'), ('unknown', '')):
+        case(f'{name} gate code since the green run -> full', base, base + '// note\n', routed=False, post=f"$script:GateIdentity = '{identity}'")
     case('XML documentation and block comments -> accepted', base, '/// <summary>A.</summary>\nclass Sample { /*note*/ int Value = 1; }', routed=True)
     case('string spaces remain significant', 'class Sample { string S = "a b"; }', 'class Sample { string S = "ab"; }', routed=False)
     for name, literal, changed in [
@@ -248,7 +251,7 @@ def main(tmp):
     real_body = lib(real)
     real_body += ("\nif (-not ($args.Count -and $args[0] -eq '--seed')) {\n"
                   "Save-Green\n"
-                  "function Probe { param($Label) $script:RunTree = Get-TreeDigest -Repo $repo; $r = Get-CommentOnlyRoute -Repo $repo -Tree $script:RunTree -LedgerDir $ledgerDir; Write-Output (\"$Label=\" + $r.eligible + '|' + $r.reason + '|' + ($r.files -join ',')) }\n"
+                  "function Probe { param($Label) $script:RunTree = Get-TreeDigest -Repo $repo; $r = Get-CommentOnlyRoute -Repo $repo -Tree $script:RunTree -LedgerDir $ledgerDir -GateIdentity $script:GateIdentity; Write-Output (\"$Label=\" + $r.eligible + '|' + $r.reason + '|' + ($r.files -join ',')) }\n"
                   "[IO.File]::WriteAllText((Join-Path $repo 'Sample.cs'), \"class Sample { int Value = 1; } // note`n\")\n"
                   "[IO.File]::WriteAllText((Join-Path $repo 'Paired/Sub.cs'), \"class Sub { int A = 1; } // note`n\")\n"
                   "Probe 'COMMENTS'\n"
@@ -265,7 +268,7 @@ def main(tmp):
     # A real repo read, not a built replica. No assertion on mutable counts or verdict.
     live_body = ("$ErrorActionPreference = 'Stop'\n. '" + str(TREE) + "'\n. '" + str(HELPER) + "'\n"
                  + "$tree = Get-TreeDigest -Repo '" + str(ROOT) + "'\n"
-                 + "$route = Get-CommentOnlyRoute -Repo '" + str(ROOT) + "' -Tree $tree -LedgerDir '" + str(ROOT / '.claude/scratch/gate_ledger') + "'\n"
+                 + "$route = Get-CommentOnlyRoute -Repo '" + str(ROOT) + "' -Tree $tree -LedgerDir '" + str(ROOT / '.claude/scratch/gate_ledger') + "' -GateIdentity 'gate-a'\n"
                  + "Write-Output ('LIVE=' + ($route | ConvertTo-Json -Depth 5 -Compress))\n")
 
     def verify_live(rc, out, err):

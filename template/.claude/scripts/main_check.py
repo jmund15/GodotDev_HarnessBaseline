@@ -17,28 +17,20 @@ nonzero when it could not do its job, and `finalize` ends nonzero when the run r
 close     Fetches `origin/main` and the state branch, resets the worktree to the tip, updates its submodules to the
           tip's gitlinks, writes the run's start to the state, and runs the project's pytest. A land's close runs the
           range's proofs (`harness_tests.range_selection` from `checkedTo` to the tip, with each proof this platform's
-          open rows name), over `.claude/tests` with the selection in a targets file (`targets_path`); it widens to all of `.claude/tests` on a hub,
-          a code module that binds no proof, an empty pass store, a failed selection, or a dispatched run. `--full` is the
+          open rows name), over `.claude/tests` with the selection in a targets file (`targets_path`); it runs all of
+          `.claude/tests` only on a failed selection or a dispatched run. `--full` is the
           nightly pass: all of `.claude/tests` at the tip, which proves the range from `checkedTo` to it, and a tip
           already proved in full is skipped with nothing written. A full pass selects every proof a range pass would, so
           `gate` and `finalize` treat that range exactly as a land's stages do. The record's `pass` is `range` or `full`, and `selection` its counts and reasons.
-          Each pass runs (`pytest -n $MAIN_CHECK_WORKERS`, half the machine's logical cores when the env sets none (`close_workers`), then
-          the tip's `proof_serial` proofs alone; each pass first holds its machine lanes, `close_lanes`, sized to the lanes the take granted) with a junit file, at the priority the close was started at and in the width
-          that leaves the sessions sharing the machine the other half, printing each pass's command and its exit with its last line. Beside each pass a probe
-          at the same priority records the seconds the probe was held off the CPU, by higher-priority work or equal-priority load (`starvation_probe`;
-          the close record's `starved`, per pass): a wall-clock bound in any proof of that pass ran that much short. The record's
-          `laneWait` keeps the seconds the close queued for its lanes before the first pass, and the seconds per queue phase. The junit
+          It runs one pytest pass (`pytest -n $MAIN_CHECK_WORKERS`, half the machine's logical cores when the env sets
+          none (`close_workers`), so the sessions sharing the machine keep the other half). The pass first holds its
+          machine lanes (`close_lanes`, its worker count capped to the lanes granted), writes a junit file and runs at
+          the priority the close was started at; the close prints its command and its exit with its last line. The record's
+          `laneWait` keeps the seconds the close queued for its lanes before the pass, and the seconds per queue phase. The junit
           file becomes the close record: a file with a failing case is a red proof row (its failure line (`first_failure_line`), or `timeout` for a case that
           outran its bound), and each `proof_quarantine` entry prints with its cause and its result. A red never stops
           another test and nothing is retried or bisected, so a row carries no culprit commit. The run is killed at
           90% of the cap and then has no verdict.
-          Pass reuse (`HARNESS_MAIN_CHECK` names the tip, so the bridge keys rows to it): a bridged `.py`/`.js`/`.mjs`
-          proof whose observed inputs and launch profile are byte-identical to a pass an earlier main check recorded at
-          an ancestor tip is reported as reused, naming that tip and run, and the verify rate `MAIN_CHECK_REUSE_VERIFY`
-          (owned by `_proof_runner/evidence.py`) samples one in that many to run anyway; a sampled red evicts the pass
-          and is a `reuse-escape` row. Native pytest files,
-          `.sh`/`.ps1`, `proof_serial`, `proof_quarantine` and every proof whose inputs moved always run. A checkout
-          with changes the tip does not hold (`HARNESS_NO_PASS_CACHE`) turns reuse off and the record says why.
 gate      Runs the project's `gate_cadence.main` command (`tools/adaptation.py`; absent: no gate, never owed) when the
           range owes it (`gate_owed`) or the run was dispatched. Exit 0 passes; exit 1 fails and names each failed
           test as a `FAILED_TEST=<id>` stdout line, and a fail naming none is no verdict; an exit in `retry_exits`
@@ -67,12 +59,11 @@ kind proof or gate, platform windows, linux or macos, commit, session, firstLine
 cause, pass range or full; a row without one predates range passes and came from a full one). A linux row's `commit` is the baseline commit its run proved, and it clears only on a successful baseline run,
 never by its absence from a red one's failures. A `cause` proves only what it names: a
 `timeout` row is a proof with a case that outran its bound, a `crash` row one whose worker died; neither names a
-commit, and no Windows proof row does (the close runs no bisect); a red row's `session` is the one session that landed the whole range, else null. A row with no cause is unclassified until the fixer classifies it. Times are UTC ISO-8601 seconds. `outcome` is green, red or
+commit, and no Windows proof row does (the close runs no bisect); a red row's `session` names every session that landed in the range, space-separated, or is null. A row with no cause is unclassified until the fixer classifies it. Times are UTC ISO-8601 seconds. `outcome` is green, red or
 no-verdict. A row is open while `clearedAt` is null and stays 30 days after it clears.
 """
 import argparse
 import calendar
-import collections
 import contextlib
 import copy
 import json
@@ -98,7 +89,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "scripts"))
 import adaptation  # noqa: E402
 import gate_cadence  # noqa: E402
 import machine_slots  # noqa: E402
-from _proof_runner import deadline as _deadline, excerpt as _excerpt  # noqa: E402
+from _proof_runner import excerpt as _excerpt  # noqa: E402
+from _proof_runner.passes import pytest_pass, targets_path, write_targets  # noqa: E402
 
 REMOTE = "origin"
 STATE_BRANCH = "main-check-state"
@@ -275,103 +267,9 @@ def close_workers(env):
     return env.get("MAIN_CHECK_WORKERS") or str(max(1, (os.cpu_count() or 2) // 2))
 
 
-# A slice of the probe's own CPU work that took this much more wall than CPU was held off the CPU, by higher-priority
-# work or equal-priority load. The slice outlasts the priority boost a waking thread gets, so the probe reads what a
-# CPU-bound proof gets, not what a sleeper gets.
-STALL_S = 1.0
-_PROBE = """import sys, time
-with open(sys.argv[1], 'a', encoding='utf-8') as out:
-    out.write('start %.1f\\n' % time.time()); out.flush()
-    stop = time.monotonic() + float(sys.argv[2])
-    while time.monotonic() < stop:
-        wall, cpu = time.monotonic(), time.thread_time()
-        while time.thread_time() - cpu < 0.1: pass
-        held = time.monotonic() - wall - (time.thread_time() - cpu)
-        out.write('%.1f %.2f\\n' % (time.time(), held)); out.flush()
-        time.sleep(0.4)
-"""
-
-
-@contextlib.contextmanager
-def starvation_probe(path, cap_seconds):
-    """For the block, a child at the priority the pass runs at (this process's, which the pass inherits) that does 0.1 s of CPU work every half
-    second and appends to `path` each slice's end time and the wall it ran past its CPU: the seconds a probe
-    at the pass's priority was held off the CPU, by higher-priority work or equal-priority load, which no proof's own
-    deadline sees. Once the child is gone the
-    block appends `end <time>`, so a stall still open when the pass ended is read too (`starvation`). The child
-    ends by itself after `cap_seconds`, the pass's own deadline, so one whose parent was killed outside the `finally`
-    does not run on."""
-    proc = subprocess.Popen([sys.executable, "-c", _PROBE, path, str(cap_seconds)], stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    try:
-        yield
-    finally:
-        proc.kill()
-        proc.wait()
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write("end %.1f\n" % time.time())
-
-
-def starvation(path):
-    """`{"stalls", "seconds", "longest"}` over the probe's slices held STALL_S or more, plus the gap from its last
-    slice (or its start) to its `end` when that gap reaches STALL_S: a probe held off the CPU until the pass ended.
-    None when the probe never started (no file, or no start line), since a probe that never ran measured nothing.
-    A row it cannot parse is skipped."""
-    try:
-        with open(path, encoding="utf-8") as fh:
-            rows = [row.split() for row in fh.read().splitlines()]
-    except OSError:
-        return None
-    marks, held = {}, []
-    last = None
-    for parts in rows:
-        try:
-            if len(parts) == 2 and parts[0] in ("start", "end"):
-                marks[parts[0]] = float(parts[1])
-                last = marks["start"] if parts[0] == "start" else last
-            elif len(parts) == 2:
-                at, late = float(parts[0]), float(parts[1])
-                last = at
-                if late >= STALL_S:
-                    held.append(late)
-        except ValueError:
-            continue
-    if "start" not in marks:
-        return None
-    if "end" in marks and last is not None and marks["end"] - last >= STALL_S:
-        held.append(round(marks["end"] - last, 2))
-    return {"stalls": len(held), "seconds": round(sum(held), 2), "longest": max(held, default=0.0)}
-
-
-def load_summary(wall_s, busy, pass_cpu_s, cores, alive=None):
-    """What the machine was doing around one pass: its busy CPU share (`machine_slots.Room.busy`) and the CPU the
-    pass's own tree used give the pass's cores and the cores that ran outside it (Defender, an indexer, a peer's work,
-    a leftover process); `alive`, `machine_slots.Room.running`'s images for that outside load, names what crowded it.
-    A reading the platform does not give is None, never zero, so a slow close that could not be read says so."""
-    pass_cores = None if pass_cpu_s is None or wall_s <= 0 else pass_cpu_s / wall_s
-    outside = None if busy is None or pass_cores is None else max(0.0, busy * cores - pass_cores)
-    rounded = lambda value, places: None if value is None else round(value, places)  # noqa: E731
-    summary = {"cores": cores, "wall_s": round(wall_s, 1), "machine_busy": rounded(busy, 3),
-               "pass_cores": rounded(pass_cores, 2), "outside_cores": rounded(outside, 2)}
-    if alive:
-        summary["outside_alive"] = alive
-    return summary
-
-
-def load_line(load):
-    """`load_summary` as the pass's exit-line suffix."""
-    if not load or load.get("machine_busy") is None or load.get("pass_cores") is None:
-        return "load: unreadable"
-    line = "load: machine %d%% busy, the pass %.1f cores, outside it %.1f of %d cores" % (
-        round(load["machine_busy"] * 100), load["pass_cores"], load["outside_cores"], load["cores"])
-    if load.get("outside_alive"):
-        line += " (running across the pass: %s)" % machine_slots.running_text(load["outside_alive"])
-    return line
-
-
-def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, load=None):
+def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds):
     """(returncode or None when the cap ended it, output). Every line of the log that `echo` matches streams to
-    stdout as it appears; the process tree ends with the cap. A `load` dict is filled with `load_summary` of the run."""
+    stdout as it appears; the process tree ends with the cap."""
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     shown = 0
 
@@ -387,9 +285,6 @@ def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, load=None):
         shown += end
 
     with open(log_path, "wb") as sink:
-        room = machine_slots.Room() if load is not None else None
-        mark = room.mark() if room is not None else None
-        watch = room.watch() if room is not None else None
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=sink, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                 start_new_session=(os.name != "nt"))
         tree = ProcessTree(proc)
@@ -404,10 +299,6 @@ def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, load=None):
                     if time.monotonic() - began >= cap_seconds:
                         code = None
                         break
-            if load is not None:
-                wall = time.monotonic() - began
-                load.update(load_summary(wall, room.busy(mark), tree.cpu_seconds(), os.cpu_count() or 1,
-                                         room.running(watch)))
         finally:
             tree.end()
     stream(final=True)
@@ -494,15 +385,19 @@ def session_of(repo, commit):
     return next((line.strip() for line in out.splitlines() if line.strip()), None)
 
 
-def range_session(repo, range_start, tip):
-    """The one session that landed every claimed commit of the range, else None. The close runs no bisect, so a red belongs
-    to a session only when no other session landed beside it. A commit with no trailer (a cherry-picked delegate commit)
-    claims no session and never hides the red from the one that landed the rest. One `log` reads every commit's
-    trailer, each record opening with a NUL."""
+def range_sessions(repo, range_start, tip):
+    """Every session whose commits the range holds, space-separated, else None. The close runs no bisect, so a red belongs
+    to each of them: naming none when two landed together let every one of them read its land as green. A commit with no
+    trailer claims no session. One `log` reads every commit's trailer, each record opening with a NUL."""
     out = git_try(repo, "log", "--format=%x00%(trailers:key=Claude-Session,valueonly)", "%s..%s" % (range_start, tip)).text
     sessions = {next((line.strip() for line in record.splitlines() if line.strip()), None)
                 for record in out.split("\0")[1:]} - {None}
-    return sessions.pop() if len(sessions) == 1 else None
+    return " ".join(sorted(sessions)) or None
+
+
+def names_session(row, session):
+    """Whether an open row's red belongs to `session`."""
+    return bool(session) and session in (row.get("session") or "").split()
 
 
 # ---- the state branch --------------------------------------------------------------------------------------------
@@ -533,10 +428,10 @@ def load_state(repo, with_main=False):
 
 
 def state_commit(repo, parent, doc):
-    """The sha of a commit on `parent` whose tree is the parent's with `doc` as the state file, so the branch's other
-    files (the monthly `mechanism_census.json`) survive each write, from one `fast-import`: its
-    working ref is reset to nothing before the import ends, so no ref is left behind. Author and committer are
-    main-check at the local time and offset, as `commit-tree` writes them."""
+    """The sha of a commit on `parent` whose tree is the parent's with `doc` as the state file, so a file another
+    writer keeps on the branch survives each write, from one `fast-import`: its working ref is reset to nothing
+    before the import ends, so no ref is left behind. Author and committer are main-check at the local time and
+    offset, as `commit-tree` writes them."""
     text, message = json.dumps(doc, indent=1) + "\n", "main check state\n"
     now = int(time.time())
     offset = (time.localtime(now).tm_gmtoff or 0) // 60
@@ -585,63 +480,20 @@ def tracked_proofs(repo, tip):
             if os.path.dirname(path) in (CLOSE_TESTS, CLOSE_TESTS + "/floor") and PROOF_FILE.match(os.path.basename(path))}
 
 
-def checkout_reuse(repo):
-    """Why pass reuse is off for this close, or None when the checkout is exactly the landed tree (D6). A tracked
-    file the checkout modified, or a submodule not at the tip's gitlink, means the proofs would read bytes the tip
-    does not hold, and an unreadable checkout is unknown. Ignored and untracked files are the close's own exhaust,
-    not input: the status read drops untracked files (`--untracked-files=no`), so one never turns reuse off."""
-    try:
-        dirty = git(repo, "status", "--porcelain", "--untracked-files=no").splitlines()
-        subs = git_try(repo, "submodule", "status").text.splitlines() \
-            if os.path.exists(os.path.join(repo, ".gitmodules")) else []
-    except GitError as exc:
-        return "the checkout could not be read: %s" % exc
-    off = [line for line in subs if line[:1] in "-+U"]
-    if dirty:
-        return "the checkout holds changes the tip does not: %s" % "; ".join(dirty[:3])
-    if off:
-        return "a submodule is not at the tip's gitlink: %s" % "; ".join(off[:3])
-    return None
-
-
-def case_marks(case):
-    """The junit `properties` of one test case: the reuse facts `conftest` writes (`reused`, `reuse_verify`,
-    `unobserved`, `reuse_evict`, `reuse_miss`)."""
-    return {prop.get("name"): prop.get("value") or "" for prop in case.iter("property")}
-
-
 def close_record(junit_paths, head, base, quarantine):
     """The close's record from the junit files of its pytest passes (`-o junit_family=xunit1`, which names each case's
     `file`). `proofs` are the files with a case that ran (a skip proves nothing), `red` the files with a failing or erroring case, each with its first
     failing text; a case that outran its bound names itself (`TIMEOUT after Ns`, or its worker crashing) and the red
-    carries that `cause`; a sampled reuse that came back red is a `reuse-escape` (D7). A case marked xfail is a
+    carries that `cause`. A case marked xfail is a
     quarantined result, never a red: `quarantine` maps each entry of the project's `proof_quarantine` to `failed` or
-    `passed`. `reused` is the pass each reused proof stands on ({proof, earnedAt, run}, none of them ran),
-    `verified` the sampled would-hit proofs with their outcome {proof: pass|red}, `unobserved` the proofs whose
-    profile run recorded no pass, with the reason ({proof: why}), and `un_evicted` the sampled reds whose row the
-    store could not delete, with the reason ({proof: why}), and `missed` the proofs the pass cache ran because no row
-    held, with the parts that moved ({proof: comma-joined parts, or `no row`})."""
-    ran, red, results, reused, verified = set(), {}, {}, [], {}
-    unobserved, un_evicted, missed = {}, {}, {}
+    `passed`."""
+    ran, red, results = set(), {}, {}
     for path in junit_paths:
         for case in ElementTree.parse(path).iter("testcase"):
             name = posixpath.basename((case.get("file") or "").replace("\\", "/")) or case.get("name") or "?"
-            marks = case_marks(case)
             bad = case.find("failure") if case.find("failure") is not None else case.find("error")
             skipped = case.find("skipped")
             xfailed = skipped is not None and skipped.get("type") == "pytest.xfail"
-            if "reused" in marks and bad is None and skipped is None:
-                earned, _, run = marks["reused"].partition(":")
-                reused.append({"proof": name, "earnedAt": earned or None, "run": run or None})
-                continue
-            if "reuse_verify" in marks:
-                verified[name] = marks["reuse_verify"]
-            if "unobserved" in marks:
-                unobserved[name] = marks["unobserved"]
-            if "reuse_evict" in marks:
-                un_evicted[name] = marks["reuse_evict"]
-            if "reuse_miss" in marks:
-                missed[name] = marks["reuse_miss"]
             if skipped is None:
                 ran.add(name)
             if name in quarantine:
@@ -649,49 +501,23 @@ def close_record(junit_paths, head, base, quarantine):
             if bad is not None and name not in quarantine:
                 text = ((bad.get("message") or "") + "\n" + (bad.text or "")).strip()
                 cause = next((kind for kind, line in _excerpt.CAUSE_LINES.items() if line.search(text)), None)
-                if cause is None and verified.get(name) == "red":
-                    cause = "reuse-escape"
                 red.setdefault(name, {"proof": name, "detail": text, "cause": cause, "commit": None})
     return {"head": head, "base": base, "ts": time.time(), "verdict": "red" if red else "green",
             "red": sorted(red.values(), key=lambda r: r["proof"]), "proofs": sorted(ran),
-            "reused": reused, "verified": verified, "unobserved": unobserved, "un_evicted": un_evicted,
-            "missed": missed,
             "quarantine": {name: results.get(name, "not run") for name in quarantine}}
 
 
-def close_doc(code, text, junits, tip, range_start, quarantine, began, ended, reuse_disabled=None):
+def close_doc(code, text, junits, tip, range_start, quarantine, began, ended):
     """The `close` record of a run whose last pytest pass ended `code` (None: the cap killed it) with output `text` over
     the junit files of its passes. `record` is None when the run did not finish, which `finalize` reads as no verdict;
-    `cause` is the last output line naming an error, else its last line. `reuse` counts the passes the close reused,
-    the sampled ones it verified, and why reuse was off when it was (`reuse_disabled`)."""
+    `cause` is the last output line naming an error, else its last line."""
     finished = code in (0, 1) and all(os.path.exists(path) for path in junits)
     lines = [l for l in text.splitlines() if l.strip()]
     record = close_record(junits, tip, range_start, quarantine) if finished else None
     doc = {"exit": code, "timedOut": code is None, "startedAt": began, "endedAt": ended, "wall": ended - began,
            "record": record,
            "cause": next((l for l in reversed(lines) if CAUSE_LINE.search(l)), lines[-1] if lines else "no output")}
-    if record is not None:
-        doc["reuse"] = {"hits": len(record["reused"]), "verified": record["verified"], "disabled": reuse_disabled}
     return doc
-
-
-def reuse_line(reuse, record, saved):
-    """The close's `reuse:` line: the passes it reused and the recorded seconds they saved, the sampled ones it
-    verified, why reuse was off, and each proof whose run recorded no pass or whose sampled red left its row in the
-    store, and why the proofs that ran missed (a tally of the parts that moved) — a count of zero never hides one."""
-    line = "reuse: %d reused (%ds recorded), %d verified" % (reuse["hits"], round(saved), len(reuse["verified"]))
-    if reuse["disabled"]:
-        line += "; disabled: " + reuse["disabled"]
-    for label, reasons in (("unobserved", record.get("unobserved") or {}),
-                           ("not evicted", record.get("un_evicted") or {})):
-        if reasons:
-            line += "; %d %s (%s)" % (len(reasons), label, sorted(reasons.items())[0][1])
-    missed = record.get("missed") or {}
-    if missed:
-        parts = collections.Counter(part for why in missed.values() for part in why.split(",") if part)
-        tally = ", ".join("%s %d" % (part, n) for part, n in sorted(parts.items(), key=lambda kv: (-kv[1], kv[0])))
-        line += "; %d missed (%s)" % (len(missed), tally)
-    return line
 
 
 def quarantine_lines(quarantine, record):
@@ -699,88 +525,50 @@ def quarantine_lines(quarantine, record):
             for name, cause in sorted(quarantine.items())]
 
 
-def targets_path(run_folder):
-    """The file a range pass names its proofs in, one repository path per line."""
-    return os.path.join(run_folder, "close_targets.txt")
-
-
-def pytest_passes(run_folder, serial, workers, proofs=None):
-    """[(command, junit path)] for the close's pytest passes: the parallel pass at `workers` (a count, or `auto`), then
-    one pass that runs the tip's `serial` (`proof_serial`) proofs alone: the tests conftest's `--harness-serial` selects
-    them, as it does for the baseline CI. `proofs` None is the full pass over the tests folder, with the serial pass when
-    `serial` names any proof; a list is a range pass over those proofs, with the serial pass only when it holds a serial
-    proof, and no pass when empty. A range pass names the folder once and the conftest keeps what `targets_path` lists
-    (`--harness-targets`): pytest rescans the folder once per path argument, and no command line outgrows the OS limit."""
-    if proofs is not None and not proofs:
-        return []
-    base = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1", "-rfE",
-            "--continue-on-collection-errors", "--durations=20"]
-    targets = ([] if proofs is None else ["--harness-targets=" + targets_path(run_folder)]) + [CLOSE_TESTS]
-    alone = bool(serial) if proofs is None else any(posixpath.basename(p) in serial for p in proofs)
-
-    def one(label, *mode):
-        junit = os.path.join(run_folder, "close_%s.xml" % label)
-        return base + list(mode) + ["--junitxml=" + junit, *targets], junit
-
-    passes = [one("parallel", "-n", workers)]
-    return passes + [one("serial", "-p", "no:xdist", "--harness-serial")] * alone
-
-
 def land_selection(repo, range_start, tip, rows, dispatched):
     """What the land's close runs (`harness_tests.range_selection`'s shape): a dispatched run proves the whole tree, as
     it owes the gate on any tree; else the range's selection, with each proof this platform's open rows name, so a fixed
-    row clears at the land that fixed it. The `proof_skip_base_copies` adaptation key enables the base-copy skip. A
-    selection that fails proves the whole tree: it never skips."""
+    row clears at the land that fixed it. A selection that fails proves the whole tree: it never skips."""
     if dispatched:
         return {"pass": "full", "proofs": None, "battery": None, "changed": None, "why": ["dispatched run"]}
     names = sorted({r.get("name") for r in rows if open_row(r) and r.get("kind") == "proof"
                     and r.get("platform") == platform_name() and r.get("name")})
     try:
         import harness_tests
-        skip_base_copies = bool(adaptation.get(os.path.join(repo, ".claude"), "proof_skip_base_copies"))
-        return harness_tests.range_selection(repo, range_start, tip, also=names,
-                                             skip_base_copies=skip_base_copies)
+        return harness_tests.range_selection(repo, range_start, tip, also=names)
     except Exception as exc:  # noqa: BLE001 - an unanswered selection widens to the whole tree, never to nothing
         return {"pass": "full", "proofs": None, "battery": None, "changed": None,
                 "why": ["the range selection failed: %s" % " ".join(str(exc).split())[:300]]}
 
 
 @contextlib.contextmanager
-def close_lanes(passes, deadline, split=None):
-    """The machine lanes the close's passes hold (`machine_slots`, the pool every project on this machine shares),
-    taken once and returned after the last pass, so no pass queues behind work admitted between passes: the parallel
-    pass's worker count, or every lane but the reserve when a serial pass follows, since that pass runs alone. The
-    take may grant fewer lanes than it asked when one-lane proof runs wait behind it (`machine_slots.take`), so each
-    pass is sized to the grant: a pytest pass's worker count is capped to `len(held)`. Yields `(loan, sized)`: the
-    passes' environment additions, which loan the lanes to their proofs so nothing inside queues for one, and the
-    passes with their worker counts sized to the grant; `(None, passes)` when the lanes did not come before
-    `deadline`. `split`, a dict, receives the seconds the take spent per queue phase (`machine_slots.take`)."""
-    if not passes:
-        yield {}, []
+def close_lanes(planned, deadline, split=None):
+    """The machine lanes the close's pytest pass holds (`machine_slots`, the pool every project on this machine shares).
+    `planned` is `pytest_pass`'s (command, junit), or None. Yields `(loan, command)`: the environment additions that
+    loan the lanes to the pass's proofs, so nothing inside queues for one, and the command with its worker count capped
+    to the grant; `(None, command)` when the lanes did not come before `deadline`. `split`, a dict, receives the seconds the take
+    spent per queue phase (`machine_slots.take`)."""
+    command = planned[0] if planned else None
+    count = (machine_slots.pytest_workers(command) or 1) if command else 1
+    if count == 1:  # one process: no lane, so no loan (`machine_slots`)
+        yield {}, command
         return
-    commands = [command for command, _ in passes]
-    count = max(machine_slots.pytest_workers(command) or 1 for command in commands)
-    if any("--harness-serial" in command for command in commands):
-        count = max(count, machine_slots.capacity())
-    held = machine_slots.take(False, count, deadline=deadline, notice=True, reserve=False, split=split)
+    held = machine_slots.take(False, count, deadline=deadline, notice=True, split=split, half=True)
     try:
         if held is None:
-            yield None, passes
+            yield None, command
             return
-        granted = len(held) or None
-        sized = [(machine_slots.with_workers(command, granted) if granted else command, junit)
-                 for command, junit in passes]
+        sized = machine_slots.with_workers(command, len(held)) if held else command
         yield {"HARNESS_SLOT_BUDGET": "1", "HARNESS_MACHINE_ROOT": machine_slots.machine_root()}, sized
     finally:
         machine_slots.release_all(held)
 
 
-def pass_line(label, code, out, load=None):
+def pass_line(code, out):
     """A pass's own verdict for the log: its exit (None: the cap killed it) and its last output line, which pytest
-    ends on its summary, bare under `-q`, then the load around it (`load_line`) when the pass ran."""
+    ends on its summary, bare under `-q`."""
     last = next((l.strip() for l in reversed(out.splitlines()) if l.strip()), "no output")
-    line = "pytest %s pass %s: %s" % (label, "killed at its cap" if code is None else "exit %s" % code, last)
-    return line if load is None else "%s; %s" % (line, load_line(load))
+    return "pytest pass %s: %s" % ("killed at its cap" if code is None else "exit %s" % code, last)
 
 
 def with_full(doc, **fields):
@@ -822,10 +610,9 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES, f
     except (StateError, GitError) as exc:
         say("start write failed, the run goes on: %s" % exc)
 
-    problem, present = None, {}
+    problem = None
     try:
         git(repo, "checkout", "-q", "--force", "--detach", tip)
-        present = tracked_proofs(repo, tip)
         result = remote_git(repo, "submodule", "update", "-q", "--init", "--recursive")
         if result.returncode != 0:
             problem = "submodule: git submodule update failed: " + (result.err_text or result.text).strip()
@@ -839,74 +626,43 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES, f
         return 1
 
     env = settings_env(repo)
-    reuse_disabled = checkout_reuse(repo)
-    if not reuse_disabled and os.environ.get("HARNESS_NO_PASS_CACHE"):
-        reuse_disabled = "the caller set HARNESS_NO_PASS_CACHE"
-    # The bridge reads these: the tip it proves (a pass from another history never reuses), the run its rows name,
-    # and a disable the dirty check above owns.
-    env["HARNESS_MAIN_CHECK"] = tip
-    env["HARNESS_MAIN_CHECK_RUN"] = run_id
-    if reuse_disabled:
-        env["HARNESS_NO_PASS_CACHE"] = "1"
-        say("reuse disabled: " + reuse_disabled)
     if full:
         selection = {"pass": "full", "proofs": None, "battery": None, "changed": None, "why": ["nightly full pass"]}
     else:
         selection = land_selection(repo, range_start, tip, state["rows"], dispatched)
-    skipped = selection.get("skipped") or []
-    proofs = selection["proofs"] if selection["pass"] == "range" or skipped else None
+    proofs = selection["proofs"]
     closed = time.time()
     if proofs is None:
         say("close full %s..%s: %s" % (range_start[:12], tip[:12], "; ".join(selection["why"])))
     else:
-        if selection["pass"] == "full":
-            say("close full, skipped %d: %s" % (len(skipped), "; ".join(selection["why"])))
-        else:
-            say("close range %s..%s: %d of %d proofs for %d changed paths" % (
-                range_start[:12], tip[:12], len(proofs), selection["battery"], selection["changed"]))
-        os.makedirs(run_dir(repo, run_id), exist_ok=True)
-        with open(targets_path(run_dir(repo, run_id)), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write("".join(p + "\n" for p in proofs))
+        say("close range %s..%s: %d of %d proofs for %d changed paths" % (
+            range_start[:12], tip[:12], len(proofs), selection["battery"], selection["changed"]))
+        write_targets(run_dir(repo, run_id), proofs)
     claude = os.path.join(repo, ".claude")
     quarantine = adaptation.get(claude, "proof_quarantine") or {}
     deadline = began + cap_minutes * 60 * DEADLINE_SHARE
-    code, text, junits, starved, loads = 0, "", [], {}, {}
-    passes = pytest_passes(run_dir(repo, run_id), adaptation.get(claude, "proof_serial"), close_workers(env), proofs)
+    code, text, junits = 0, "", []
+    planned = pytest_pass(run_dir(repo, run_id), close_workers(env), proofs)
     queued, phases = time.time(), {}
-    with close_lanes(passes, deadline, phases) as (loan, sized):
-        waited = lane_wait = time.time() - queued
-        for command, junit in sized:
-            label = os.path.basename(junit)[len("close_"):-len(".xml")]
-            say("pytest %s pass (%s): %s" % (label, selection["pass"], " ".join(command)))
-            probe = junit.replace(".xml", ".starvation.txt")
-            say("pytest %s pass lanes: %s after %ds" % (label, "none before the cap" if loan is None else "held", waited))
-            waited = 0  # a later pass runs on the lanes the first one waited for
+    with close_lanes(planned, deadline, phases) as (loan, command):
+        lane_wait = time.time() - queued
+        if command:
+            junit = planned[1]
+            say("pytest pass (%s): %s" % (selection["pass"], " ".join(command)))
+            say("pytest pass lanes: %s after %ds" % ("none before the cap" if loan is None else "held", lane_wait))
             if loan is None:
-                code, out = None, "pytest %s pass: no machine lanes before the cap\n" % label
+                code, out = None, "pytest pass: no machine lanes before the cap\n"
             else:
                 cap = max(1, deadline - time.time())
-                loads[label] = {}
-                with starvation_probe(probe, cap):
-                    code, out = run_logged(command, cwd=repo, env=dict(env, **loan),
-                                           log_path=junit.replace(".xml", ".log"), echo=CLOSE_ECHO, cap_seconds=cap,
-                                           load=loads[label])
-            say(pass_line(label, code, out or "", loads.get(label)))
-            starved[label] = starvation(probe)
-            say("pytest %s pass starvation: %s" % (label, json.dumps(starved[label])))
-            text += out or ""
+                code, out = run_logged(command, cwd=repo, env=dict(env, **loan),
+                                       log_path=junit.replace(".xml", ".log"), echo=CLOSE_ECHO, cap_seconds=cap)
+            say(pass_line(code, out or ""))
+            text = out or ""
             junits.append(junit)
-            if code not in (0, 1):
-                break
-    doc = close_doc(code, text, junits, tip, range_start, quarantine, closed, time.time(), reuse_disabled)
+    doc = close_doc(code, text, junits, tip, range_start, quarantine, closed, time.time())
     if doc["record"]:
         for line in quarantine_lines(quarantine, doc["record"]):
             say(line)
-        reuse, known = doc["reuse"], _deadline.read_known(claude)
-        saved = sum(_deadline.recorded_time(present.get(item["proof"], item["proof"]), known) or 0.0
-                    for item in doc["record"]["reused"])
-        say(reuse_line(reuse, doc["record"], saved))
-    doc["starved"] = starved
-    doc["load"] = loads
     doc["laneWait"] = {"seconds": round(lane_wait, 1), "split": {k: round(v, 1) for k, v in phases.items()}}
     doc["pass"] = selection["pass"]
     doc["selection"] = {"proofs": None if proofs is None else len(proofs), "battery": selection["battery"],
@@ -1216,15 +972,12 @@ def first_failure_line(detail, cause=None):
     return _excerpt.red_line(detail, cause)[:FIRST_LINE_MAX]
 
 
-def new_row(name, kind, commit, session, first_line, now, cause=None, platform=None, proof_pass="full", load=None):
+def new_row(name, kind, commit, session, first_line, now, cause=None, platform=None, proof_pass="full"):
     """A fresh open row. `pass` names what found it: `range` (a land's selection) or `full` (the whole battery, the
-    whole gate, or a baseline lane). A timeout row keeps the `load` of the pass that ran it (`load_line`): a timeout
-    can be the machine's, and its reader judges which from the row."""
+    whole gate, or a baseline lane)."""
     row = {"name": name, "kind": kind, "platform": platform or platform_name(), "commit": commit, "session": session,
            "firstLine": first_line, "firstSeen": now, "clearedAt": None, "clearedBy": None, "cause": cause,
            "pass": proof_pass}
-    if load:
-        row["load"] = load
     return row
 
 
@@ -1307,15 +1060,12 @@ def run_finalize(repo, run_id):
     present = tracked_proofs(repo, tip)
     rows, new_reds = [], set()
     reds = (rec or {}).get("red") or []
-    session = range_session(repo, range_start, tip) if reds else None
-    loads = (closed or {}).get("load") or {}
-    serial = adaptation.get(os.path.join(repo, ".claude"), "proof_serial") if reds else {}
+    session = range_sessions(repo, range_start, tip) if reds else None
     for red in reds:
         name, detail = red.get("proof"), red.get("detail")
         cause = red.get("cause")  # `timeout` or `crash`: a case that outran its bound
-        load = load_line(loads.get("serial" if name in (serial or {}) else "parallel")) if cause == "timeout" else None
         rows.append(new_row(name, "proof", None, session, first_failure_line(detail, cause), now, cause=cause,
-                            proof_pass=proof_pass, load=load))
+                            proof_pass=proof_pass))
         if cause is None:
             new_reds.add(name)
     if failed:
@@ -1364,17 +1114,16 @@ def print_rows(repo, session):
         return 2
     groups = {}
     for row in doc["rows"]:
-        if open_row(row) and (not session or row.get("session") == session):
+        if open_row(row) and (not session or names_session(row, session)):
             groups.setdefault(row.get("cause") or "unclassified", []).append(row)
     for line in next_steps([row for rows in groups.values() for row in rows]):
         print(line)
     for cause in sorted(groups):
         print("cause=%s" % cause)
         for row in groups[cause]:
-            print("  %s %s kind=%s pass=%s commit=%s session=%s %s%s" % (
+            print("  %s %s kind=%s pass=%s commit=%s session=%s %s" % (
                 row.get("name"), row.get("platform"), row.get("kind"), row.get("pass") or "full",
-                (row.get("commit") or "-")[:8], row.get("session") or "-", row.get("firstLine") or "",
-                " (%s)" % row["load"] if row.get("load") else ""))
+                (row.get("commit") or "-")[:8], row.get("session") or "-", row.get("firstLine") or ""))
     return 0
 
 
@@ -1460,7 +1209,7 @@ def build_parser():
     parser.add_argument("--dispatched", action="store_true",
                         help="close: a manual run, which proves the whole tree and owes the gate on any tree")
     parser.add_argument("--full", action="store_true",
-                        help="close: the nightly full pass, which proves the whole tree and leaves checkedTo to the land runs")
+                        help="close: the nightly full pass, which proves the whole tree and, finished, moves checkedTo to the tip")
     parser.add_argument("--cap-minutes", type=float, default=DEFAULT_CAP_MINUTES, help="the step's timeout-minutes")
     parser.add_argument("--rows", action="store_true", help="print the open rows of the local state ref")
     parser.add_argument("--session", help="with --rows, only this session's rows")
@@ -1529,7 +1278,7 @@ def main(argv=None):
     if (args.full or args.dispatched) and args.stage != "close":
         parser.error("--full and --dispatched are close flags")
     if args.full and args.dispatched:
-        parser.error("--full is the nightly pass, which owes no gate: pass one of --full and --dispatched")
+        parser.error("--full is the nightly pass and --dispatched a land run that forces the gate: pass one of them")
     if sum([bool(args.stage), args.rows, args.status]) != 1:
         parser.error("pass a stage (close, gate, finalize), --rows or --status")
     repo = repo_root(args.repo)

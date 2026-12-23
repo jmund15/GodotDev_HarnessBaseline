@@ -8,7 +8,6 @@ RESUME AT line or the final-stage receipt checks shows up as a failing case.
 
     python3 .claude/tests/test_session_end_check.py
 """
-import hashlib
 import json
 import importlib.util
 from pathlib import Path
@@ -19,6 +18,9 @@ import tempfile
 from contextlib import redirect_stdout
 from io import StringIO
 from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hook_call  # noqa: E402
 
 TOOL = os.environ.get('SESSION_CLOSE_MODULE', str(Path(__file__).resolve().parents[1] / 'tools/session_end_check.py'))
 spec = importlib.util.spec_from_file_location('session_end_check', TOOL)
@@ -62,45 +64,6 @@ def write_receipts(tmpdir, sid):
         (directory / (stem + '.json')).write_text(json.dumps(receipt))
 
 
-# The checker re-evaluates a false-predicate skip through `current_predicates`; a fixture's repo holds no
-# session, so every run binds that seam to the predicate values the case supplies (absent: still false).
-# A stem whose value is "raise" makes the seam raise. Each call's stems are appended to `calls`, if given.
-SEAM_LAUNCH = """
-import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location('session_end_check', sys.argv[1])
-checker = importlib.util.module_from_spec(spec)
-sys.modules['session_end_check'] = checker
-spec.loader.exec_module(checker)
-now, calls = json.loads(sys.argv[2]), sys.argv[3]
-def current_predicates(stems, repo, sid, transcript):
-    if calls:
-        with open(calls, 'a', encoding='utf-8') as fh:
-            fh.write(json.dumps(sorted(stems)) + '\\n')
-    if any(now.get(stem) == 'raise' for stem in stems):
-        raise RuntimeError('fixture evaluator failure')
-    return {stem: {'value': now.get(stem, False), 'predicate': 'fixture', 'basis': {}} for stem in stems}
-checker.current_predicates = current_predicates
-# The final stage's artifact checks read the repo and run tools; a fixture repo is no checkout, so the run binds
-# the session's changed paths and each check's answer to the case's PLANT_CHANGED and PLANT_CHECKS.
-import os
-plant = json.loads(os.environ.get('PLANT_CHECKS', '{}'))
-def run_check(argv, repo):
-    text = ' '.join(argv)
-    for key, (rc, out) in plant.items():
-        if key in text:
-            return rc, out
-    return 0, ''
-checker._run_check = run_check
-checker.artifact_changes = lambda repo, sid, transcript: (set(json.loads(os.environ.get('PLANT_CHANGED', '[]'))), None)
-# The two direct facts read the transcript and the repo's git state; a fixture has neither, so the run binds the
-# friction count now to PLANT_FRICTION and the newest gate input to PLANT_GATE_INPUT ([mtime, path]).
-checker.friction_rows_now = lambda transcript: int(os.environ.get('PLANT_FRICTION', '0'))
-checker.newest_gate_input = lambda repo, sid, transcript: (
-    tuple(json.loads(os.environ['PLANT_GATE_INPUT'])) if 'PLANT_GATE_INPUT' in os.environ else None)
-sys.argv = [sys.argv[1]] + sys.argv[4:]
-sys.exit(checker.main())
-"""
-
 def plant_commands(repo_root):
     """Ship each phase's command in `repo_root`: a mandatory phase binds only where its command ships. The
     session-audit case owns that one file's presence."""
@@ -111,16 +74,47 @@ def plant_commands(repo_root):
             command.write_text("# /" + stem + "\n", encoding="utf-8")
 
 
+def run_cli(args, env=None):
+    """The tool's `main` on `args`, in process: exit code and stdout, as one run of the CLI gives them."""
+    done = _hook_call.run_main(checker, args, env=env)
+    return done.returncode, done.stdout
+
+
 def run(args, now=None, calls=None, env=None):
+    """`run_cli` with the reads a fixture has no session, checkout or transcript behind bound to the case's values.
+    The checker re-evaluates a false-predicate skip through `current_predicates`: each stem reads `now`'s value
+    (absent: still false), "raise" makes it raise, and each call's stems are appended to `calls`. The final stage's
+    artifact checks read PLANT_CHANGED and PLANT_CHECKS, the two direct facts PLANT_FRICTION and PLANT_GATE_INPUT."""
     transcript = Path(args[args.index('--transcript') + 1])
     plant_commands(Path(args[args.index('--repo') + 1]) if '--repo' in args else transcript.parent)
     args += ['--session', transcript.stem,
              '--receipts', str(transcript.parent / (transcript.stem + '.receipts')),
              '--repo', str(transcript.parent)]
-    r = subprocess.run([sys.executable, '-B', "-X", "utf8", "-c", SEAM_LAUNCH, TOOL,
-                        json.dumps(now or {}), str(calls or '')] + args,
-                       capture_output=True, text=True, encoding="utf-8", timeout=60, env=env)
-    return r.returncode, r.stdout
+    values = now or {}
+
+    def current_predicates(stems, repo, sid, transcript):
+        if calls:
+            with open(calls, 'a', encoding='utf-8') as fh:
+                fh.write(json.dumps(sorted(stems)) + '\n')
+        if any(values.get(stem) == 'raise' for stem in stems):
+            raise RuntimeError('fixture evaluator failure')
+        return {stem: {'value': values.get(stem, False), 'predicate': 'fixture', 'basis': {}} for stem in stems}
+
+    def run_check(argv, repo):
+        text = ' '.join(argv)
+        for key, (rc, out) in json.loads(os.environ.get('PLANT_CHECKS', '{}')).items():
+            if key in text:
+                return rc, out
+        return 0, ''
+
+    with patch.multiple(
+            checker, current_predicates=current_predicates, _run_check=run_check,
+            artifact_changes=lambda repo, sid, transcript: (
+                set(json.loads(os.environ.get('PLANT_CHANGED', '[]'))), None),
+            friction_rows_now=lambda transcript: int(os.environ.get('PLANT_FRICTION', '0')),
+            newest_gate_input=lambda repo, sid, transcript: (
+                tuple(json.loads(os.environ['PLANT_GATE_INPUT'])) if 'PLANT_GATE_INPUT' in os.environ else None)):
+        return run_cli(args, env)
 
 
 def owner_env(**extra):
@@ -216,32 +210,6 @@ def main():
         check("--resume exits 0 when nothing is missing", rc == 0)
         check("--resume prints the none-branch sentence",
               "RESUME AT: none" in out and "receipts are current" in out)
-
-        # --- an earlier baseline pull left a path unproven: the close names it and fails -------------
-        left, record = Path(tmp, "pulled.py"), Path(tmp, ".claude", "logs", "baseline_pull_proof.json")
-        left.write_text("x = 1\n", encoding="utf-8")
-        record.parent.mkdir(parents=True, exist_ok=True)
-
-        def pulled(result):
-            digest = hashlib.sha256(left.read_bytes()).hexdigest()
-            record.write_text(json.dumps({"ts": 0, "paths": {"pulled.py": {"sha": digest, "result": result}}}),
-                              encoding="utf-8")
-        pulled("red")
-        rc, out = run(["--transcript", all_path])
-        check("the close fails while a pulled path's proof is still red", rc == 1
-              and "unresolved baseline pull" in out and "pulled.py" in out, detail=out[-400:])
-        rc, out = run(["--transcript", all_path, "--resume"])
-        check("--resume names the unresolved pull and still exits 0", rc == 0 and "pulled.py" in out, detail=out[-400:])
-        left.write_text("x = 2\n", encoding="utf-8")
-        rc, out = run(["--transcript", all_path])
-        check("a pulled path edited after its pull is not the pulled tree", rc == 0 and "unresolved baseline pull" not in out,
-              detail=out[-400:])
-        left.write_text("x = 1\n", encoding="utf-8")
-        pulled("green")
-        rc, out = run(["--transcript", all_path])
-        check("a green pulled path leaves the close clean", rc == 0 and "unresolved baseline pull" not in out,
-              detail=out[-400:])
-        record.unlink()
 
     sys.path.insert(0, os.path.dirname(TOOL))
     import session_end_check  # noqa: E402
@@ -425,11 +393,8 @@ def main():
         plant_commands(repo)
 
         def run_final():
-            r = subprocess.run([sys.executable, '-B', "-X", "utf8", TOOL, "--transcript", final_path,
-                                "--session", final_sid, "--receipts", str(receipts_dir), "--repo", repo,
-                                "--stage", "final"],
-                               capture_output=True, text=True, encoding="utf-8", timeout=60)
-            return r.returncode, r.stdout
+            return run_cli(["--transcript", final_path, "--session", final_sid, "--receipts", str(receipts_dir),
+                            "--repo", repo, "--stage", "final"])
         rc, out = run_final()
         check("final stage fails a completed commit_push while the branch is ahead of its upstream",
               rc == 1 and "[unpushed]" in line_with(out, "commit_push"), detail=out[-500:])
@@ -469,17 +434,15 @@ def main():
         r = subprocess.run([sys.executable, '-B', "-X", "utf8", TOOL, "--transcript", final_path,
                             "--session", final_sid, "--receipts", str(receipts_dir), "--repo", replay_repo,
                             "--stage", "final"],
-                           capture_output=True, text=True, encoding="utf-8", timeout=60)
+                           capture_output=True, text=True, encoding="utf-8")
         check("...and passes when the upstream carries every local commit as a replayed patch",
               r.returncode == 0 and "[completed]" in line_with(r.stdout, "commit_push"), detail=r.stdout[-500:])
         Path(replay_repo, "a.txt").write_text("3")
         git(replay_repo, "commit", "-q", "-am", "three")
-        r = subprocess.run([sys.executable, '-B', "-X", "utf8", TOOL, "--transcript", final_path,
-                            "--session", final_sid, "--receipts", str(receipts_dir), "--repo", replay_repo,
-                            "--stage", "final"],
-                           capture_output=True, text=True, encoding="utf-8", timeout=60)
+        rc, out = run_cli(["--transcript", final_path, "--session", final_sid, "--receipts", str(receipts_dir),
+                           "--repo", replay_repo, "--stage", "final"])
         check("...but not when one local change has no replay upstream",
-              r.returncode == 1 and "[unpushed]" in line_with(r.stdout, "commit_push"), detail=r.stdout[-500:])
+              rc == 1 and "[unpushed]" in line_with(out, "commit_push"), detail=out[-500:])
         # Phase 7a defers the push when it would publish another session's commits: a skipped commit_push
         # stands only while the unpushed range holds a commit whose Claude-Session trailer is not this session's.
         own, peer = "https://claude.ai/code/session_OWN", "https://claude.ai/code/session_PEER"

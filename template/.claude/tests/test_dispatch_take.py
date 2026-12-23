@@ -81,6 +81,11 @@ def put(root, rel, text):
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
+def end(record, code):
+    """The end the launcher journals beside a record."""
+    Path(str(record) + ".journal.jsonl").write_text('{"event": "ended", "code": %s}\n' % code, encoding="utf-8")
+
+
 def take(out, *args, env=None):
     """`dispatch_result.py take` in process, as the completed-process stand-in for the spawned CLI."""
     done = run_main(dispatch_result, ["take", str(out), *args], env=env)
@@ -152,7 +157,7 @@ class Take(unittest.TestCase):
         Path(str(record) + ".out").write_text(stream, encoding="utf-8")
         Path(str(record) + ".pid").write_text("1", encoding="utf-8")
         if ended:
-            Path(str(record) + ".exit").write_text(code, encoding="utf-8")
+            end(record, code)
         if workdir:
             inv = self.out / "fanout-1.inventory.json"
             jobs = json.loads(inv.read_text(encoding="utf-8"))["jobs"] if inv.is_file() else []
@@ -230,15 +235,28 @@ class Take(unittest.TestCase):
         _, out, _ = self.run_take()
         self.assertIn("RUNNING 1: peer", out)
         self.assertIn("WATCHER NOT ARMED", out)
-        self.assertIn("watch_records.py --session --wake --await-launch", out)
+        self.assertIn("watch_records.py --session --wake", out)
 
-    def test_a_live_session_watcher_is_reported_armed(self):
+    def test_a_live_wait_on_the_running_peer_is_reported_armed(self):
         sys.path.insert(0, str(TOOLS))
-        import watch_records
+        import job_state
+        self.plant_job("peer", ended=False)
+        out_dir = self.out
         state = self.tmp / "state"
         state.mkdir()
         (state / "takeproo.json").write_text(json.dumps({"sidecar_watchers": [
-            {"process": watch_records.process_line(), "records": [], "session": True}]}), encoding="utf-8")
+            {"process": job_state.process_line(), "records": [],
+             "waits": {"dir": str(out_dir), "labels": ["peer"]}}]}), encoding="utf-8")
+        _, out, _ = self.run_take()
+        self.assertIn("WATCHER armed", out)
+
+    def test_a_live_session_watcher_is_reported_armed(self):
+        sys.path.insert(0, str(TOOLS))
+        import job_state
+        state = self.tmp / "state"
+        state.mkdir()
+        (state / "takeproo.json").write_text(json.dumps({"sidecar_watchers": [
+            {"process": job_state.process_line(), "records": [], "session": True}]}), encoding="utf-8")
         self.plant_job("peer", ended=False)
         _, out, _ = self.run_take()
         self.assertIn("WATCHER armed", out)
@@ -248,12 +266,13 @@ class Take(unittest.TestCase):
         _, out, _ = self.run_take()
         self.assertIn("WATCHER not needed", out)
 
-    def test_retire_waits_for_the_landing_then_asks_the_delete_guard(self):
+    def test_retire_waits_for_the_landing_then_asks_the_loss_floor(self):
+        """A clean linked worktree whose commits landed loses nothing to `rm -rf`, so the floor's verdict retires it."""
         _, before, _ = self.run_take()
         self.assertIn("RETIRE not yet: 2 commit(s) are not on main", before)
         self.land(*self.shas)
         _, after, _ = self.run_take()
-        self.assertRegex(after, r"RETIRE .*blocked")
+        self.assertRegex(after, r"RETIRE .*retired: safe to delete")
         self.assertNotIn("CHERRY-PICK", after)
 
     def test_no_ready_cherry_pick_or_rate_command_is_printed(self):
@@ -270,7 +289,7 @@ class Take(unittest.TestCase):
         code, _, err = self.run_take()
         self.assertEqual(code, 2, "attempt 2 still runs, so the job has not ended")
         self.assertIn("not ended", err)
-        Path(str(self.out / "job.attempt2.record.json") + ".exit").write_text("0", encoding="utf-8")
+        end(self.out / "job.attempt2.record.json", 0)
         _, out, _ = self.run_take()
         self.assertIn("Done: the gate is fixed.", out)
         self.assertIn("exit=0", out)
@@ -280,13 +299,13 @@ class Take(unittest.TestCase):
         self.plant_job("peer", ended=True, attempt=2)
         _, out, _ = self.run_take()
         self.assertIn("WATCHER not needed", out, "a superseded attempt with no exit file is not a running peer")
-        os.remove(str(self.out / "peer.attempt2.record.json.exit"))
+        os.remove(str(self.out / "peer.attempt2.record.json.journal.jsonl"))
         _, out, _ = self.run_take()
         self.assertIn("RUNNING 1: peer", out)
 
     def test_unended_job_is_refused(self):
         self.plant_job("job", ended=False)
-        os.remove(str(self.out / "job.record.json.exit"))
+        os.remove(str(self.out / "job.record.json.journal.jsonl"))
         code, _, err = self.run_take()
         self.assertEqual(code, 2)
         self.assertIn("not ended", err)
@@ -333,26 +352,6 @@ class Take(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("the marker was retired", out.split("REPORT", 1)[1])
         self.assertNotIn("Still reading", out)
-
-
-class WakeLine(unittest.TestCase):
-    def test_an_author_job_wake_names_the_take_call(self):
-        tmp = Path(tempfile.mkdtemp(prefix="dispatch_take_wake_"))
-        try:
-            record = tmp / "job.record.json"
-            record.write_text(json.dumps({"label": "job"}), encoding="utf-8")
-            Path(str(record) + ".exit").write_text("0", encoding="utf-8")
-            (tmp / "fanout-1.inventory.json").write_text(json.dumps({"jobs": [
-                {"label": "job", "workdir": str(tmp / "wt")}, {"label": "scout"}]}), encoding="utf-8")
-            import wake_digest
-            lines = wake_digest.sidecar_lines("job", str(record), str(tmp))
-            self.assertTrue(any(l.strip().startswith("take: python3 .claude/tools/dispatch_result.py take ")
-                                and "--label job" in l for l in lines), lines)
-            scout = tmp / "scout.record.json"
-            scout.write_text(json.dumps({"label": "scout"}), encoding="utf-8")
-            self.assertFalse(any("take:" in l for l in wake_digest.sidecar_lines("scout", str(scout), str(tmp))))
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

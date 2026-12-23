@@ -3,10 +3,10 @@
 """
 Hook: PostToolUse dispatcher for the read/search tool family.
 
-One settings entry runs these sub-hooks in order:
+One settings entry runs these sub-hooks in order, behind the message a dispatched job is owed
+(`_hook_parts.job_messages`):
   1. model_ladder_gate.mark_loaded — compaction-scoped marker after a full exact-path ladder Read
-  2. runaway_scan_reaper.check — throttled orphaned-search reaper, one line per reaped pid; run
-     only for tools outside the standalone reaper entry's matcher (LSP and mcp__* are inside it)
+  2. runaway_scan_reaper.check — throttled orphaned-search reaper, one line per reaped pid
   2b. reach_carry.process — the reference units an earlier event had no room for, delivered ahead of this Read's own
   3. skill_load_marker.process — a full SKILL.md Read records that skill as loaded and injects its companion units,
      within what `HOOK_TEXT_CAP` leaves after the contexts above it (`_hook_parts.merged_size`)
@@ -30,24 +30,14 @@ The sub-hooks keep their own `main()` for standalone proofs.
 
 import json
 import os
-import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import model_ladder_gate
 from _claude_scope import harness_tail
-from _hook_parts import join_contexts, merged_size
+from _hook_parts import job_messages, join_contexts, merged_size
 from _hook_state import _agent_suffix, fire_once_since_compaction, skill_in_context
-
-# The matcher of the standalone runaway_scan_reaper entry in settings.base.json. A tool it covers
-# is reaped there, so this dispatcher reaping it again would run the scan twice per call.
-_STANDALONE_REAPER = re.compile(r"^(?:Agent|Workflow|TaskStop|TaskOutput|Skill|ToolSearch|LSP|NotebookEdit|mcp__.*)$")
-
-
-def runs_reaper(tool_name):
-    return not _STANDALONE_REAPER.match(tool_name or "")
-
 
 def harness_read_notice(input_data, delivered=()):
     """One line at the first Read of a harness-edit-governed file in a window where `instruction_quality` is
@@ -74,8 +64,7 @@ def harness_read_notice(input_data, delivered=()):
     if not fire_once_since_compaction(session_id, "harness_read_notice" + _agent_suffix(agent_id)):
         return ""
     decl = harness_edit_skill_reminder.class_reference(path)
-    return harness_edit_skill_reminder.advance_notice(path, reference_delivered=bool(decl) and decl.path in delivered,
-                                                      session_id=session_id, agent_id=agent_id or "")
+    return harness_edit_skill_reminder.advance_notice(path, reference_delivered=bool(decl) and decl.path in delivered)
 
 
 def read_reach(input_data, size):
@@ -126,7 +115,7 @@ def main() -> None:
     except (json.JSONDecodeError, ValueError):
         sys.exit(0)
 
-    contexts, lost = [], []  # the members' `(name, context)` pairs and the fault lines they returned as data
+    contexts, lost = job_messages(input_data), []  # `(name, context)` pairs and the fault lines returned as data
 
     # 1. A successful full Read arms one model-ladder dispatch selection.
     try:
@@ -134,15 +123,14 @@ def main() -> None:
     except Exception:
         pass
 
-    # 2. Runaway-scan reaper (throttled), for the tools the standalone reaper entry does not cover.
-    if runs_reaper(input_data.get("tool_name")):
-        try:
-            import runaway_scan_reaper
-            lines = runaway_scan_reaper.check(input_data)
-            if lines:
-                contexts.append(("runaway_scan_reaper", "\n".join(lines)))
-        except Exception:
-            pass
+    # 2. Runaway-scan reaper (throttled).
+    try:
+        import runaway_scan_reaper
+        lines = runaway_scan_reaper.check(input_data)
+        if lines:
+            contexts.append(("runaway_scan_reaper", "\n".join(lines)))
+    except Exception:
+        pass
 
     # 2b. The units an earlier event had no room for come before this Read's own (`reach_carry`: one value per event).
     try:

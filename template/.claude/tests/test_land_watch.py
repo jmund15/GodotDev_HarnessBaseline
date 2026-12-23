@@ -25,6 +25,11 @@ import land_watch
 real_catch_up = land_watch.catch_up
 catch_calls = []
 land_watch.catch_up = lambda *a: (catch_calls.append(a), 'CATCH-UP planted')[1]
+# The workflow this project declares as its main check, planted so no case reads the live adaptation.
+declared = {'main_check': 'main_check.yml'}
+_live_get = land_watch.adaptation.get
+land_watch.adaptation.get = lambda claude_dir, key, *a, **kw: (
+    declared[key] if key in declared else _live_get(claude_dir, key, *a, **kw))
 
 LOST =[{"conclusion": "failure", "name": "land", "steps": []}]
 CHECKOUT_FAILED = [{"conclusion": "failure", "name": "land", "steps": [
@@ -52,7 +57,7 @@ def check(name, ok):
 
 
 LAND_TOOL = os.path.normpath(os.path.join(_TESTS_DIR, '..', 'tools', 'land_watch.py'))
-_cli = __import__('subprocess').run([sys.executable, LAND_TOOL, '--help'], capture_output=True, text=True, timeout=60)
+_cli = __import__('subprocess').run([sys.executable, LAND_TOOL, '--help'], capture_output=True, text=True)
 check('the CLI imports and prints its usage from its command line',
       _cli.returncode == 0 and 'usage' in _cli.stdout.lower())
 
@@ -102,7 +107,13 @@ def run_watch(result_line, conclusion='success'):
 
 
 rc, out, _ = run_watch('green sha=%s branch=land/t1 landed=%s' % (PUSHED, REBASED))
-check('watch prints the landed= sha as its LANDED line', rc == 0 and out.splitlines()[-2] == 'LANDED ' + REBASED)
+check('watch prints the landed= sha as its LANDED line', rc == 0 and out.splitlines()[-3] == 'LANDED ' + REBASED)
+check('a land closes on the main check it still owes, by the landed sha and the command that reads its verdict',
+      out.splitlines()[-1].startswith('MAIN CHECK PENDING') and 'main-check --sha ' + REBASED in out.splitlines()[-1])
+declared['main_check'] = ''
+rc, out, _ = run_watch('green sha=%s branch=land/t1 landed=%s' % (PUSHED, REBASED))
+check('a project with no main check is told of none', rc == 0 and 'MAIN CHECK' not in out)
+declared['main_check'] = 'main_check.yml'
 FIXTURE_LOG = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures',
                                 'land_close_log_excerpt.txt'), encoding='utf-8').read()  # cut from run 42795583929
 TIME_LINE = ('land	Land	2026-11-10T10:58:17.5555200Z   harness_tests: close time: pool 2156.0s; '
@@ -344,7 +355,7 @@ check('a failed list read is not a NO RUN', 'NO RUN' not in out and rc == 2)
 
 rc, out, _ = run_watch('green sha=%s branch=land/t1 landed=%s' % (PUSHED, REBASED))
 check('LANDED runs the catch-up and prints its line after LANDED',
-      catch_calls and out.splitlines()[-2:] == ['LANDED ' + REBASED, 'CATCH-UP planted'])
+      catch_calls and out.splitlines()[-3:-1] == ['LANDED ' + REBASED, 'CATCH-UP planted'])
 del catch_calls[:]
 run_watch('', conclusion='cancelled')
 check('CANCELLED never runs the catch-up: the commits are not upstream yet', not catch_calls)
@@ -397,7 +408,7 @@ def run_watch_in_progress(polls=3):
 rc, out = run_watch_in_progress()
 check('a close line the old runner log holds prints no LIVE line while the run runs', 'LIVE' not in out)
 check('... and the verdict lines stay: LANDED, then the catch-up line',
-      rc == 0 and out.splitlines()[-2:] == ['LANDED ' + PUSHED, 'CATCH-UP planted'])
+      rc == 0 and out.splitlines()[-3:-1] == ['LANDED ' + PUSHED, 'CATCH-UP planted'])
 check('the live reader and the close-fact reader are gone from land_watch',
       not any(hasattr(land_watch, name) for name in ('LiveClose', 'live_close', 'close_log_path', 'close_facts_of',
                                                      'pre_existing_of', 'LIVE_POLL_S')))
@@ -701,6 +712,11 @@ def mc_a_linux_row_names_the_lane_step_off_linux_and_the_rerun_on_linux():
         and 'harness_tests.py --proofs-for' in on_linux and 'under `wsl`' not in on_linux
 
 
+def mc_a_red_in_a_range_two_sessions_share_is_red_for_each():
+    line, code = mc_verdict(mc_doc(rows=[mc_row('test_a.py', session='other ' + MC_SESSION)]))
+    return code == 1 and line.startswith('MAIN CHECK red') and 'test_a.py' in line and 'other open row' not in line
+
+
 def mc_red_names_the_rerun_and_green_does_not():
     red, _ = mc_verdict(mc_doc(rows=[mc_row('test_a.py')]))
     green, _ = mc_verdict(mc_doc(outcome='green'))
@@ -713,6 +729,13 @@ def mc_red_naming_only_other_sessions_exits_0():
     return code == 0 and line.splitlines()[0].startswith('MAIN CHECK green') and mc_other_rows(line, 2) \
         and 'test_b.py' not in line and 'test_lane.py' not in line \
         and 'harness_tests.py --proofs-for' not in line and 'under `wsl`' not in line
+
+
+def mc_a_sha_that_names_no_session_is_never_green_over_open_rows():
+    """No row can match a commit without a session, so with rows open the verdict cannot say they are not its own."""
+    verdict = lambda rows: land_watch.main_check_verdict('a' * 40, mc_doc(rows=rows), lambda sha, tip: True, None)
+    line, code = verdict([mc_row('test_a.py')])
+    return code == 1 and 'green' not in line and mc_other_rows(line, 1) and verdict([])[1] == 0
 
 
 MC_MAIN = 'd' * 40
@@ -750,10 +773,13 @@ CASES = [
      mc_a_linux_row_names_the_lane_step_off_linux_and_the_rerun_on_linux),
     ('main-check: a red line names the runner rerun of each red proof; a green line does not',
      mc_red_names_the_rerun_and_green_does_not),
+    ("a red in a range two sessions landed is red for each of them", mc_a_red_in_a_range_two_sessions_share_is_red_for_each),
     ('main-check: a live later run keeps the finished verdict for the covered sha',
      mc_a_live_later_run_keeps_the_finished_verdict),
     ('main-check: a sha main does not hold exits 2 at once, naming the landed sha to pass',
      mc_a_sha_main_does_not_hold_exits_2_naming_the_landed_sha),
+    ('main-check: a sha that names no session is never green while rows are open',
+     mc_a_sha_that_names_no_session_is_never_green_over_open_rows),
     ('main-check: a landed sha no finished check covers yet keeps waiting', mc_a_landed_sha_the_check_has_not_reached_waits),
     ('behind with no local commits: fast-forwards and keeps an unrelated dirty file', moves_behind_keeping_dirty),
     ('diverged, every local commit upstream by patch: keep-resets onto origin, keeping uncommitted edits',

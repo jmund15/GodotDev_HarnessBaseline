@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 import uuid
 
 import _pwsh_drive
@@ -53,8 +54,7 @@ def main(tmp):
                                        f"want {bounds}: rc={rc} {out!r}"))
     batch.run(tmp, TOOL)
     wait_run_lock(tmp)
-    machine_lane(tmp)
-    broker_exit(tmp)
+    no_machine_lane(tmp)
 
 
 HOLDER = """param([string] $Name, [string] $Own, [string] $Backend, [string] $Tool)
@@ -198,50 +198,36 @@ def isolation(tmp, batch):
     batch.add("'R=' + (Get-RuntimeSlotRecordDir)", record_dir, {"TEMP": temp, "TMPDIR": temp})
 
 
-def machine_lane(tmp):
-    """A runtime lane takes a local-work lane from the common pool before its runtime slots, and spends a parent's loan."""
-    sys.path.insert(0, os.path.join(REPO, ".claude", "tools"))
+def no_machine_lane(tmp):
+    """An engine run takes no machine lane: it starts while a wide take waits at the head of the pool's queue."""
+    tools = os.path.join(REPO, ".claude", "tools")
+    sys.path.insert(0, tools)
     import machine_slots
     pool = os.path.join(tmp, "pool")
-    env = {"HARNESS_SLOT_DIR": pool, "HARNESS_MACHINE_SLOTS": "1", "HARNESS_SLOT_BUDGET": ""}
+    env = {"HARNESS_SLOT_DIR": pool, "HARNESS_MACHINE_SLOTS": "2", "HARNESS_SLOT_BUDGET": ""}
     body = ("$l = Enter-RunLocks -Repo '%s' -Runtime -SlotCount 2 -SlotNames @('mp-%s-a','mp-%s-b') "
-            "-CheckoutLockName 'mp-%s-ck' -RecordDir '%s' -TimeoutMs 1500; ('R=' + $l.Acquired + ':' + $l.Blocker); Exit-RunLocks $l"
+            "-CheckoutLockName 'mp-%s-ck' -RecordDir '%s' -TimeoutMs 3000; ('R=' + $l.Acquired + ':' + $l.Blocker); Exit-RunLocks $l"
             % (REPO, os.getpid(), os.getpid(), os.getpid(), os.path.join(tmp, "records")))
-    old = {name: os.environ.get(name) for name in env}
-    os.environ.update({"HARNESS_SLOT_DIR": pool, "HARNESS_MACHINE_SLOTS": "1"})
-    os.environ.pop("HARNESS_SLOT_BUDGET", None)
-    held = machine_slots.take(True)
-    # The lane gets what the checkout stage leaves of -TimeoutMs: a slow host spends most of a short budget there,
-    # which leaves the lane too little to pass the notice bound.
-    notice = "$script:LockWaitNoticeMs = 100; "
+    held = machine_slots.take(folder=pool, width=2, inherit=False)
+    child_env = {k: v for k, v in os.environ.items() if k not in ("HARNESS_SLOT_BUDGET", "HARNESS_MACHINE_ROOT")}
+    child_env.update(HARNESS_SLOT_DIR=pool, HARNESS_MACHINE_SLOTS="2")
+    wide = subprocess.Popen([sys.executable, os.path.join(tools, "machine_slots.py"), "run", "--count", "every", "--",
+                             sys.executable, "-c", "pass"], env=child_env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        rc, out, err = drive(notice + body, tmp, env)
-        check("a runtime lane waits behind a full common pool and names it", rc == 0 and "R=False:machine-slots" in out, f"rc={rc} {out!r} {err[-200:]!r}")
-        # A tailed log otherwise shows the last phase line (module load) for the whole lock queue.
-        check("a lane wait past the notice bound prints one line naming the lane stage",
-              out.count("LOCKWAIT stage=lane") == 1 and "stage=checkout" not in out, f"{out!r}")
-        rc, out, err = drive(notice + body, tmp, {**env, "HARNESS_SLOT_BUDGET": "1"})
-        check("a runtime lane under a parent's loan takes no second pool lane", rc == 0 and "R=True:" in out, f"rc={rc} {out!r} {err[-200:]!r}")
-        check("a lease taken inside the notice bound prints no wait line", "LOCKWAIT" not in out, f"{out!r}")
+        queue = os.path.join(pool, "queue")
+        while not (os.path.isdir(queue) and any(n.endswith(".lock") for n in os.listdir(queue))):
+            if wide.poll() is not None:
+                break
+            time.sleep(.05)
+        check("the wide take waits at the head of the queue", wide.poll() is None, f"rc={wide.poll()}")
+        rc, out, err = drive(body, tmp, env)
+        check("an engine run starts at once while a wide take waits", rc == 0 and "R=True:" in out and "LOCKWAIT" not in out,
+              f"rc={rc} {out!r} {err[-200:]!r}")
     finally:
         machine_slots.release_all(held)
-        for name, value in old.items():
-            os.environ.pop(name, None) if value is None else os.environ.__setitem__(name, value)
-    lease_rows(tmp, pool)
-
-
-def broker_exit(tmp):
-    """A broker that dies with no output reports its exit code, so a killed broker and a crash read apart."""
-    import re
-    for code in (7, 143):
-        script = os.path.join(tmp, "dead_broker_%d.py" % code)
-        with open(script, "w", encoding="utf-8", newline="\n") as f:
-            f.write("import sys\nsys.exit(%d)\n" % code)
-        body = "try { Enter-MachineWorkLease -TimeoutMs 2000 | Out-Null; 'NOERR' } catch { 'MSG=' + $_.Exception.Message }"
-        rc, out, err = drive(body, tmp, {"HARNESS_SLOT_SCRIPT": script, "HARNESS_SLOT_BUDGET": ""})
-        check("a broker that exits %d with no output names that exit code" % code,
-              rc == 0 and "broker failed" in out and re.search(r"(?<!\d)%d(?!\d)" % code, out) is not None,
-              f"rc={rc} {out!r} {err[-200:]!r}")
+        wide.wait()
+    lease_rows(tmp)
 
 
 def read_rows(path):
@@ -252,22 +238,17 @@ def read_rows(path):
         return []
 
 
-def lease_rows(tmp, pool):
-    """machine_lane's two leases in the history: the one that gave up at the lane, and the loaned one, take to release."""
+def lease_rows(tmp):
+    """The engine run's lease in the history, take to release."""
     rows = read_rows(os.path.join(tmp, "records", "leases.jsonl"))
     shape = [(r.get("event"), r.get("ended")) for r in rows]
-    check("a lease that gives up at the lane writes one end row; a held lease writes take, then end",
-          shape == [("end", "timeout:lane"), ("take", None), ("end", "released")], f"{shape!r}")
-    if len(rows) == 3:
-        gave_up, take, end = rows
+    check("a held lease writes take, then end", shape == [("take", None), ("end", "released")], f"{shape!r}")
+    if len(rows) == 2:
+        take, end = rows
         check("the held lease's rows share an id and name its checkout lock and slot",
               take["id"] == end["id"] and take["checkoutLock"] == "mp-%s-ck" % os.getpid() and take["got"]["slots"] == [1]
-              and take["ask"]["runtime"] == "one" and take["ask"]["of"] == 2, f"{take!r} {end!r}")
-        check("the lease that gave up records where its wait went", gave_up["wait"]["lane"] >= 0.2 and gave_up["wait"]["checkout"] >= 0,
-              f"{gave_up!r}")
-    lanes = read_rows(os.path.join(pool, "leases.jsonl"))
-    check("the brokered lane that missed its deadline is in the pool history, named for the run it waited for",
-          any(r.get("ended") == "deadline" and str(r.get("command", "")).startswith("RuntimeSlots") for r in lanes), f"{lanes!r}")
+              and take["ask"]["runtime"] == "one" and take["ask"]["of"] == 2 and set(take["wait"]) == {"checkout", "runtime"},
+              f"{take!r} {end!r}")
 
 
 if __name__ == "__main__":

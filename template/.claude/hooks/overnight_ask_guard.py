@@ -5,8 +5,9 @@ Homes: commands/overnight.md §Step 2 (the guard); commands/overnight_review.md 
 and --archive-closed, which read Close docs and never touch markers). State is active-<session-id>.json under
 .claude/scratch/overnight; legacy anonymous active.json is never claimed.
 Only the owner typing `/overnight off` or running `/overnight_review`
-ends the run: a UserPromptSubmit whose owner text holds either (prompt_dispatch CHAIN member) removes
-the marker; any other owner text keeps it and prints a one-line reminder. The marker has no expiry: its age
+ends the run: a UserPromptSubmit whose owner text, pasted blocks left out, starts a line with either or
+carries it as the client's `<command-name>` tag (prompt_dispatch CHAIN member) removes the marker; any
+other owner text, a mention included, keeps it and prints a one-line reminder. The marker has no expiry: its age
 is no sign the owner is back. The model has no disarm command, so work
 after the Close doc (a /session_end the goal names) stays unattended.
 Ending a run writes ended-<session-id>.json with the Q numbers then open in this session's Close doc, and the
@@ -37,7 +38,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import adaptation  # noqa: E402
 from _checkout_root import main_checkout_root as checkout_root  # noqa: E402
 from _hook_state import replace_path, update_json_locked, write_json_atomic
-from _owner_text import ENVELOPE_RE, LEADING_INJECTION_RE
+from _owner_text import ENVELOPE_RE, LEADING_INJECTION_RE, strip_pasted
 
 ENDED_RECORD_HOURS = 16
 _ALLOWED_HEADINGS = {"Outcome", "Decisions made", "Decisions for you", "Left undone"}
@@ -52,8 +53,9 @@ _Q_ROW = re.compile(
 _EVIDENCE = re.compile(r"^Evidence: (\{.*\})\s*$")
 _NEXT_SESSION = re.compile(r"^(?:- )?Next session: .+ · .+$", re.MULTILINE)
 _NOT_OWNER = re.compile(r"<(?:cross-session-message|task-notification|agent-message)\b", re.I)
-_OFF = re.compile(r"/overnight(?:\s+|</command-name>\s*<command-args>\s*)(?:--?)?off\b", re.I)
-_REVIEW = re.compile(r"/overnight_review\b", re.I)
+_OFF = re.compile(r"(?:^[ \t]*/overnight[ \t]+|<command-name>/overnight</command-name>\s*<command-args>\s*)"
+                  r"(?:--?)?off\b", re.I | re.M)
+_REVIEW = re.compile(r"(?:^[ \t]*|<command-name>)/overnight_review\b", re.I | re.M)
 _RESUME = re.compile(
     r"^(?:/overnight\s*|"
     r"(?:<command-message>overnight</command-message>\s*)?"
@@ -145,37 +147,20 @@ def _labels(numbers):
     return ", ".join(f"Q{number}" for number in numbers)
 
 
-_LEFT_UNDONE_ROW = re.compile(r"^- .+ — blocked by Q(?P<number>\d+) — worklog: (?P<title>.+?)\s*$")
+_LEFT_UNDONE_ROW = re.compile(r"^- .+ — blocked by Q(?P<number>\d+)\b")
 
 
-def _validate_left_undone(text, q_numbers, root):
-    """Each Left undone row names a Q row of this doc and an item in the worklog titles mirror or the cloud pending queue."""
+def _validate_left_undone(text, q_numbers):
+    """Each Left undone row names the Q row of this doc that blocks it; /overnight_review carries it out."""
     section = re.search(r"^## Left undone\s*$(?P<body>.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
-    rows = [line for line in section.group("body").splitlines() if line.startswith("- ")] if section else []
-    rows = [row for row in rows if row.strip() != "- None."]
-    if not rows:
-        return
-    try:
-        mirror = Path(root, ".claude", "worklog-titles.md").read_text(encoding="utf-8")
-    except OSError:
-        mirror = ""
-    # A Ledger line ends in its `[after: <condition>]`; the title is the text before it.
-    titles = {re.sub(r"\s*\[after: [^\]]*\]$", "", line.rsplit(" · ", 1)[-1].strip())
-              for line in mirror.splitlines() if line.startswith("- ")}
-    # On cloud the vault is absent: `/worklog add` queues the item here for a local replay (worklog_cloud.md).
-    try:
-        pending = Path(root, ".claude", "worklog-pending.md").read_text(encoding="utf-8")
-    except OSError:
-        pending = ""
-    titles |= {m.group(1) for m in re.finditer(r"^- ADD \w+: (.+?) \([^()]*\)\s*$", pending, re.MULTILINE)}
-    for row in rows:
+    for row in section.group("body").splitlines() if section else []:
+        if not row.startswith("- ") or row.strip() == "- None.":
+            continue
         match = _LEFT_UNDONE_ROW.match(row)
-        if not match or int(match.group("number")) not in q_numbers or match.group("title") not in titles:
+        if not match or int(match.group("number")) not in q_numbers:
             raise ValueError(
-                "Each Left undone row reads '- <work> — blocked by Q<n> — worklog: <title>': Q<n> is a Q row "
-                "of this doc and <title> an item in .claude/worklog-titles.md, or an ADD queued in "
-                ".claude/worklog-pending.md on a cloud session (overnight.md §Step 4). "
-                f"Failing row: {row}")
+                "Each Left undone row reads '- <work> — blocked by Q<n>', Q<n> a Q row of this doc "
+                f"(overnight.md §Step 4). Failing row: {row}")
 
 
 def validate_close(path, root=None):
@@ -228,7 +213,7 @@ def validate_close(path, root=None):
     if numbers and not (outcome and _NEXT_SESSION.search(outcome.group("body"))):
         raise ValueError("A Close doc with a Q row needs 'Next session: <currency> · <model>' in ## Outcome "
                          "(overnight.md §Step 4).")
-    _validate_left_undone(text, set(numbers), root or _root())
+    _validate_left_undone(text, set(numbers))
     print(f"VALIDATED {target}{note}")
 
 
@@ -422,10 +407,6 @@ def _owner_body(text):
     return body
 
 
-def is_owner_prompt(text):
-    return _owner_body(text) is not None
-
-
 def _context(message):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                              "additionalContext": f"[overnight] {message}"}}))
@@ -465,8 +446,9 @@ def owner_return(payload):
     if owned_state(root, sid) is None:
         _remind_open(root, sid)
         return
-    off = _OFF.search(body)
-    if off or _REVIEW.search(body):
+    typed = strip_pasted(body)
+    off = _OFF.search(typed)
+    if off or _REVIEW.search(typed):
         ended_by = "/overnight off" if off else "/overnight_review"
         os.unlink(marker_path(root, sid))
         try:

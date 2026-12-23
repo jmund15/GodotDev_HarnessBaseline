@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Launch admission on memory headroom — one owner for the sidecar launchers
-(scripts/lib/sidecar_common.sh sc_check_launch_memory) and any caller that supervises its own hold.
+(tools/launch_checks.py) and any caller that supervises its own hold.
 
 `check` samples once and refuses at once: a sidecar launch has no supervisor reading its `.err`, so
 a launch held in `wait` sat silent (2026-09-30: nine seats held 40-85 min). `wait` blocks until
@@ -12,36 +12,16 @@ configuration error, never a fake healthy sample.
 Samples GetPerformanceInfo on Windows and /proc/meminfo on Linux; `read_linux_snapshot` states how
 each Linux field answers the floor it serves.
 
-    check --label <label> [--brief F --shape S]   exit 0 = proceed; 3 = refused (one REFUSED line); 2 = invalid configuration
-    wait --label <label> [--brief F --shape S]    exit 0 = proceed; 2 = invalid configuration
+    check --label <label>   exit 0 = proceed; 3 = refused (one REFUSED line); 2 = invalid configuration
+    wait --label <label>    exit 0 = proceed; 2 = invalid configuration
 
-The floors follow the job, never a field the dispatcher fills in. `--brief <file> --shape <shape>`
-(read from the launcher's own `-f`/`-G`) lets `classify_job` read the brief's declared operations:
+Every job meets the same floor on both readings: the largest measured job plus a 1 GiB margin. That peak is
+4.85 GiB of private bytes, the largest of 12 live sidecar trees (claude -p with its tool and test processes,
+sampled every 5 s). Private bytes count against commit, so one number serves both. A job tree measured above
+it raises the floor.
 
-    light   `--builtins` (the launcher's resolved built-ins) holds no Bash or PowerShell, so no test
-            tree can start, whatever the kind; or kind author/reviewer/scout and the brief matches
-            none of the project's `heavy_operations` (`adaptation.json` regexes; a project with no list
-            keeps every job heavy): commit 6.5 GiB, physical 3.25 GiB free
-    heavy   everything else, including a missing, unreadable or empty brief and any other shape:
-            commit 12 GiB, physical 6 GiB free (the floors before classes existed)
-
-Basis (a floor is its class's peak plus a 1 GiB margin, the margin the old floor used):
-- heavy peak 4.85 GiB: the largest of 12 live sidecar trees (claude -p plus its tool and test processes,
-  private bytes, sampled every 5 s). An e2e job fits it: its test tree measured 0.65 GiB for the
-  backend plus 1.94 GiB for one Playwright worker (working set), 2.6 GiB, on top of
-  claude -p.
-- light peak 2.25 GiB is DERIVED, not sampled: 4.85 minus that 2.6 GiB test tree. No direct sample of a
-  no-test job was taken. A sample of a
-  no-test author or review job above 2.25 GiB private bytes reverses the light floor.
-- commit floor is twice the physical floor in both classes. No commit charge was measured per class:
-  the old 12 / 6 ratio is kept, so a measured commit peak per class replaces it.
-The patterns are read from `<root>/.claude/skills/project_subsystems/adaptation.json`, `<root>` being
-`CLAUDE_PROJECT_DIR` else this tool's checkout, so the project that runs the launcher owns its vocabulary.
-A brief that points at a file which runs a heavy operation reads as light: the brief text is all the
-launcher sees. Classes are two because a measured e2e tree lands on the heavy floor.
-
-Environment: LAUNCH_MIN_COMMIT_GIB, LAUNCH_MIN_PHYSICAL_GIB (each replaces that floor for every
-class), LAUNCH_MEMORY_POLL_SEC (default 20, seconds). A floor of 0 disables that metric.
+Environment: LAUNCH_MIN_COMMIT_GIB, LAUNCH_MIN_PHYSICAL_GIB (each replaces that floor),
+LAUNCH_MEMORY_POLL_SEC (default 20, seconds). A floor of 0 disables that metric.
 """
 from __future__ import annotations
 
@@ -49,7 +29,6 @@ import argparse
 import ctypes
 import math
 import os
-import re
 import sys
 import time
 from typing import Callable, NamedTuple
@@ -59,12 +38,7 @@ PHYSICAL_ENV = "LAUNCH_MIN_PHYSICAL_GIB"
 POLL_ENV = "LAUNCH_MEMORY_POLL_SEC"
 DEFAULT_POLL_SEC = 20.0
 _GIB = 1024 ** 3
-HEAVY = "heavy"
-LIGHT = "light"
-CLASS_FLOORS = {HEAVY: (12.0, 6.0), LIGHT: (6.5, 3.25)}
-LIGHT_SHAPES = frozenset({"author", "reviewer", "scout"})
-SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
-HEAVY_OPERATIONS_KEY = "heavy_operations"
+JOB_FLOOR_GIB = 6.0
 
 
 class ConfigError(Exception):
@@ -75,7 +49,6 @@ class Floors(NamedTuple):
     commit_gib: float
     physical_gib: float
     poll_sec: float
-    job_class: str = HEAVY
 
 
 MEMINFO = "/proc/meminfo"
@@ -214,74 +187,12 @@ def _float_env(name: str, default: float, *, strictly_positive: bool) -> float:
     return value
 
 
-def floors_for(job_class: str) -> Floors:
-    """The class's floors; an unrecognized class is heavy."""
-    job_class = job_class if job_class in CLASS_FLOORS else HEAVY
-    commit, physical = CLASS_FLOORS[job_class]
-    return Floors(commit, physical, DEFAULT_POLL_SEC, job_class)
-
-
-def heavy_operations(root=None) -> "list[str]":
-    """The project's authored heavy-operation patterns (`adaptation.json` `heavy_operations`), [] when the
-    file or key is absent or unreadable, or a pattern is not a string. `root` is the project checkout:
-    `CLAUDE_PROJECT_DIR`, else the one holding this tool."""
-    root = root or os.environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    tools = os.path.dirname(os.path.abspath(__file__))
-    try:
-        if tools not in sys.path:
-            sys.path.insert(0, tools)
-        import adaptation
-        got = adaptation.get(os.path.join(root, ".claude"), HEAVY_OPERATIONS_KEY)
-    except Exception:
-        return []
-    return [p for p in got if isinstance(p, str)] if isinstance(got, list) else []
-
-
-def classify_job(brief, shape, builtins=None, root=None) -> str:
-    """LIGHT for a job whose resolved built-ins hold no shell (it cannot start a test tree), else only for a
-    brief that matches none of the project's heavy operations under a shape that runs none. `builtins` None
-    means unknown; `root` picks the project whose vocabulary decides (`heavy_operations`)."""
-    if builtins is not None and not SHELL_TOOLS & {t.strip() for t in str(builtins).split(",")}:
-        return LIGHT
-    if shape not in LIGHT_SHAPES or not isinstance(brief, str) or not brief.strip():
-        return HEAVY
-    patterns = heavy_operations(root)
-    if not patterns:
-        return HEAVY
-    try:
-        return HEAVY if any(re.search(p, brief, re.IGNORECASE) for p in patterns) else LIGHT
-    except re.error:
-        return HEAVY
-
-
-def launch_class_args(argv) -> "list[str]":
-    """`--brief`/`--shape` for this tool from a launcher argv's `-f` and `-G`; [] when it has no brief."""
-    flags = {tok: argv[i + 1] for i, tok in enumerate(argv[1:-1], 1) if tok in ("-f", "-G")}
-    if "-f" not in flags:
-        return []
-    return ["--brief", flags["-f"]] + (["--shape", flags["-G"]] if "-G" in flags else [])
-
-
-def job_class_of(brief_path, shape, builtins=None, root=None) -> str:
-    """classify_job over a brief file; an absent or unreadable one is heavy unless the built-ins hold no shell."""
-    if not brief_path:
-        return classify_job("", shape, builtins, root)
-    try:
-        with open(brief_path, encoding="utf-8", errors="replace") as fh:
-            return classify_job(fh.read(), shape, builtins, root)
-    except OSError:
-        return HEAVY
-
-
-def floors_from_env(job_class: str = HEAVY) -> Floors:
+def floors_from_env() -> Floors:
     """The one admission family's configuration. Raises ConfigError, naming the variable."""
-    base = floors_for(job_class)
     return Floors(
-        _float_env(COMMIT_ENV, base.commit_gib, strictly_positive=False),
-        _float_env(PHYSICAL_ENV, base.physical_gib, strictly_positive=False),
-        _float_env(POLL_ENV, base.poll_sec, strictly_positive=True),
-        base.job_class,
+        _float_env(COMMIT_ENV, JOB_FLOOR_GIB, strictly_positive=False),
+        _float_env(PHYSICAL_ENV, JOB_FLOOR_GIB, strictly_positive=False),
+        _float_env(POLL_ENV, DEFAULT_POLL_SEC, strictly_positive=True),
     )
 
 
@@ -290,8 +201,7 @@ def _floor_text(value: float) -> str:
 
 
 def _floors_text(floors: Floors) -> str:
-    text = "commit %s, physical %s" % (_floor_text(floors.commit_gib), _floor_text(floors.physical_gib))
-    return text if floors.job_class == HEAVY else "%s (%s job)" % (text, floors.job_class)
+    return "commit %s, physical %s" % (_floor_text(floors.commit_gib), _floor_text(floors.physical_gib))
 
 
 def top_holders(count: int = 3) -> str:
@@ -417,14 +327,9 @@ def main(argv=None) -> int:
     wait.add_argument("--label", default="sidecar", help="what is waiting, for the log lines")
     check = sub.add_parser("check", help="sample once; exit 3 with a REFUSED line when a floor is short")
     check.add_argument("--label", default="sidecar", help="what is launching, for the REFUSED line")
-    for command in (wait, check):
-        command.add_argument("--brief", default="", help="the job's brief file; its declared operations pick the floors")
-        command.add_argument("--shape", default="", help="the job's launcher kind (author, reviewer, scout ...)")
-        command.add_argument("--builtins", default=None,
-                             help="the job's resolved built-in tools, comma-separated; none of Bash/PowerShell = light")
     args = parser.parse_args(argv)
     try:
-        floors = floors_from_env(job_class_of(args.brief, args.shape, args.builtins))
+        floors = floors_from_env()
     except ConfigError as exc:
         print("launch_memory: invalid configuration: %s" % exc, file=sys.stderr)
         return 2

@@ -5,12 +5,12 @@
   python3 .claude/tools/land_watch.py main-check --sha <landed sha> [--timeout-min 110]
 
 `watch` waits for the land run of one pushed commit and prints one terminal line: `LANDED <sha>` (the `landed=` sha when the runner rebased, else the pushed one),
-`RED <stage line>`, `CANCELLED run <id>` (cancelled on purpose), `LOST run <id> attempt <n>` (a job ended with no step run, or its checkout failed, and its log carries no LAND_RESULT line: the land script never judged the commit; nothing re-runs it, so the session lands again) or `UNREAD run <id>` (its log cannot be read or has no LAND_RESULT line, for a green run after LOG_WAIT_MIN minutes of re-reads, since GitHub publishes a log a while after its run completes: exit 2, never LANDED from the pushed sha); at `--timeout-min` it prints `TIMEOUT` and exits 2. When the branch has runs but none for `--sha`, it prints `NO RUN matches <sha> among <runs seen>` once and, if that holds for NO_MATCH_MIN minutes, prints it again and exits 2; a branch with no runs at all keeps waiting. After LANDED it moves the shared checkout onto the new `origin/<default>` when that loses nothing.
+`RED <stage line>`, `CANCELLED run <id>` (cancelled on purpose), `LOST run <id> attempt <n>` (a job ended with no step run, or its checkout failed, and its log carries no LAND_RESULT line: the land script never judged the commit; nothing re-runs it, so the session lands again) or `UNREAD run <id>` (its log cannot be read or has no LAND_RESULT line, for a green run after LOG_WAIT_MIN minutes of re-reads, since GitHub publishes a log a while after its run completes: exit 2, never LANDED from the pushed sha); at `--timeout-min` it prints `TIMEOUT` and exits 2. When the branch has runs but none for `--sha`, it prints `NO RUN matches <sha> among <runs seen>` once and, if that holds for NO_MATCH_MIN minutes, prints it again and exits 2; a branch with no runs at all keeps waiting. After LANDED it moves the shared checkout onto the new `origin/<default>` when that loses nothing, then prints `MAIN CHECK PENDING <sha>` where the project declares a main check, since a land only merges.
 
 `main-check` waits for the main check that covers a landed sha (`main_check.json` on the state branch: `checkedTo`
 contains the sha; only a finished run moves it, and a no-verdict run never does) and prints one terminal line:
 `NOT LANDED <sha>` (exit 2) when origin's main does not hold the sha, as when a land rebased it and the pushed sha was passed, else `MAIN CHECK green` when no open row names the sha's `Claude-Session` trailer (exit 0) or `MAIN CHECK red` naming this
-session's open rows (exit 1), either followed by the count of other open rows and the `python3 .claude/scripts/main_check.py --rows`
+session's open rows (exit 1), or `MAIN CHECK unattributed` when the sha carries no trailer and rows are open (exit 1), each followed by the count of other open rows and the `python3 .claude/scripts/main_check.py --rows`
 command that lists them (no `--session`), then `main_check.next_steps` for this session's own open rows;
 or `TIMEOUT` (exit 2). A run still live leaves the rows the last finished one wrote, so its
 own `run` fields are never read. Its default timeout sits under one background call's ceiling; a check that outlasts it is waited for by
@@ -26,6 +26,8 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'hooks'))
 from _git_run import run as git_run  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import adaptation  # noqa: E402
 
 WORKFLOW = 'land.yml'
 LAND_STEP = 'Land'
@@ -186,6 +188,15 @@ def primary_checkout():
     return git('.', 'worktree', 'list', '--porcelain')[1].splitlines()[0][len('worktree '):]
 
 
+def main_check_owed(sha, claude_dir=None):
+    """The line naming the check a land still owes, or None in a project that declares no main check: a land merges the
+    commit, and the main check is what tests it."""
+    if not adaptation.get(claude_dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'main_check'):
+        return None
+    return ('MAIN CHECK PENDING %s: merged, not yet proven; its verdict: python3 .claude/tools/land_watch.py '
+            'main-check --sha %s' % (sha[:12], sha))
+
+
 def watch(branch, sha, timeout_min, no_match_min=NO_MATCH_MIN):
     deadline = time.time() + timeout_min * 60
     last = None
@@ -229,6 +240,9 @@ def watch(branch, sha, timeout_min, no_match_min=NO_MATCH_MIN):
                         print(catch_up())
                     except Exception as err:
                         print('CATCH-UP not moved: %s' % err)
+                    pending = main_check_owed(landed_of(result, sha))
+                    if pending:
+                        print(pending)
                     return 0
                 if r['conclusion'] == 'cancelled':
                     print('CANCELLED run %s' % r['databaseId'])
@@ -267,15 +281,20 @@ def main_check_verdict(sha, doc, contains, session, main=None):
                     'gave it a new sha: pass the sha `watch` printed after LANDED' % sha[:12]), 2
         return None
     open_rows = [row for row in doc.get('rows', []) if row.get('clearedAt') is None]
-    mine_rows = [row for row in open_rows if session and row.get('session') == session]
+    names_session = _main_check().names_session
+    mine_rows = [row for row in open_rows if names_session(row, session)]
     mine = sorted({row['name'] for row in mine_rows})
+    unattributed = bool(open_rows) and not session
     # A row naming no session (a baseline lane's, a gate row no commit claims) or another one reaches no landing
     # session through its own verdict: the verdict counts them and points at `main_check.py --rows`, which lists
     # every open row; `change_control` §A red on main says who fixes it.
-    others = [row for row in open_rows if not (session and row.get('session') == session)]
+    others = [row for row in open_rows if row not in mine_rows]
     if mine:
         head = ('MAIN CHECK red %s: %d proof(s) with open rows name this session: %s; list them: python3 '
                 '.claude/scripts/main_check.py --rows --session %s.' % (checked[:12], len(mine), ', '.join(mine), session))
+    elif unattributed:
+        head = ('MAIN CHECK unattributed %s: %s names no session, so no open row can be matched to it; look for '
+                'this land\'s own among the open rows.' % (checked[:12], sha[:12]))
     else:
         head = 'MAIN CHECK green %s: no open row names this session' % checked[:12]
     lines = [head]
@@ -283,7 +302,7 @@ def main_check_verdict(sha, doc, contains, session, main=None):
         lines.append('%d other open row(s) on main, which `change_control` §A red on main gives to any session working '
                      'in their area; list them: python3 .claude/scripts/main_check.py --rows.' % len(others))
     lines += _main_check().next_steps(mine_rows)
-    return '\n'.join(lines), 1 if mine else 0
+    return '\n'.join(lines), 1 if mine or unattributed else 0
 
 
 def _main_check():

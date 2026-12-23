@@ -64,7 +64,7 @@ try:
     dc = load("dc_pick_owner", os.path.join(CLAUDE, "hooks", "_dispatch_checks.py"))
     import model_registry
     wpg = load("wpg_pick_owner", os.path.join(CLAUDE, "hooks", "workflow_provider_guard.py"))
-    ctx = load("ctx_pick_owner", os.path.join(CLAUDE, "hooks", "sidecar_dispatch_context.py"))
+    lc = load("lc_pick_owner", os.path.join(CLAUDE, "tools", "launch_checks.py"))
     lens_briefs = load("lb_pick_owner", os.path.join(CLAUDE, "tools", "lens_briefs.py"))
     sf = load("sf_pick_owner", os.path.join(CLAUDE, "tools", "sidecar_fanout.py"))
 except Exception as exc:
@@ -167,13 +167,14 @@ def routes():
     verdict, body, _pins = wpg.decide_tiers(job_payload(unnamed, pick["id"]), "go", data)
     case("9b. provider guard: the same job without `pick` is refused", verdict == "deny", (verdict, body))
 
-    # sidecar context hook: dispatch_checks over a job whose written tier is architect
-    job = ("j0", alias, "author", "go", "architect")
+    # sidecar launches: dispatch_checks over a job whose written tier is architect
+    def launch_job(picked):
+        return [lc.job("j0", alias, "author", "architect", picked)]
+
     notes = []
-    case("10a. sidecar hook: `pick: owner` on the job admits it and records the line",
-         ctx.dispatch_checks([job], owner_labels={"j0"}, notes=notes) is None
-         and len(notes) == 1 and line_word in notes[0], notes)
-    case("10b. sidecar hook: no pick refuses it", bool(ctx.dispatch_checks([job], notes=[])))
+    case("10a. sidecar launch: `pick: owner` on the job admits it and records the line",
+         lc.dispatch_checks(launch_job(True), notes) is None and len(notes) == 1 and line_word in notes[0], notes)
+    case("10b. sidecar launch: no pick refuses it", bool(lc.dispatch_checks(launch_job(False), [])))
 
     # lens_briefs: a review seat's tier check
     seat_tier, seat_mandates = lens_briefs.lens.seat_tier, lens_briefs.lens.seat_mandates

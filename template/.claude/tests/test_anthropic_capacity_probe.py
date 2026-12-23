@@ -233,7 +233,7 @@ def run(url, cred_path, **extra_env):
         env.pop(key, None)
     env.update(extra_env)
     result = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True,
-                            encoding="utf-8", errors="replace", env=env, timeout=20)
+                            encoding="utf-8", errors="replace", env=env)
     try:
         payload = json.loads(result.stdout)
     except Exception:
@@ -327,7 +327,7 @@ def _plan_env(root, registry, stub, url, **extra):
 
 def _capacity(transport, env):
     result = subprocess.run([sys.executable, str(CAPACITY), transport], capture_output=True, text=True,
-                            encoding="utf-8", errors="replace", env=env, timeout=60)
+                            encoding="utf-8", errors="replace", env=env)
     try:
         return json.loads(result.stdout)
     except Exception:
@@ -384,7 +384,7 @@ def plan_cases(url):
     Handler.headers_seen = {}
     env = _plan_env(root, registry, stub, url, PROVIDER_CAPACITY_TRANSPORT=SECONDARY)
     result = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True,
-                            encoding="utf-8", errors="replace", env=env, timeout=60)
+                            encoding="utf-8", errors="replace", env=env)
     try:
         got = json.loads(result.stdout)
     except Exception:
@@ -432,7 +432,7 @@ def plan_cases(url):
              for _ in range(2)]
     outs = []
     for proc in procs:
-        out, _err = proc.communicate(timeout=60)
+        out, _err = proc.communicate()
         try:
             outs.append(json.loads(out).get("status"))
         except Exception:

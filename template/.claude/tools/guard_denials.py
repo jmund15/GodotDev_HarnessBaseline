@@ -189,6 +189,8 @@ def _read_signatures(folder, names):
 # transcript still carries the earlier text. Tried after the source-derived signatures and before a header's script.
 LEGACY_WORDINGS = (
     (re.compile(r'^Wide test run refused\b'), 'wide_test_guard'),
+    (re.compile(r'^BLOCKED: Dangerous recursive delete\b'), 'dangerous_shell_guard'),
+    (re.compile(r'^Shell write to harness file .* DENIED\b'), 'harness_shell_write_guard'),
     (re.compile(r'\brefused at launch\b'), 'sidecar_dispatch_context'),
     (re.compile(r'^Sidecar launch outside the tier\b'), 'sidecar_dispatch_context'),
     (re.compile(r'^Launch with literal -R and -l values\b'), 'sidecar_dispatch_context'),

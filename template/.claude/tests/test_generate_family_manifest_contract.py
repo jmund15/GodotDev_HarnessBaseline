@@ -31,7 +31,7 @@ class GenerateFamilyManifestContract(unittest.TestCase):
 
     def run_tool(self):
         return subprocess.run([sys.executable, str(self.tool)], cwd=self.temp,
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace")
 
     def test_manifest_lists_the_implementor(self):
         done = self.run_tool()

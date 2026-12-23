@@ -40,7 +40,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import adaptation  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks"))
-from _git_options import form  # noqa: E402
+from _git_commit import reads_only  # noqa: E402
 from _shell_lex import is_python  # noqa: E402
 import model_registry  # noqa: E402
 import transcript_usage  # noqa: E402
@@ -229,8 +229,7 @@ def _segment_read(seg, script):
             k += 1
         if not args or "$" in args[0]:
             return False
-        made = form(args[0], args[1:])  # the one owner of what a git call writes
-        return not made.kinds and not made.files
+        return reads_only(args)
     if verb == "gh":
         return len(words) > 2 and words[2] in GH_READ
     if verb == "find":

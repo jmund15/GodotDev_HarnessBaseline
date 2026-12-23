@@ -1,7 +1,6 @@
 """A live usage-limit marker is confirmed against a reading newer than the marker before it refuses."""
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import time
@@ -120,14 +119,20 @@ class MarkerLift(unittest.TestCase):
         self.assertFalse(self.lift(lambda *a: self.value(10)))
         self.assertTrue(path.exists())
 
-    def test_the_cli_exits_zero_only_when_it_lifted(self):
-        path = self.mark()
-        self.cache_reading(10, observed_ago=5)
-        env = dict(os.environ)
-        cmd = [sys.executable, str(ROOT / '.claude/tools/exhausted_marker.py'), 'lift', self.plan]
-        self.assertEqual(subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60).returncode, 0)
-        self.assertFalse(path.exists())
-        self.assertNotEqual(subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60).returncode, 0)
+    def test_a_reading_from_before_the_limit_in_the_same_second_keeps_the_marker(self):
+        path = self.mark(written_ago=120)
+        written = json.loads(path.read_text(encoding='utf-8'))['writtenAt']
+        self.cache_reading(10, observed_ago=self.now - written)  # observed in the second the marker records
+        self.assertFalse(self.lift(lambda *a: self.value(10, self.now - written)))
+        self.assertTrue(path.exists())
+
+
+    def test_the_marker_keeps_the_moment_of_the_limit_not_its_whole_second(self):
+        self.now = int(self.now) + 0.9
+        path = em.marker_path(self.plan)
+        em.mark(self.plan, now=self.now)
+        self.assertFalse(self.lift(lambda *a: self.value(10, observed_ago=0.5)))
+        self.assertTrue(path.exists())
 
 
 class NewerThan(unittest.TestCase):

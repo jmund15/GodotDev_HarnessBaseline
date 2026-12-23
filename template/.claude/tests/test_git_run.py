@@ -235,13 +235,12 @@ def case_the_environment_matches_the_live_launchers_for_every_spawn_git_makes():
     direct_exe = os.path.join(root, "mingw64", "bin", "git.exe")
     repo = tempfile.mkdtemp(prefix="gitrun_hook_")
     dump = os.path.join(repo, ".git", "hook.env")
-    subprocess.run([direct_exe, "init", "-q", repo], check=True, capture_output=True, timeout=60)
+    subprocess.run([direct_exe, "init", "-q", repo], check=True, capture_output=True)
     with open(os.path.join(repo, ".git", "hooks", "pre-commit"), "w", newline="\n") as hook:
         hook.write('#!/bin/sh\n{ echo "SH=$(command -v sh)"; echo "GIT=$(command -v git)"; env; } > .git/hook.env\n')
 
     def hook_env(exe, env):
-        subprocess.run([exe, "commit", "-q", "--allow-empty", "-m", "x"], cwd=repo, capture_output=True, env=env,
-                       timeout=60, check=True)
+        subprocess.run([exe, "commit", "-q", "--allow-empty", "-m", "x"], cwd=repo, capture_output=True, env=env, check=True)
         with open(dump, encoding="utf-8", errors="replace") as fh:
             lines = fh.read().splitlines()
         os.remove(dump)

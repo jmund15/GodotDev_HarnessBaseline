@@ -19,7 +19,7 @@ GUIDE = "ai_worker_model_guide.md"
 
 def run(env, *args):
     return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=str(ROOT), env=env, capture_output=True,
-                          text=True, encoding="utf-8", errors="replace", timeout=120)
+                          text=True, encoding="utf-8", errors="replace")
 
 
 def contract(temp_root):

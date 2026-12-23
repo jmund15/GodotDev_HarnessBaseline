@@ -38,6 +38,14 @@ def main(tmp):
     def label(rc, out, err):
         check("a label is made path-safe", rc == 0 and "LABEL=a_b_c" in out, f"rc={rc} {out!r}")
     batch.add("'LABEL=' + (Get-SafeRunLabel -Label 'a b/c' -Repo $env:PROOF_TMP)", label)
+
+    def awake(rc, out, err):
+        want = "HELD=True PRIOR=2147483649" if sys.platform == "win32" else "HELD=False"
+        check("a run asks Windows to skip idle sleep while it lives, and leaves the display free to turn off",
+              rc == 0 and want in out, f"rc={rc} {out!r} {err[-300:]!r}")
+    # A second request returns the one in force, so the prior value is what the first call set.
+    batch.add("$held = Enter-KeepAwake; if ($held) { \"HELD=$held PRIOR=\" + [HarnessPower]::SetThreadExecutionState([uint32] 2147483649) } "
+              "else { \"HELD=$held\" }", awake)
     # A split segment's remainder unit (AI) and its sub-units (AI.Steering, AI.Ports) all run under Integration.AI.
     os.makedirs(os.path.join(tmp, "Tests"), exist_ok=True)
     with open(os.path.join(tmp, "Tests", "integration_batch_durations.json"), "w", encoding="utf-8", newline="\n") as f:

@@ -1,5 +1,5 @@
-"""Prove hooks/task_goal_prompt.py: a prompt in a session with a task record gets the record's goal whole; any other
-prompt gets nothing."""
+"""Prove hooks/task_goal_prompt.py: a session with a task record gets the record's goal whole when it changed or first
+after a compaction, and one short line otherwise; any other prompt gets nothing."""
 import json
 import os
 import subprocess
@@ -11,6 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK = os.path.join(HERE, "..", "hooks", "task_goal_prompt.py")
 TOOLS = os.path.join(HERE, "..", "tools")
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
 import _hook_call  # noqa: E402
 
 FAILURES = []
@@ -33,7 +34,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="goal_prompt_") as root:
         records = os.path.join(root, "tasks")
         env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_CODE_")}
-        env.update(HARNESS_TASK_RECORD_DIR=records, CLAUDE_PROJECT_DIR=root)
+        env.update(HARNESS_TASK_RECORD_DIR=records, CLAUDE_PROJECT_DIR=root,
+                   HARNESS_HOOK_STATE_DIR=os.path.join(root, "state"))
         drive = "drivesid-0000-0000-0000-000000000001"
         saved = dict(os.environ)
         os.environ.clear()
@@ -82,9 +84,33 @@ def main():
               lines.index(row("bench-roster")) > lines.index(row("No new guard")), context)
 
         typed = dict(wake, prompt="Goal progress?")
-        code, out, err, output = _hook_call.call(HOOK, typed, env=env)
-        check("an owner prompt in the driving session gets the goal too",
-              code == 0 and "Export writes every format" in (output or {}).get("additionalContext", ""), (out, err))
+
+        def prompted():
+            code, out, err, output = _hook_call.call(HOOK, typed, env=env)
+            return (output or {}).get("additionalContext", "")
+
+        short = prompted()
+        check("an unchanged goal is one line naming the title and its row ids, with the job lines",
+              "Export writes every format" not in short and "Ship the export feature" in short
+              and "R1, R2, E1" in short and "END stage1-t2e halt" in short
+              and len([l for l in short.splitlines() if not l.startswith("- job ")]) == 1, short)
+
+        saved = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(env, CLAUDE_CODE_SESSION_ID=drive)
+        try:
+            tr.add_item("export", "requirement", "Exports can be resumed")
+            changed = prompted()
+            check("a changed goal is printed whole again",
+                  "Export writes every format" in changed and "Exports can be resumed" in changed, changed)
+            import _hook_state
+            _hook_state.clear_compaction_keys(drive)
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        compacted = prompted()
+        check("the first prompt after a compaction gets the goal whole",
+              "Export writes every format" in compacted, compacted)
 
         other = dict(wake, session_id="othersid-0000-0000-0000-000000000002")
         code, out, err, output = _hook_call.call(HOOK, other, env=env)
@@ -97,7 +123,8 @@ def main():
         check("an unreadable payload exits 0 with nothing", code == 0 and not output, (code, out, err))
 
         spawned = subprocess.run([sys.executable, HOOK], input=json.dumps(wake), capture_output=True, text=True,
-                                 encoding="utf-8", env=env, timeout=60)
+                                 encoding="utf-8",
+                                 env=dict(env, HARNESS_HOOK_STATE_DIR=os.path.join(root, "state-spawned")))
         check("the hook runs from its file and exits 0 with the goal",
               spawned.returncode == 0 and "Every suite stays fast" in spawned.stdout, (spawned.returncode,
                                                                                        spawned.stderr[-300:]))

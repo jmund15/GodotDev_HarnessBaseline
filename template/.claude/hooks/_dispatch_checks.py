@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The checks a dispatch passes before launch, on either route.
 
-Callers: `workflow_provider_guard.py` (native Workflow/Agent, RULE 3) and
-`sidecar_dispatch_context.py` (every launcher and `sidecar_fanout.py` job). A sidecar child runs
+Callers: `workflow_provider_guard.py` (native Workflow, RULE 3) and
+`tools/launch_checks.py` (every launcher and `sidecar_fanout.py` job). A sidecar child runs
 on `bypassPermissions`, so this session's hooks never run inside it: the check runs here, before
 launch, or not at all.
 
@@ -34,12 +34,6 @@ the reading is past its long-context point. These are facts for the reader: no c
 quota unused at its reset: `<alias> on <plan>: <window> window, ~N% on course to go unused at its reset
 in Dd`, from the one `provider_bands.unused_text` clause, read from the capacity cache only.
 
-`wide_run_refusal(kind, runs, brief_text, root)` is the deny for a job whose declared operations hold a wide
-test run: `gate` is the one kind that may, and every other kind's declared `runs` entries (`declared_runs(job)`) and
-its brief's `task` block `check` entries are classified. The brief's prose is never read for orders.
-`wide_run_refusals(items, root)` is the one joined launch denial every dispatch route prints, over
-`(label, kind, runs, brief_text)` items. `hooks/_wide_runs.py` owns the match.
-
 `kind_tiers()` reads each kind row's tier from `guards/tool_profiles.json`, for a job's `kind`.
 `job_tier(kind, written)` is the sidecar route's one resolution: the job's written `tier`, else its kind row's.
 Capacity is read through `provider_bands.read_capacity`: the fresh cache, else one live read while
@@ -57,7 +51,6 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
 import quota_bands  # noqa: E402
-import _wide_runs  # noqa: E402
 from _dispatch_pins import _tp, tier_rows  # noqa: E402
 try:
     import model_registry  # noqa: E402
@@ -278,7 +271,7 @@ def five_hour_read(session_id=None, budget=10.0):
     if out is None:
         return {}, err
     parts = out.stdout.strip("\r\n").split("\t")
-    window = five_hour_fields(parts[2:4], parts[5:6])
+    window = five_hour_fields(parts[2:4], parts[4:5])
     return window, None if window else "the band read carried no 5h window"
 
 
@@ -484,17 +477,14 @@ def seat_verdicts(seats, data, pin_name=None, notes=None):
     return out
 
 
-def hop_line(row, data, label, launcher=None):
-    """The launcher invocation that runs job `label` on `row`, or None when no launcher is registered.
-    `launcher` names the paying plan's script; the default is the row's own transport's.
-    `model_registry._sidecar_line` owns the command's shape; its effort pointer is stated once per deny."""
+def hop_line(row, data, label, plan=None):
+    """The runner call that runs job `label` on `row`, or None when it cannot be built. `plan` names the paying plan;
+    the default is the row's own transport. `model_registry._sidecar_line` owns the command's shape; its effort pointer
+    is stated once per deny."""
     try:
-        line = model_registry._sidecar_line(row, data, launcher)
+        return model_registry._sidecar_line(row, data, plan).replace("<label>", shlex.quote(str(label)))
     except Exception:
         return None
-    if not line.startswith("bash "):
-        return None
-    return line.split("  (", 1)[0].replace("<label>", shlex.quote(str(label)))
 
 
 def _name(row):
@@ -617,17 +607,6 @@ def spare_plan_fact(tier, transport, data=None, now=None, read=None):
     return None
 
 
-def _task_checks(brief_text):
-    """The `check` entries of the brief's one `task` block, or [] when it fences none or fences an
-    unreadable one (`dispatch_result.task_block` owns that error; another check refuses it)."""
-    try:
-        import dispatch_result
-        return [check for check in (dispatch_result.task_block(brief_text or "") or {}).get("check") or []
-                if isinstance(check, str)]
-    except Exception:
-        return []
-
-
 def declared_runs(job):
     """The `runs` a jobs-file job declares (`tool_profiles.declared_operations`), or None when it declares neither
     `runs` nor `writes`, or declares them malformed (the operations check refuses that shape)."""
@@ -636,74 +615,6 @@ def declared_runs(job):
     except Exception:
         return None
     return declared[0] if declared is not None else None
-
-
-def declared_commands(runs, brief_text):
-    """The shell commands a job declares: its brief's `task` block `check` entries, then its declared `runs`
-    (`declared_runs`) less MCP entries. Every reader of a job's commands takes them here, so the launch deny and the
-    reach fields judge one set."""
-    return _task_checks(brief_text) + [entry for entry in runs or [] if not entry.startswith(_tp().MCP_PREFIX)]
-
-
-def written_paths(command, cwd="", tool="Bash"):
-    """Normalized absolute paths a shell `command` writes before it runs, read by `_shell_writes.written_targets`
-    (redirects, `tee`, in-place editors, inline interpreter writes). A path computed at run time, or a relative one
-    after a directory move whose directory is unknown (`row.base` None), is not reported; an absolute one is."""
-    try:
-        import _shell_writes
-        from _shell_walk import resolve_path
-        rows = _shell_writes.written_targets(command, tool, cwd)
-    except Exception:
-        return set()
-    found = set()
-    for row in rows:
-        try:
-            base = "" if row.base is None else (row.base or cwd or "")
-            path = resolve_path(str(base), str(row.path))
-        except Exception:
-            continue
-        if os.path.isabs(path):
-            found.add(os.path.normcase(os.path.abspath(path)))
-    return found
-
-
-def wide_run_refusal(kind, runs, brief_text, root):
-    """The denial when a `kind` job's declared operations hold a wide test run, else None.
-
-    `gate` is the one kind that may run one. For every other kind each declared `runs` entry is classified as
-    written (`_wide_runs.classify`: a bare program such as `python3` names no runner; `pytest` alone is one), and so is
-    each `check` entry of the brief's `task` block, which runs in the dispatcher's process where no Bash guard sees it.
-    The brief's prose is never read: `runs` None (nothing declared) checks only the task block, and the Bash-time
-    wide-run guard judges the child's own calls. The denial names the runner, its reason from the cadence row, and
-    the next step (`orchestration` §4; `guards/author.md` `Your checks`)."""
-    if str(kind or "").strip().lower() == _wide_runs.GATE_KIND:
-        return None
-    # An empty command still validates the cadence table, so a malformed row fails closed on a job
-    # that declares nothing.
-    for command in declared_commands(runs, brief_text) or [""]:
-        wide = _wide_runs.classify(command, str(root), root)
-        if wide:
-            return ("`%s` is a wide test run (%s). A job's checks come from its kind and the project's "
-                    "`gate_cadence` rows, and a wide runner starts only in a `gate` job: dispatch a `gate` "
-                    "job for it, or run a check the `slice` rows name (`orchestration` §4)."
-                    % (wide[0]["runner"], wide[0]["reason"]))
-    return None
-
-
-def wide_run_refusals(items, root):
-    """The one joined launch denial over `(label, kind, runs, brief_text)` items, or None when none is wide.
-
-    Each dispatch route reads its own job's declared `runs` (`declared_runs`) and brief and hands the items here, so
-    every route prints the same sentence: the first eight wide jobs are named, with a count of the rest."""
-    lines = []
-    for label, kind, runs, brief_text in items:
-        why = wide_run_refusal(kind, runs, brief_text, root)
-        if why:
-            lines.append("`%s`: %s" % (label, why))
-    if not lines:
-        return None
-    more = " (%d more)" % (len(lines) - 8) if len(lines) > 8 else ""
-    return "A job declares a wide run, refused at launch — " + "; ".join(lines[:8]) + more
 
 
 def claimant_text(c, reading_tokens, upper_tokens=None):

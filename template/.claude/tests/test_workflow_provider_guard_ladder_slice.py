@@ -1,4 +1,4 @@
-"""Proof for workflow_provider_guard's ladder-slice seam: `call_tiers` (the tiers a call implies, the gate's
+"""Proof for workflow_provider_guard's ladder-slice seam: `call_tier_consumers` (the tiers a call implies, the gate's
 slice check). The cheaper-claimants note is gone: the ladder rows are in context before the gate admits a call.
 
 The two payloads are trimmed cuts of live tool_use blocks, planted here (the fixture they came from never ships).
@@ -27,17 +27,6 @@ FIXTURE = {
                 "justification": "plan review at the architect tier's review rung",
                 "tier": "architect",
             },
-        },
-    },
-    "agent_tier_architect_opus": {
-        "tool_name": "Agent",
-        "tool_input": {
-            "description": "Build comparator-wave run manifest",
-            "subagent_type": "general-purpose",
-            "model": "m1",
-            "prompt": "TIER: architect\nAGENT-EXCEPTION: the scoring jobs are not enumerable yet; this job discovers "
-                      "the exact cells and commands so the parent can dispatch them.\n\nRead and follow the brief "
-                      "in full.",
         },
     },
 }
@@ -69,8 +58,7 @@ def _payload(name):
 
 
 def test_call_tiers_names_the_tier_a_workflow_call_writes(wpg):
-    tiers = wpg.call_tiers(_payload("dispatch_architect"))
-    assert tiers and "architect" in tiers and tiers == sorted(tiers)
+    assert "architect" in wpg.call_tier_consumers(_payload("dispatch_architect"))
 
 
 def test_call_tier_consumers_names_each_pin_label_under_its_tier(wpg):
@@ -79,30 +67,25 @@ def test_call_tier_consumers_names_each_pin_label_under_its_tier(wpg):
         "args": {"jobs": [{"label": "lens-a", "kind": "reviewer", "model": "m1", "effort": "high", "tier": "fanout"},
                           {"label": "fix-b", "kind": "author", "model": "m2", "effort": "medium", "tier": "executor"}]}}}
     assert wpg.call_tier_consumers(call) == {"executor": ["fix-b"], "fanout": ["lens-a"]}
-    assert sorted(wpg.call_tier_consumers(call)) == wpg.call_tiers(call)
     assert wpg.call_tier_consumers({"tool_name": "Bash", "tool_input": {"command": "ls"}}) is None
-
-
-def test_call_tiers_reads_an_agent_calls_tier_line(wpg):
-    assert "architect" in wpg.call_tiers(_payload("agent_tier_architect_opus"))
 
 
 def test_call_tiers_folds_validation_onto_fanout(wpg):
     call = {"tool_name": "Workflow", "tool_input": {"args": {"tier": "validation", "jobs": [{"model": "m1"}]}}}
-    assert wpg.call_tiers(call) == ["fanout"]
+    assert list(wpg.call_tier_consumers(call)) == ["fanout"]
 
 
 def test_call_tiers_is_unknown_for_a_pin_without_a_tier(wpg):
     call = {"tool_name": "Workflow", "tool_input": {"args": {"jobs": [
         {"model": "m1", "tier": "architect"}, {"model": "m2"}]}}}
-    assert wpg.call_tiers(call) is None
+    assert wpg.call_tier_consumers(call) is None
 
 
 def test_call_tiers_is_unknown_without_pins_or_for_an_illegal_tier(wpg):
-    assert wpg.call_tiers({"tool_name": "Workflow", "tool_input": {"args": {"tier": "architect"}}}) is None
-    assert wpg.call_tiers({"tool_name": "Bash", "tool_input": {"command": "ls"}}) is None
+    assert wpg.call_tier_consumers({"tool_name": "Workflow", "tool_input": {"args": {"tier": "architect"}}}) is None
+    assert wpg.call_tier_consumers({"tool_name": "Bash", "tool_input": {"command": "ls"}}) is None
     bad = {"tool_name": "Workflow", "tool_input": {"args": {"tier": "wizard", "jobs": [{"model": "m1"}]}}}
-    assert wpg.call_tiers(bad) is None
+    assert wpg.call_tier_consumers(bad) is None
 
 
 def test_the_guard_no_longer_builds_a_cheaper_claimants_note(wpg):

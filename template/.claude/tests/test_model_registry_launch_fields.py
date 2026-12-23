@@ -104,8 +104,7 @@ def main():
     full = mr.launch_facts("sonnet")
     cases.append(("the output cap and the currency travel",
                   isinstance(full["SC_MAX_OUTPUT_REGISTRY"], int) and full["SC_COST_MODEL"] == "plan-quota"))
-    cases.append(("the row's band floor travels; an absent balance floor reads empty",
-                  bool(facts["SC_MIN_BAND"]) and facts["SC_MIN_BALANCE"] == ""))
+    cases.append(("an absent balance floor reads empty", facts["SC_MIN_BALANCE"] == ""))
     cases.append(("an available row reads available",
                   facts["SC_TRANSPORT_STATE"] == "available" and facts["SC_TRANSPORT_REASON"] == ""))
     # The route, the served id and the endpoint ride this one read: a launcher that resolved the row
@@ -147,31 +146,18 @@ def main():
     cases.append(("without one, the facts resolve the session's plan in this process",
                   facts["SC_SEAT_PLAN"] == mr._session_plan()))
 
-    # --launcher names the plan one launcher path is registered to, as the same shell assignments the model
-    # read prints; SC_SEAT_PLAN is resolved in the same process, before a launcher drops CLAUDE_CONFIG_DIR.
-    code, block = cli(["launch-fields", "--launcher", ".claude/scripts/anthropic_sidecar.sh"], live)
-    named = facts_of(block)
-    cases.append(("launch-fields --launcher prints the named launcher's plan facts as shell assignments",
-                  code == 0 and named.get("SC_PLAN") == "anthropic"
-                  and named.get("SC_PLAN_DEFAULT_LOGIN") == "1"
-                  and os.path.normcase(named.get("SC_PLAN_CONFIG_DIR", ""))
+    # A plan's login facts: where it logs in and where its key is read, resolved before a launch drops
+    # CLAUDE_CONFIG_DIR.
+    named = mr.plan_login_facts("anthropic", live)
+    cases.append(("the default login's plan names ~/.claude and no key",
+                  named["SC_PLAN_DEFAULT_LOGIN"] == "1"
+                  and os.path.normcase(named["SC_PLAN_CONFIG_DIR"])
                   == os.path.normcase(os.path.join(os.path.expanduser("~"), ".claude"))
-                  and named.get("SC_PLAN_CREDENTIAL_VAR") == "" and named.get("SC_PLAN_CREDENTIAL_FILE") == ""
-                  and named.get("SC_SEAT_PLAN") == mr._session_plan()))
-    code, block = cli(["launch-fields", "--launcher", ".claude/scripts/anthropic_console_sidecar.sh"], live)
-    named = facts_of(block)
+                  and named["SC_PLAN_CREDENTIAL_VAR"] == "" and named["SC_PLAN_CREDENTIAL_FILE"] == ""))
+    named = mr.plan_login_facts("anthropic-console", live)
     cases.append(("...and a key plan's credential source travels with it",
-                  code == 0 and named.get("SC_PLAN") == "anthropic-console"
-                  and named.get("SC_PLAN_DEFAULT_LOGIN") == "0"
-                  and named.get("SC_PLAN_CREDENTIAL_VAR") == "ANTHROPIC_CONSOLE_KEY_PRIMARY"))
-    code, block = cli(["launch-fields", "--launcher", ".claude/scripts/no_such_sidecar.sh"], live)
-    cases.append(("launch-fields --launcher exits 1 with no output for a path no single plan owns",
-                  code == 1 and block == ""))
-    code, block = cli(["launch-fields", "sonnet", "--launcher", ".claude/scripts/anthropic_sidecar.sh"], live)
-    both = facts_of(block)
-    cases.append(("launch-fields --launcher with a model emits both the plan's facts and the model's in one read",
-                  code == 0 and both.get("SC_PLAN") == "anthropic" and both.get("SC_MODEL") == full["SC_MODEL"]
-                  and both.get("SC_SEAT_PLAN") == mr._session_plan()))
+                  named["SC_PLAN_DEFAULT_LOGIN"] == "0"
+                  and named["SC_PLAN_CREDENTIAL_VAR"] == "ANTHROPIC_CONSOLE_KEY_PRIMARY"))
 
     # A plan that does not pay for the row is the resolve gate's refusal, not a field.
     try:

@@ -21,11 +21,11 @@ The Godot-stack sources and exceptions for `reference/source_trust.md`, whose ti
 - GdUnit4 README — `https://raw.githubusercontent.com/godot-gdunit-labs/gdUnit4Net/master/README.md`
 - GdUnit4 examples — `https://github.com/godot-gdunit-labs/gdUnit4NetExamples/tree/master` (browse URL; no raw form)
 - GdUnit4 CMD runner — `https://godot-gdunit-labs.github.io/gdUnit4/latest/advanced_testing/cmd/`
-- C# / .NET 9 — `https://learn.microsoft.com/en-us/dotnet/csharp/`
+- C# / .NET 10 — `https://learn.microsoft.com/en-us/dotnet/csharp/`
 
 ## Version exceptions
 
-- This harness has no reliable built-in knowledge of Godot 4.7.1, GdUnit4, or .NET 9 (rule 1).
+- This harness has no reliable built-in knowledge of Godot 4.8, GdUnit4, or .NET 10 (rule 1).
 - The class reference documents the engine type system, not the C# binding (`Packed*Array` types and `Script.New` are GDScript-only). A compile error on a name the docs show is not proof of a version removal: check the binding (`GodotSharp.xml`) before blaming a version.
 - A doc page for another engine version answers a different question — measured: `Node.reparent` gained a `physics_interpolation` warning between 4.4 and 4.7.1, and this project runs Jolt.
 - **GdUnit4 is the exception that must be stated, never assumed:** its P1 URLs above are `master`/`latest` while this repo may run a patched fork (check the `GdUnit4` package version in `{{PROJECT_NAME}}.csproj`). A GdUnit4 claim names the fork and that the cited page is unversioned upstream, or it is P3.

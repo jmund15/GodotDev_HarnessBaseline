@@ -10,7 +10,3 @@
 ## condensed
 
 - The design litmus before any new configuration surface: `reference/rules/design_litmus.md` (the file states its own item count).
-
-## minimal
-
-Read this file's `## condensed` section.
