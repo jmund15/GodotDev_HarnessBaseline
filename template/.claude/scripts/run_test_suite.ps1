@@ -29,7 +29,7 @@
   worktree's in-flight run.
 
   LOCK-EXPIRY CONTRACT: when the lock window expires, the wrapper emits LOCKWAIT_MS=<full
-  wait> + STATUS=LOCK_TIMEOUT lock=<checkout|machine-slots|runtime-slots> and exits 125 -- a live holder owns
+  wait> + STATUS=LOCK_TIMEOUT lock=<checkout|runtime-slots> and exits 125 -- a live holder owns
   the lock and the run never started (no counts line follows). The gate's LOCKED tier routes this to the queue (never
   INVALID); DIRECT callers read the status line and retry when the machine is quiet -- never
   as a test failure.
@@ -90,8 +90,6 @@ param(
     [ValidateRange(0, [int64]::MaxValue)] [int64] $LockWaitMs = 0
 )
 
-. (Join-Path $PSScriptRoot 'WideRunGuard.ps1')
-Assert-WideRunAllowed -Entry 'run_test_suite.ps1' -Repo $Repo -Filter $Filter -Flags @(@('ReapReport', 'RouteOnly') | Where-Object { $PSBoundParameters.ContainsKey($_) })
 $moduleSw = [System.Diagnostics.Stopwatch]::StartNew()
 $runStartedAt = Get-Date
 # Godot process identity + checkout attribution live in ONE home; this wrapper consumes them.
@@ -102,6 +100,7 @@ $runStartedAt = Get-Date
 . (Join-Path $PSScriptRoot 'IntegrationBatches.ps1')
 # The activity-registry reader and the owner-root walk, shared with the gate and the watcher.
 . (Join-Path $PSScriptRoot 'PeerActivity.ps1')
+$null = Enter-KeepAwake
 
 function Get-SuiteTreeDigest {
     param([string] $Repo, [string] $DigestScript)
@@ -208,6 +207,15 @@ $runsettings = if ($ReapReport) { '' } else { Initialize-Runsettings -Repo $repo
 if ($runsettings -like 'FAILED*') {
     Write-Output "STATUS=NO_RUNSETTINGS  label=$Label  reason=$($runsettings -replace '^FAILED\s*', '')  (no .runsettings in $repo)"
     exit 126
+}
+# A gate's held child skips this: the gate has checked the engine.
+if (-not $ReapReport -and -not $NoGodotRuntime -and -not $HeldCheckout) {
+    $enginePath = [regex]::Match((Get-Content -LiteralPath (Join-Path $repo '.runsettings') -Raw), '<GODOT_BIN>(.*?)</GODOT_BIN>').Groups[1].Value.Trim()
+    $refusal = if ($enginePath) { & python3 (Join-Path $PSScriptRoot 'engine_userdata.py') --repo $repo --engine $enginePath 2>&1 }
+    if ($enginePath -and $LASTEXITCODE -ne 0) {
+        Write-Output "STATUS=WRONG_ENGINE  label=$Label  reason=$refusal"
+        exit 126
+    }
 }
 
 $logDir = Get-SuiteLogDir -Repo $repo
@@ -546,12 +554,13 @@ function Wait-PipeDrained {
 }
 
 # FAILED_TEST=<fqn> and FAILED_MSG=<fqn> :: <first message line> for the first 15 failures of this run's own TRX.
-# A TRX older than the run (a build or launch that failed before tests ran) belongs to an earlier run: NO_TRX instead.
+# A TRX older than the run belongs to an earlier run: NO_TRX instead. A build or launch that failed leaves none, and so
+# does a run whose tests ran but whose result file the test host never wrote.
 function Write-FailureLines {
     param([string] $OwnTrx, [datetime] $Since)
     $trx = $OwnTrx
     if (-not $trx -or -not (Test-Path -LiteralPath $trx) -or (Get-Item -LiteralPath $trx).LastWriteTime -lt $Since) {
-        Write-Output 'NO_TRX  this run wrote no test results (build or launch failed before tests ran): read LOG=, not an older TRX'
+        Write-Output 'NO_TRX  this run left no result file, so no failed test is named here: read LOG= for the build, launch or test errors, not an older TRX'
         return
     }
     try { [xml] $xml = Get-Content -LiteralPath $trx -Raw }
@@ -609,6 +618,21 @@ try {
         Write-ReapLine -Site 'slot-handoff' -Kills $handoff -Spares @()
     }
 
+    # A gate's held child skips this: the gate has imported the checkout.
+    if (-not $NoGodotRuntime -and -not $HeldCheckout) {
+        # The tests take the engine from .runsettings, so the import does too.
+        $callerEngine = $env:GODOT_BIN
+        if ($enginePath) { $env:GODOT_BIN = $enginePath }
+        $import = & python3 (Join-Path $PSScriptRoot 'engine_import.py') $repo --log (Join-Path $logDir 'import.log') 2>&1
+        $importCode = $LASTEXITCODE
+        $env:GODOT_BIN = $callerEngine
+        if ($importCode -ne 0) {
+            Write-Output "STATUS=IMPORT_FAILED  label=$Label  $import  log=$(Join-Path $logDir 'import.log')"
+            exit 126
+        }
+        Write-Output "$import"
+    }
+
     $run = Resolve-RunRecompile -Repo $repo -Held:$HeldCheckout.IsPresent -HeldRecompiled:$skipRecompile -Force:$ForceRecompile.IsPresent -RecompilePass:$RecompilePass.IsPresent
     $recompileDecision = $run.Decision
     $skipRecompile = $run.Skip
@@ -661,14 +685,20 @@ try {
         $testArgs = @('test', '--settings', (Join-Path $repo '.runsettings'), '--verbosity', $Verbosity, '--filter', $Filter) +
             @(if ($noBuild) { '--no-build' }) +
             @('--results-directory', (Split-Path $passTrx), '--logger', "trx;LogFileName=$safe.trx") +
-            @('--', $iso.AppDataArg, "GdUnit4.Parameters=--log-file $($godotLog -replace '\\', '/')$(if ($modeChoice.engineArgs) { ' ' + $modeChoice.engineArgs })",
+            # GdUnit4 joins this value into Godot's command line, so an unquoted log path is cut at its first space.
+            @('--', $iso.AppDataArg, "GdUnit4.Parameters=--log-file `"$($godotLog -replace '\\', '/')`"$(if ($modeChoice.engineArgs) { ' ' + $modeChoice.engineArgs })",
+                # The per-test console hook throws on its own thread under heavy logging (ArgumentNullException in
+                # SyncTextWriter.Write), which kills Godot and leaves testhost spinning on the dead pipe. The log file has it all.
+                'GdUnit4.CaptureStdOut=false',
                 # .runsettings' own TestSessionTimeout would abort a run the cap allows; vstest must never stop first.
                 "RunConfiguration.TestSessionTimeout=$([int64] $TimeoutMs * $script:SuiteProgressCeilingFactor + 60000)")
         $p = Start-IsolatedNativeProcess -FilePath 'dotnet' -Arguments $testArgs -OutPath $log -ErrPath $errLog -Display:(-not $NoGodotRuntime)
         $null = $p.Handle
         Set-RuntimeSlotRunner -Lease $lease -Process $p
+        $gamesSeen = @{}
         $attemptState = Wait-SuiteAttempt -Process $p -TimeoutMs $TimeoutMs -GodotLog $godotLog -WrapperLog $log -NoGodotRuntime:$NoGodotRuntime `
-            -SilenceBudget { Get-FilterSilenceBudgetMs -Repo $repo -Filter $Filter }
+            -SilenceBudget { Get-FilterSilenceBudgetMs -Repo $repo -Filter $Filter } `
+            -GameCrashed { Test-GameCrashed -RootPid $p.Id -Seen $gamesSeen }
         $sw.Stop()
         $secs = [math]::Round($sw.Elapsed.TotalSeconds, 1)
 

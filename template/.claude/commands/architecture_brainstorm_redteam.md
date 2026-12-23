@@ -66,7 +66,7 @@ The core lenses (+ any Step 0.5 additions), each judging the pushed input. The m
 python3 .claude/tools/lens_briefs.py prepare --spec <run dir>/spec.json --out <run dir>
 ```
 
-`prepare` launches the panel (`reference/sidecar_dispatch.md` owns the recipe). Issue the `NATIVE` Workflow call it prints for the seats on this session's plan; the `--review-close` call it prints consolidates every seat once they have all ended.
+`prepare` launches the panel and waits for it, so run it with `run_in_background` and `timeout` 7200000 (`reference/sidecar_dispatch.md` owns the recipe). Issue the `NATIVE` Workflow call it prints for the seats on this session's plan; the `--review-close` call it prints consolidates every seat once they have all ended.
 
 `prepare` briefs only the seats the ledger returns. The design path rides the spec's `subjectFiles` and `ledger.files`, so a pass with no fold still records its rows over the design. The design path is each seat's must-read entry; write a design that is not yet a file to a scratch file first and name it in `subjectFiles`. Consume the result per [`orchestrator_action_protocol.md`](agents/orchestrator_action_protocol.md) Step 1.5.
 

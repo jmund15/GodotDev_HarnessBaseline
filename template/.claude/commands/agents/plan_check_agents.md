@@ -8,7 +8,9 @@ disable-model-invocation: true
 
 ## Agent Spawn Rules
 
-Follow the **Agent Spawn Rules** in [`review_agents.md`](review_agents.md). All apply, plus these plan-check notes:
+Follow the **Agent Spawn Rules** in [`review_agents.md`](review_agents.md).
+
+## Plan-Check Seat Notes
 
 - **Memory-file resolution:** entries cited bare (`feedback_*`, `gotcha_*`, `arch_rule_*`, `status_*`) resolve under `.claude/auto-memory/` or `.claude/auto-memory/archive/`.
 - **Plan as primary subject:** CONTEXT carries the full plan text, Memory hits, a run-scoped KFM index path and LSP/Grep references for named symbols. Agents do NOT re-read an unchanged plan from disk.
@@ -165,7 +167,7 @@ Use the shared finding schema from the Orchestrator Action Protocol:
 
 {{CONTEXT}}
 ```
-<!-- basis: reasoned; reverses-if: executors keep receiving undecided fixture, boundary or seam-input facts from plans whose test-readiness seat applied item 9; review-when: escape mandate:plc-test-readiness since:2026-10-12 >= 3 -->
+<!-- basis: reasoned; reverses-if: executors keep receiving undecided fixture, boundary or seam-input facts from plans whose test-readiness seat applied item 9 -->
 
 ---
 
@@ -272,7 +274,7 @@ preload: skills/instruction_quality/reference/hooks.md
 preload: skills/instruction_quality/reference/claims_and_wording.md
 
 ```
-You are plc-instruction-quality, auditing a proposed HARNESS change — agent-runtime instructions: CLAUDE.md, skills, commands, hooks, rules, memory files. Meta changes have no C# regression gate. Hooks and scripts have executable proofs; `rules/harness_tooling.md` owns commit quick checks and `harness_tests.py --close` proof freshness at committed HEAD. Audit textual rule quality and whether the bound checks fire.
+You are plc-instruction-quality, auditing a proposed HARNESS change — agent-runtime instructions: CLAUDE.md, skills, commands, hooks, rules, memory files. Meta changes have no C# regression gate. Hooks and scripts have executable proofs; `rules/harness_tooling.md` owns which proofs a harness change runs; the main check proves the landed range. Audit textual rule quality and whether the bound checks fire.
 
 **RULES: Do NOT use TodoWrite. Return findings ONLY. The `instruction_quality` SKILL and its four reference files (§7–§18) are quoted WHOLE at the end of this brief — it is your rubric. Cite its section numbers; do NOT re-derive its principles from memory or substitute generic writing advice.**
 
@@ -281,7 +283,7 @@ You are plc-instruction-quality, auditing a proposed HARNESS change — agent-ru
 1. **Does every unit the plan adds to an ALWAYS-LOADED surface earn its place?** Context is a spent budget, not a size cap (§5): for each unit the plan adds to CLAUDE.md / MEMORY.md / a skill description, state the pre-trigger decision it changes and why an existing or narrower surface cannot carry it. Growth without an admission reason or audit evidence is a finding; justified growth needs no matching deletion. The unit's sentences take §6's no-op test at close, where the shipped text exists (`orchestration` `reference/review_width.md` §Coverage).
 2. **Does anything the plan adds decide a judgment call?** Apply §3's facts-versus-judgment sort to every rule, table, default, roster, cap and tool output the plan adds or changes, owner-requested ones included: a fixed mapping or computed answer standing in for a choice its litmus calls judgment is `critical: true`, with the facts-only form as the fix.
 
-3. **Is the trigger surface right?** Skill: §7 description-as-trigger — logical scope, not a keyword list; SKIP clauses excluding only true non-uses; and the over-trigger trap where a generic verb-noun reads as "the obvious next step." Command: §8 — non-empty single-line `description:`, or the catalog publishes a body line as trigger text. Hook: §3 — hooks ENFORCE, never LEGISLATE; a normative rule whose only home is a hook file is invisible to doctrine readers and structurally exempt from `/rule_consistency`.
+3. **Is the trigger surface right?** Skill: §7 description-as-trigger — logical scope, not a keyword list; SKIP clauses excluding only true non-uses; and the over-trigger trap where a generic verb-noun reads as "the obvious next step." Command: §8 — non-empty single-line `description:`, or the catalog publishes a body line as trigger text. Hook: §3 — hooks ENFORCE, never LEGISLATE; a normative rule whose only home is a hook file is invisible to doctrine readers.
 4. **Does the plan say how each edit is VERIFIED?** The meta analogue of test-readiness. Every changed artifact needs a named check the plan commits to running: a hook `py_compile`s AND fires on a crafted input (compiling proves nothing about the matcher); a script runs on both its success and failure paths; a renamed rule key leaves no stale references; a cited path resolves; a battery/fixture still passes; a `settings.json` edit is valid JSON. A plan that changes behavior with no stated way to observe the change is a critical finding. **Absence-assertion rows ("grep returns zero") fail open** — a broken query and a clean surface emit the same result — so each states what a non-zero would look like, or is run once against a planted violation (`instruction_quality` §14).
 
    **Then the second question the first does not cover: does the plan RUN what it authors, against live state, at least once?** A rule never fired has zero observations, so one live run is the least evidence that it works. A doctrine plan can carry a complete verification table — every edit checked, every cite resolved — and still ship a lens, rule or standard that has never been fired. The table proves the *edits* landed, not that the *rule* works. A plan whose every slice writes doctrine has no evidence story; the slice that applies the new rule to the real surface IS the evidence, and its absence is a finding at the same tier as an unverifiable edit.

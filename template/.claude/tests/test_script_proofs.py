@@ -54,8 +54,7 @@ def run_pytest(tests, *args, env=None, targets=None):
     env["PYTHONPATH"] = os.pathsep.join([str(CLAUDE / "scripts"), str(CLAUDE / "tools"), str(CLAUDE / "hooks")])
     done = subprocess.run([sys.executable, "-m", "pytest", "-v", "-rs", "-p", "no:cacheprovider", *args,
                            "--rootdir", str(tests), *(targets or [str(tests)])],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(tests), env=env,
-                          timeout=240)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(tests), env=env)
     return done.returncode, done.stdout + done.stderr
 
 
@@ -90,7 +89,7 @@ def test_a_pytest_lane_failure_carries_failing_test_ids_and_assertion_lines(tmp_
     lane = tmp_path / "lane"
     lane.mkdir()
     (lane / "test_many.py").write_text(many, encoding="utf-8", newline="\n")
-    status, _seconds, detail = attempt.run_proof(str(lane / "test_many.py"), timeout=60, root=str(lane))
+    status, _seconds, detail = attempt.run_proof(str(lane / "test_many.py"), root=str(lane))
     assert status == "fail" and detail
     nested = "\n".join(excerpt.excerpt(detail, 20, nested=True))
     assert re.search(r"^_+ test_fail_0 _+$", nested, re.M), nested
@@ -121,8 +120,7 @@ def test_collection_reads_each_file_once_however_many_file_arguments_name_it(tmp
     env["NATIVE_CALLS"] = str(log)
     done = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:xdist", "-p", "no:cacheprovider",
                            "-p", "count_native", "--rootdir", str(tests), "test_n1.py", "test_n2.py", "test_s.py"],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(tests), env=env,
-                          timeout=120)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(tests), env=env)
     out = done.stdout + done.stderr
     assert done.returncode == 0, out
     assert sorted(line for line in done.stdout.splitlines() if "::" in line) == [
@@ -220,7 +218,7 @@ def test_a_case_named_by_its_node_id_runs_as_a_pytest_case(tmp_path):
     env["PYTHONPATH"] = os.pathsep.join([str(CLAUDE / "scripts"), str(CLAUDE / "tools"), str(CLAUDE / "hooks")])
     done = subprocess.run([sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", "-p", "no:xdist",
                            "--rootdir", str(tests), "test_hybrid.py::test_unreached"],
-                          capture_output=True, text=True, cwd=str(tests), env=env, timeout=120)
+                          capture_output=True, text=True, cwd=str(tests), env=env)
     assert done.returncode == 0 and "test_hybrid.py::test_unreached PASSED" in done.stdout, done.stdout + done.stderr
 
 
@@ -299,25 +297,14 @@ def test_a_platform_skip_proof_skips_and_an_exit_2_proof_fails(tmp_path):
     assert code == 1, out
 
 
-def test_excluded_and_heavy_proofs_skip_with_their_reason_unless_harness_all(tmp_path):
-    adaptation = {"proof_excluded": {"test_ok.py": "a report generator"},
-                  "proof_heavy": {"test_bad.py": "minutes of real backends"}}
+def test_heavy_proofs_skip_with_their_reason_unless_harness_all(tmp_path):
+    adaptation = {"proof_heavy": {"test_bad.py": "minutes of real backends"}}
     tests = plant(tmp_path, {"test_ok.py": SCRIPT_OK, "test_bad.py": SCRIPT_BAD}, adaptation)
     code, out = run_pytest(tests, "-p", "no:xdist")
     assert code == 0, out
-    assert "a report generator" in out and "minutes of real backends" in out, out
+    assert "minutes of real backends" in out, out
     code, out = run_pytest(tests, "-p", "no:xdist", "--harness-all")
     assert "test_ok.py::proof PASSED" in out and "test_bad.py::proof FAILED" in out, out
-
-
-def test_a_serial_proof_skips_when_workers_share_the_machine(tmp_path):
-    tests = plant(tmp_path, {"test_ok.py": SCRIPT_OK, "test_alone.py": SCRIPT_OK},
-                  {"proof_serial": {"test_alone.py": "asserts a deadline another proof would stretch"}})
-    code, out = run_pytest(tests, "-n", "2")
-    assert code == 0, out
-    assert "asserts a deadline another proof would stretch" in out and "-p no:xdist" in out, out
-    code, out = run_pytest(tests, "-p", "no:xdist")
-    assert "test_alone.py::proof PASSED" in out, out
 
 
 def test_a_proof_under_xdist_runs_one_case_job_at_a_time(tmp_path):
@@ -498,18 +485,6 @@ def test_a_hybrid_runs_as_the_runner_runs_it_once_and_never_at_collection(tmp_pa
         assert (marks / name[:-3]).read_text().split() == ["x"], (name, out)
 
 
-def test_the_serial_pass_runs_only_the_serial_proofs_alone(tmp_path):
-    """CI's second pass: `--harness-serial` under `-p no:xdist` runs the `proof_serial` proofs and nothing else, and a
-    folder with none passes (pytest's own exit 5 for an empty selection would fail every lane that has none)."""
-    tests = plant(tmp_path, {"test_ok.py": SCRIPT_OK, "test_alone.py": SCRIPT_OK},
-                  {"proof_serial": {"test_alone.py": "asserts a deadline another proof would stretch"}})
-    code, out = run_pytest(tests, "-p", "no:xdist", "--harness-serial")
-    assert code == 0 and "test_alone.py::proof PASSED" in out and "test_ok.py" not in out, out
-    none = plant(tmp_path / "none", {"test_ok.py": SCRIPT_OK})
-    code, out = run_pytest(none, "-p", "no:xdist", "--harness-serial")
-    assert code == 0 and "PASSED" not in out, out
-
-
 def targets_file(tmp_path, *names):
     path = tmp_path / "targets.txt"
     path.write_text("".join(name + "\n" for name in names), encoding="utf-8", newline="\n")
@@ -537,13 +512,6 @@ def test_a_targets_file_runs_the_proofs_it_names_and_opens_no_other(tmp_path, la
     assert code == 0 and "3 passed" in out and "unnamed" not in out, out
 
 
-def test_a_targets_file_holds_for_the_serial_pass(tmp_path):
-    tests = plant(tmp_path, {"test_alone.py": SCRIPT_OK, "test_other_alone.py": SCRIPT_BAD},
-                  {"proof_serial": {"test_alone.py": "exclusive", "test_other_alone.py": "exclusive"}})
-    code, out = run_pytest(tests, "-p", "no:xdist", "--harness-serial", targets_file(tmp_path, "test_alone.py"))
-    assert code == 0 and "test_alone.py::proof PASSED" in out and "test_other_alone" not in out, out
-
-
 @pytest.mark.parametrize("name", ["test_gone.py", "../outside/test_out.py"], ids=["missing", "outside-the-folder"])
 def test_a_target_the_folder_cannot_collect_refuses_the_run(tmp_path, name):
     """A named proof that would be dropped without a word is lost coverage, so the run has no verdict."""
@@ -560,8 +528,7 @@ def test_every_proof_the_runner_discovers_is_collected():
     env = {k: v for k, v in os.environ.items() if k not in ("HARNESS_PROOF_TIMEOUT_S", "PYTEST_ADDOPTS")}
     done = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
                            "-p", "no:xdist", "--harness-all", str(HERE)],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(HERE), env=env,
-                          timeout=240)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(HERE), env=env)
     collected = {Path(line.split("::", 1)[0]).name for line in done.stdout.splitlines() if "::" in line}
     discovered = {os.path.basename(p) for p in catalog.discover(str(HERE))}
     assert discovered and not discovered - collected, sorted(discovered - collected)[:40]
@@ -604,7 +571,7 @@ def test_an_unsharded_proof_runs_once_with_no_shard(tmp_path):
     saved = os.environ.get("PLANT_MARKS")
     os.environ["PLANT_MARKS"] = str(marks)
     try:
-        status, _seconds, detail = attempt.run_proof(str(path), timeout=30, root=str(tmp_path))
+        status, _seconds, detail = attempt.run_proof(str(path), root=str(tmp_path))
     finally:
         if saved is None:
             os.environ.pop("PLANT_MARKS", None)
@@ -625,7 +592,7 @@ def test_run_proof_reads_the_shard_row_and_runs_each_shard_once(tmp_path):
     os.environ["PLANT_MARKS"] = str(marks)
     try:
         assert attempt.shard_count(str(path), str(tmp_path)) == 3
-        status, _seconds, detail = attempt.run_proof(str(path), timeout=60, root=str(tmp_path))
+        status, _seconds, detail = attempt.run_proof(str(path), root=str(tmp_path))
     finally:
         if saved is None:
             os.environ.pop("PLANT_MARKS", None)
@@ -638,9 +605,10 @@ def test_run_proof_reads_the_shard_row_and_runs_each_shard_once(tmp_path):
 
 
 def test_a_proof_that_hands_its_file_to_the_case_pool_gets_no_extra_pytest_pass(tmp_path):
-    """A `main` that hands its file to `run_sharded` runs every case there; the runner must not add a second pytest
+    """A `main` that hands its file to `run_sharded`, or its tests to `every_test`, runs every case there; the runner must not add a second pytest
     pass over the same cases, which would run each twice under the bridge and the runner."""
-    shapes = ("sys.exit(run_sharded(__file__))", "sys.exit(run_sharded(os.path.abspath(__file__), jobs=1))")
+    shapes = ("sys.exit(run_sharded(__file__))", "sys.exit(run_sharded(os.path.abspath(__file__), jobs=1))",
+              "sys.exit(run_cases(every_test(globals())))")
     for index, tail in enumerate(shapes):
         path = tmp_path / ("test_handoff_%d.py" % index)
         path.write_text("import os\nimport sys\n\nsys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\n"
@@ -677,12 +645,6 @@ def check():
     assert code == 0 and "2 passed" in out, out
 
 
-def test_serial_pass_rejects_xdist_instead_of_reporting_an_empty_green(tmp_path):
-    tests = plant(tmp_path, {"test_alone.py": SCRIPT_OK}, {"proof_serial": {"test_alone.py": "exclusive fixture"}})
-    code, out = run_pytest(tests, "-n", "2", "--harness-serial")
-    assert code == pytest.ExitCode.USAGE_ERROR and "--harness-serial" in out, out
-
-
 def test_a_proof_never_waits_on_this_machines_free_memory(tmp_path):
     # A proof that launches a real child through the sidecar launchers met the live memory floors: with a local model
     # server holding 19 GiB, test_sidecar_fanout.py waited out its timeout. No proof tests this machine's memory; a proof
@@ -690,6 +652,19 @@ def test_a_proof_never_waits_on_this_machines_free_memory(tmp_path):
     from _proof_runner import attempt
     env = attempt.proof_env(str(tmp_path), 60, root=str(CLAUDE.parent))
     assert env.get("LAUNCH_MIN_COMMIT_GIB") == "0" and env.get("LAUNCH_MIN_PHYSICAL_GIB") == "0", env.get("LAUNCH_MIN_COMMIT_GIB")
+
+
+def test_a_proof_keeps_the_callers_python_user_site(tmp_path):
+    """The planted home moves `APPDATA`, where Windows Python keeps the per-user site. A package installed with
+    `pip install --user` (pytest) must still import in a proof, or every pytest-run proof fails `No module named
+    pytest` on a machine without admin installs."""
+    import site
+    from _proof_runner import attempt
+    env = attempt.proof_env(str(tmp_path), 60, root=str(CLAUDE.parent))
+    child = subprocess.run([sys.executable, "-c", "import site; print(site.getusersitepackages())"], env=env,
+                           capture_output=True, text=True, timeout=60)
+    assert child.returncode == 0, child.stderr
+    assert os.path.normcase(child.stdout.strip()) == os.path.normcase(site.getusersitepackages()), child.stdout
 
 
 def test_a_proof_stamps_the_reaper_under_its_own_temp_root(tmp_path, monkeypatch):
@@ -714,7 +689,7 @@ def test_a_proof_stamps_the_reaper_under_its_own_temp_root(tmp_path, monkeypatch
     child = dict(env, HARNESS_HOOK_STATE_DIR=str(tmp_path / "state"), PYTHONIOENCODING="utf-8")
     done = subprocess.run([sys.executable, str(CLAUDE / "hooks" / "post_edit_dispatch.py")], input=json.dumps(payload),
                           capture_output=True, text=True, encoding="utf-8", errors="replace", env=child,
-                          cwd=str(tmp_path), timeout=120)
+                          cwd=str(tmp_path))
     assert done.returncode == 0, done.stderr
     assert (cache / runaway_scan_reaper.STAMP_NAME).is_file(), sorted(p.name for p in tmp_path.rglob("*stamp*"))
 
@@ -767,7 +742,7 @@ def test_a_proofs_temp_root_never_becomes_a_concurrent_bashs_tmp(tmp_path, monke
     seen = {}
     unrelated = None
     runner = threading.Thread(target=lambda: seen.update(
-        done=attempt.run_proof(str(path), timeout=60, root=str(tmp_path))))
+        done=attempt.run_proof(str(path), root=str(tmp_path))))
     try:
         runner.start()
         for _ in range(300):
@@ -782,11 +757,9 @@ def test_a_proofs_temp_root_never_becomes_a_concurrent_bashs_tmp(tmp_path, monke
         runner.join(60)
         status, _seconds, detail = seen["done"]
         assert status == "pass", detail
-        mounts = subprocess.run([str(msys / "usr" / "bin" / "mount.exe")], capture_output=True, text=True,
-                                timeout=30).stdout.splitlines()
+        mounts = subprocess.run([str(msys / "usr" / "bin" / "mount.exe")], capture_output=True, text=True).stdout.splitlines()
         temp_mount = [line for line in mounts if " on /tmp " in line]
-        shell = subprocess.run([str(msys / "usr" / "bin" / "bash.exe"), "-c", "true"], capture_output=True, text=True,
-                               timeout=30)
+        shell = subprocess.run([str(msys / "usr" / "bin" / "bash.exe"), "-c", "true"], capture_output=True, text=True)
         assert len(temp_mount) == 1 and temp_mount[0].split(" on /tmp ")[0].replace("\\", "/").rstrip("/") == \
             machine_temp.as_posix(), temp_mount
         assert shell.stderr == "", shell.stderr

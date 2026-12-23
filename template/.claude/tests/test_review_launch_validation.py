@@ -1,6 +1,6 @@
 """Re-runnable proof: a review launch validates its subject before it spends a seat.
 
-`sidecar_fanout.py --review` defaults the claims and quote root to the one workdir every job names,
+`review_panel.py` defaults the claims and quote root to the one workdir every job names,
 and refuses, naming every bad entry in one message, a roster that carries lens keys instead of
 mandate ids, a blob map entry that is a gitlink or a missing object, and `mustRead` or context paths
 that do not exist.
@@ -21,6 +21,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".claude" / "tools"))
 import review_result  # noqa: E402
+import review_panel  # noqa: E402
 import sidecar_fanout as fanout  # noqa: E402
 
 
@@ -88,11 +89,11 @@ class Fixture(unittest.TestCase):
                           "routingBand": "Surplus", "dispatchBand": "Surplus"}}
 
     def launch(self, jobs, *flags):
-        """`--review --dry-run` through main(): (exit code, stderr)."""
+        """`--dry-run` through the review tool's main(): (exit code, stderr)."""
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()), \
                 mock.patch.object(fanout.provider_bands, "read_capacity", self.plenty):
-            code = fanout.main([self.write("jobs.json", jobs), "--review", "--dry-run",
+            code = review_panel.main([self.write("jobs.json", jobs), "--dry-run",
                                 "--out-dir", str(self.dir / "out"), *flags])
         return code, err.getvalue()
 

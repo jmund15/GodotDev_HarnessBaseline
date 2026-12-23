@@ -13,20 +13,22 @@ GdUnit4Net for {{PROJECT_NAME}}. Version SSOT: `{{PROJECT_NAME}}.csproj` Package
 | At this step | Read |
 |---|---|
 | Running a suite: `verify.ps1`, the hang-safe wrapper, `-TimeoutMs` sizing, batched Integration runs, filter-coverage checks and multi-suite `|` batching, exit codes, the silent-skip sentinel | `reference/running.md` |
-| Deciding what deserves a test, or curating/reviewing an existing suite: subject selection, coverage levels, POB, anti-patterns, retention | `reference/choosing.md` |
+| Deciding what deserves a test, or curating/reviewing an existing suite: subject selection, POB, anti-patterns, retention | `reference/choosing.md` |
 | Writing or changing Logic-Domain production code: the Iron Law and the rationalizations | `reference/logic_tdd.md` |
 | Writing the test body: attributes, assertions, fixtures, E2E waits, timing gotchas, mocking boundaries, teardown | `reference/authoring.md` |
 
 ## Quick Start
 
 ```bash
-# ALWAYS run by category (Windows pipe crashes on full suite)
-dotnet test --settings .runsettings --verbosity quiet --filter "FullyQualifiedName~Tests.Logic"
-dotnet test --settings .runsettings --verbosity quiet --filter "FullyQualifiedName~Tests.Integration"
-dotnet test --settings .runsettings --verbosity quiet --filter "FullyQualifiedName~Tests.Sanity"
+# Windows: a class, namespace or suite by filter
+pwsh -NoProfile -File .claude/scripts/run_test_suite.ps1 -Filter "FullyQualifiedName~Tests.Logic.Lint"
+# Windows: the domains a drive changed
+pwsh -NoProfile -File .claude/scripts/verify.ps1 -Scope <domains>
+# Cloud only (GdUnit4 needs a display); run by suite, never the full tree
+xvfb-run --auto-servernum dotnet test --settings .runsettings --verbosity quiet --filter "FullyQualifiedName~Tests.Logic"
 ```
 
-On Windows, use `reference/running.md` §Scope-sized runs and §Hang-safe runs for the wrappers; `change_control` §Gate cadence owns when to run them. The bare commands above are the cloud path, where each one runs under `xvfb-run --auto-servernum` (GdUnit4 needs a display).
+`reference/running.md` §Scope-sized runs and §Hang-safe runs hold the wrappers' options; `change_control` §Gate cadence owns when to run them.
 
 - **Full prefix `~Tests.<Suite>` is mandatory** — short `~Logic` matches only a subset, mimicking a silent skip. A zero-match run is not a RED, and a unit-only pass does not cover integration. An integration regression's seam test goes RED before GREEN (`skills/_brainstorm_shared/drive_execution.md` §Slices owns the floor rule).
 - **A filter narrower than a whole suite has no count sentinel.** Check count magnitude and duration; the TRX testName list is the arbiter (`change_control` §Green-output trust).
@@ -34,7 +36,7 @@ On Windows, use `reference/running.md` §Scope-sized runs and §Hang-safe runs f
 - **ALWAYS `--verbosity quiet`** — the implicit rebuild otherwise floods Bash output with compiler warnings; counts and error messages survive quiet.
 - **NEVER `--no-build`** — stale DLLs silently mask broken tests after branch switches/merges; `dotnet test` rebuilds automatically.
 - **ALWAYS `--settings .runsettings`** — GODOT_BIN fallback, 30min safety timeout, `TreatNoTestsAsError`, `MaxCpuCount=1`.
-- **A delegate runs a Godot/C# test or build call in the foreground when its verdict is its next step, and with `run_in_background: true` when it has other work meanwhile; an orchestrator backgrounds a long run (`CLAUDE.interactive.md` §Waits and wakes); a gate call uses `-Detach`.** A foreground run returns its verdict in that call. A subagent or `claude -p` child waits on a run still going with `python3 .claude/tools/run_wait.py <its log>`, which ends at the run's own terminal line (`guards/common.md`); an orchestrator waits for the wake (`CLAUDE.interactive.md` §Waits and wakes). `hooks/run_call_router.py` gives a delegate's foreground run its wait clamp as the timeout and starts a scope, batched or gate run in the background, since those can outlast the 10 minutes a moved command lives.
+- **How to wait on a run** is your rails' (a delegate) or `CLAUDE.interactive.md` §Waits and wakes' (an orchestrator); a gate call uses `-Detach`.
 - **NEVER pipe test output through `| tail` / `| head`** — they buffer the whole stream and hang on long runs. Use `2>&1` alone.
 - **Add `[RequireGodotRuntime]` to a test that builds or calls any Godot type:** nodes, scenes, `GD.Load`, and value types such as `Vector2`/`Vector3`/`StringName`. Analyzer GdUnit0501 rejects the test otherwise, even for pure math. Only plain C# types need no attribute.
 - **Runtime slots: on Windows, run suites through `run_test_suite.ps1` or `verify.ps1`, never bare `dotnet test`.** A bare run takes neither the checkout lock nor a runtime slot, so it collides with peer runs. Logic runs never take `-NoGodotRuntime` — a runtime test silent-skips without the runtime, so the suite reports green with its subjects unrun. Lock and slot mechanics, triggers and rollback: `reference/running.md` §Runtime slots and parallel dev.
@@ -67,10 +69,3 @@ Identify the domain before writing tests. The **Logic vs Gameplay split** lives 
 ## Pre-Commit Regression Gate
 
 A drive closes with the scope run; the full `/regression_gate` runs in the main check after the land (`change_control` §Gate cadence). The gate owns applicability, suite coverage, the verdict and the exemptions.
-
-## See Also
-
-| Reference | Contents |
-|-----------|----------|
-| [scene_runner.md](scene_runner.md) | ISceneRunner API: accessors, input simulation, frame control (vendored GdUnit4 docs) |
-| [advanced.md](advanced.md) | Lifecycle hooks, parameterized tests, utilities, FAQ (vendored GdUnit4 docs) |

@@ -3,20 +3,31 @@ pytest bridge (`tests/conftest.py`) for the main check.
 
 A proof's time limit is one flat number (`attempt.DEFAULT_TIMEOUT`) that exists to end a proof that never finishes. It is
 no estimate of how long a proof takes: a bound computed from recorded passes, a per-proof cap or the run's load ended
-proofs that were only slow, and slowness is the close's growth line to report. The recorded durations feed the
-start order and that growth line, and bound nothing.
+proofs that were only slow. The recorded durations order the start and fill `--tiers`, and bound nothing.
 """
+import ctypes
 import json
 import os
+import sys
 
 import _git_run
-from _hook_state import read_json_salvage
+from _hook_state import read_json_salvage, update_json_locked
 
 DURATIONS = "proof_durations.json"
 
 _COMMON_DIRS = {}  # {claude dir: its repository's common git dir}
 COMMON_DIR_KEY = "HARNESS_GIT_COMMON_DIR"  # JSON [claude dir, common dir]: the first answer of a run, for its children
 _REDIRECTS = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")  # move a repository without moving a folder
+
+
+def keep_awake():
+    """Ask Windows not to idle-sleep while the calling thread lives: a proof's limit is wall-clock time, so a sleep
+    mid-proof reads as a timeout. Call it from the main thread. The display still turns off and locks, and a lid
+    close or the power button still sleeps the machine. Returns whether Windows took the request."""
+    if sys.platform != "win32":
+        return False
+    # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    return bool(ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint32(0x80000001)))
 
 
 def _handed_down(claude_dir):
@@ -60,6 +71,18 @@ def read_known(claude_dir, override=None):
     """Its rows: `{name: fastest pass}`, plus `__last_passes__` (`{name: {run_s: seconds}}`). Empty in a checkout
     with no recorded run (a fresh clone, a hosted runner)."""
     return read_json_salvage(durations_path(claude_dir, override))
+
+
+def record_pass(claude_dir, path, seconds):
+    """Keeps a whole proof's passing `seconds`: the start order and `--tiers` read them."""
+    name = os.path.basename(path)
+
+    def update(state):
+        state[name] = round(seconds, 1)
+        receipts = state.get("__last_passes__")
+        if isinstance(receipts, dict):
+            receipts.pop(name, None)  # an older receipt would outrank this pass in `recorded_time`
+    update_json_locked(durations_path(claude_dir), update)
 
 
 def recorded_time(path, known):

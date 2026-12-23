@@ -68,6 +68,23 @@ check("a bucket whose every window is disabled names no window and is malformed"
       probe.summarize("antigravity-claude",
                       "Claude and GPT models\tWeekly Limit Remaining\tdisabled\t\n", now=NOW)["status"] == "malformed")
 
+# Live `agy -p /usage`, 2026-12-21T18:35Z: the untouched Claude bucket printed an empty reset cell, not a 1970
+# date, and read `bad row`, so its dormant week never reached placement.
+EMPTY_RESET = ("Gemini Models\tWeekly Limit Remaining\t100%\t2026-12-28T18:35:11Z\n"
+               "Gemini Models\tFive Hour Limit Remaining\t100%\t2026-12-21T23:35:11Z\n"
+               "Claude and GPT models\tWeekly Limit Remaining\t100%\t\n"
+               "Claude and GPT models\tFive Hour Limit Remaining\t100%\t\n")
+c = probe.summarize("antigravity-claude", EMPTY_RESET, now=NOW)
+check("an untouched bucket's empty reset is a dormant window, not a bad row",
+      c["status"] == "available" and set(windows(c)) == {"seven_day", "five_hour"}
+      and all(x["resetsAt"] is None and x["usedPercent"] == 0.0 for x in windows(c).values()), c)
+used_empty = probe.summarize("antigravity-claude", EMPTY_RESET.replace(
+    "Claude and GPT models\tWeekly Limit Remaining\t100%", "Claude and GPT models\tWeekly Limit Remaining\t90%"), now=NOW)
+check("use with an empty reset is still malformed, never full headroom", used_empty["status"] == "malformed", used_empty)
+check("a reset cell that is not a date is still a bad row",
+      probe.summarize("antigravity-claude", EMPTY_RESET.replace("100%\t\n", "100%\tsoon\n"), now=NOW)["status"]
+      == "malformed")
+
 daily = probe.summarize("antigravity", TABLE + "Gemini Models\tDaily Limit Remaining\t50%\t2026-11-22T00:00:00Z\n", now=NOW)
 check("a window the reader does not know is malformed, never dropped", daily["status"] == "malformed", daily)
 

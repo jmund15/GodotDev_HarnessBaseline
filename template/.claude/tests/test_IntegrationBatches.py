@@ -124,17 +124,17 @@ def reader_and_mode(tmp, batch):
     mode_case("-Windowed forces windowed", "FullyQualifiedName~Tests.Integration.Visual.PlainTests", "mode=windowed skipped=", windowed=True)
     mode_case("a filter selecting no class fails closed to headless", "FullyQualifiedName~Tests.Integration.Nothing.Here.", "mode=headless skipped=")
     mode_case("a filter on another property fails closed to headless", "TestCategory=Render", "mode=headless skipped=")
-    mode_case("the Render unit's own filter (OR of tagged classes, trailing quarantine slot) runs windowed",
-              "(" + "|".join(f"FullyQualifiedName~{t}." for t in TAGGED) + ")&", "mode=windowed skipped=")
+    mode_case("the Render unit's own filter (OR of tagged classes) runs windowed",
+              "(" + "|".join(f"FullyQualifiedName~{t}." for t in TAGGED) + ")", "mode=windowed skipped=")
     mode_case("a segment filter that excludes every tagged class runs headless",
               "FullyQualifiedName~Tests.Integration.Visual.&" + "&".join(f"FullyQualifiedName!~{t}." for t in TAGGED), "mode=headless skipped=")
     mode_case("a bare term is vstest's FullyQualifiedName~ shorthand: a bare tagged class runs windowed", "TaggedFileScopedTests", "mode=windowed skipped=")
     mode_case("a bare untagged class runs headless", "PlainTests", "mode=headless skipped=")
     mode_case("a bare mixed filter names the tagged class it will not render", "TaggedFileScopedTests|PlainTests",
               f"mode=headless skipped={v}TaggedFileScopedTests")
-    for windowed, want in ((False, "|--headless --fixed-fps 60|"), (True, "|--audio-driver Dummy|")):
+    for windowed, want in ((False, "|--fixed-fps 60 --headless|"), (True, "|--fixed-fps 60 --audio-driver Dummy --disable-vsync|")):
         def engine_args(rc, out, _, windowed=windowed, want=want):
-            check(f"a {'windowed' if windowed else 'headless'} run passes the engine {want.strip('|')}: no test run plays sound, headless runs at a fixed 60 fps",
+            check(f"a {'windowed' if windowed else 'headless'} run passes the engine {want.strip('|')}: no test run plays sound, every run steps at a fixed 60 fps, and no frame waits on the display",
                   out.strip() == want, f"rc={rc} {out!r}")
         batch.add(f"$m = Resolve-RunMode -Repo '{repo}' -Filter 'FullyQualifiedName~Tests.Integration.Visual.PlainTests'"
                   + (" -Windowed" if windowed else "") + "; \"|$($m.engineArgs)|\"", engine_args)
@@ -159,6 +159,8 @@ def plan_cases(tmp, batch):
         render = [r for r in rows if r[1] == "Render"]
         others = [r for r in rows if r[1] != "Render"]
         check("the plan holds exactly one Render row beside the segment batches", rc == 0 and len(render) == 1 and len(others) >= 1, f"rc={rc} {out!r} {err!r}")
+        check("with no -Quarantine no row's filter ends in a dangling operator, which vstest rejects",
+              bool(rows) and not any(r[2].rstrip().endswith("&") for r in rows), out)
         check("every segment batch excludes every tagged class",
               bool(others) and all(f"&FullyQualifiedName!~{t}." in r[2] for r in others for t in TAGGED), out)
         check("the Render row selects every tagged class and excludes none",

@@ -21,9 +21,8 @@ the rating and whether to retire stay the session's judgment (`instruction_quali
     PROOF        each changed proof file; `not-run`, or PASS/FAIL/TIMEOUT with `--run-proofs` (run in the worktree)
     RUNNING      jobs of the same out dir that have not ended, and WATCHER: whether this session's watcher is armed
                  (with the re-arm call when it is not and a job runs)
-    RETIRE       the delete guard's verdict for the worktree (`hooks/_delete_rule.py` `is_retired_worktree`), with
-                 ownership read from this session's transcript as the guard reads it, asked once every commit is on
-                 --base; before that, how many are not
+    RETIRE       the loss floor's verdict on `rm -rf` of the worktree (`hooks/dangerous_shell_guard.py`
+                 `delete_verdict`), asked once every commit is on --base; before that, how many are not
 
 EXIT 0 facts printed; 1 a removed assert is MISSING, a proof failed or timed out, or the worktree holds
 uncommitted work; 2 refused (the job has not ended, or its record is unreadable).
@@ -41,6 +40,7 @@ for _path in (str(HERE), str(REPO / ".claude" / "hooks")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 import _git_run  # noqa: E402
+import _hook_state  # noqa: E402
 
 REPORT_LINES = 40
 REPORT_CHARS = 3000
@@ -213,32 +213,37 @@ def _git_facts(work, base_ref, out, run_proofs, proof_timeout):
 
 
 def _watcher_lines(out_dir, label, session):
+    import job_state
     import sidecar_fanout
     import watch_records
     labels = {re.sub(r"(\.attempt\d+)?\.record\.json$", "", p.name) for p in Path(out_dir).glob("*.record.json")}
-    running = sorted(other for other in labels - {label} if watch_records.ended_code(str(
+    running = sorted(other for other in labels - {label} if job_state.ended_code(str(
         sidecar_fanout.latest_attempt_record_path(out_dir, other) or Path(out_dir) / f"{other}.record.json")) is None)
     if not running:
         return ["WATCHER not needed: no other job of this out dir is running"]
     lines = [f"RUNNING {len(running)}: {', '.join(running)}"]
-    if watch_records.session_armed(session):
+    state = _hook_state.read_json_salvage(_hook_state.state_path(session)) if session else {}
+    if watch_records.session_armed(session) or all(watch_records.awaited(out_dir, other, state) for other in running):
         return lines + ["WATCHER armed"]
-    return lines + [f"WATCHER NOT ARMED: re-arm now {watch_records.ARM_CALL}: {watch_records.ARM_COMMAND} --await-launch"]
+    call = (watch_records.wait_command(Path(out_dir).resolve()) if job_state.live_inventories(out_dir)
+            else watch_records.ARM_COMMAND)
+    return lines + [f"WATCHER NOT ARMED: re-arm now {watch_records.ARM_CALL}: {call}"]
 
 
 def take(source, label, root, base_ref="main", workdir=None, run_proofs=False,
          proof_timeout=DEFAULT_PROOF_TIMEOUT, session=None):
     """The printed facts as (lines, finding). Raises Refused when the job has not ended."""
     import dispatch_result
-    import watch_records
+    import job_state
     record, stream, out_dir = _source(source, label)
     try:
         json.loads(record.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         raise Refused(f"record {record} is missing or unreadable")
-    code = watch_records.ended_code(str(record))
+    code = job_state.ended_code(str(record))
     if code is None:
-        raise Refused(f"job {label} has not ended (no ended row or .exit beside {record.name})")
+        raise Refused(f"job {label} has not ended (no ended row beside {record.name})")
+    job_state.heard(session, record)
     work = workdir or dispatch_result._inventory_job(out_dir, label).get("workdir")
     out = [f"JOB {label} exit={code or '?'} workdir={work or 'none'}"]
     try:
@@ -246,7 +251,11 @@ def take(source, label, root, base_ref="main", workdir=None, run_proofs=False,
     except OSError:
         text = ""
         out.append(f"REPORT unreadable: {stream}")
-    for n, report in enumerate(turn_reports(text)):
+    reports = turn_reports(text)
+    claims, clean = dispatch_result.claim_verdicts(
+        label, "\n".join(reports), record=record, root=work if work and Path(work).is_dir() else root)
+    out += claims
+    for n, report in enumerate(reports):
         out.append("REPORT" if n == 0 else "REPLY")
         out.append(_head(report))
     if not work:
@@ -256,15 +265,14 @@ def take(source, label, root, base_ref="main", workdir=None, run_proofs=False,
     finding, unlanded = False, None
     if work and Path(work).is_dir():
         finding, unlanded = _git_facts(work, base_ref, out, run_proofs, proof_timeout)
+    finding = finding or not clean
     out += _watcher_lines(out_dir, label, session)
     if unlanded:
         out.append(f"RETIRE not yet: {unlanded} commit(s) are not on {base_ref}; take again after they land")
     elif unlanded == 0:
-        # The delete guard's own walk of the worktree, about ten seconds: asked only when it can answer yes.
-        from _delete_rule import is_retired_worktree, session_owns
-        reasons = []
-        retired = is_retired_worktree(str(work), os.getcwd(), str(root), reasons=reasons, own=session_owns(str(work)))
-        why = "; ".join(reasons)
+        from dangerous_shell_guard import delete_verdict
+        why = (delete_verdict(str(work), str(root)) or ("",))[0]
+        retired = not why
         out.append(f"RETIRE {work}: " + ("retired: safe to delete" if retired else
                                          "blocked: " + (why if len(why) <= RETIRE_CHARS else why[:RETIRE_CHARS] + " ...")))
     return out, finding

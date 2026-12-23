@@ -33,7 +33,7 @@ class RuntimeMcpWorktreeGuardTests(unittest.TestCase):
     def decide(self, tool, tool_input, cwd=None):
         payload = {"tool_name": tool, "tool_input": tool_input, "cwd": str(cwd or self.main)}
         result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), text=True,
-                                capture_output=True, timeout=60)
+                                capture_output=True)
         self.assertNotIn("Traceback", result.stderr)
         self.assertEqual(0, result.returncode, result.stderr)
         data = json.loads(result.stdout) if result.stdout.strip() else {}

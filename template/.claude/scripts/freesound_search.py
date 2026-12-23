@@ -70,7 +70,7 @@ def search(token, query, page_size=25):
 
 
 def main():
-    queries = sys.argv[1:]
+    queries = [a for a in sys.argv[1:] if a not in ("-h", "--help")]
     if not queries:
         print(usage(__doc__))
         raise SystemExit(1)

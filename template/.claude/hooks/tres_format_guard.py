@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""PreToolUse Write|Edit: apply canonical resource text through updatedInput.
+"""PreToolUse Write|Edit: canonical resource text.
+
+A Write gets it through updatedInput. An Edit is never rewritten, because that changes lines the agent did
+not write: it gets context for a wrong or missing ext_resource uid and the unresolved references.
 
 For .tres, write script_class from the root C# script, uid last and no load_steps.
 External resource uids come from companions in the edited target's nearest
 Godot project; an unknown project leaves authored uids unchanged and advises.
 Jmodot stays path-only. Scene headers retain their scene attributes. Unreadable targets and
 forward/dangling resource references get additionalContext, never a deny.
-Computed fixes are silent. Owner: rules/godot_files.md §UID handling.
+A Write's computed fixes are silent. Owner: rules/godot_files.md §UID handling.
 """
 import json
 import pathlib
@@ -126,13 +129,14 @@ def canonicalize(text, path, project_root=None):
     return fixed, list(dict.fromkeys(issues + reference_issues(fixed)))
 
 
-def check_file(path_str):
-    path = pathlib.Path(path_str)
-    if path.suffix not in ('.tres', '.tscn') or not path.exists():
-        return []
-    original = path.read_text(encoding='utf-8-sig')
-    fixed, issues = canonicalize(original, path)
-    return (['non-canonical resource text'] if fixed != original else []) + issues
+def stale_uids(text, fixed):
+    """One line for each ext_resource whose uid the canonical text would add or change."""
+    def uids(source):
+        found = map(_attrs, (line for line in source.splitlines() if line.startswith('[ext_resource ')))
+        return {a.get('path', '').strip('"'): a.get('uid', '').strip('"') for a in found}
+    before = uids(text)
+    return ['ext_resource %s: uid should be %s' % (path, uid)
+            for path, uid in uids(fixed).items() if uid != before.get(path)]
 
 
 def process(data):
@@ -162,15 +166,13 @@ def process(data):
         count = original.count(old) if old else 0
         if not count or (count != 1 and not ti.get('replace_all')):
             return None  # The Edit tool owns its match error; do not make an invalid edit valid.
-        on_disk = original
         original = original.replace(old, ti.get('new_string', ''), -1 if ti.get('replace_all') else 1)
     fixed, issues = canonicalize(original, target, project_root_for(target))
     result = {}
-    if fixed != original:
-        if tool == 'Write':
-            result['updatedInput'] = dict(ti, content=fixed)
-        else:
-            result['updatedInput'] = dict(ti, old_string=on_disk, new_string=fixed, replace_all=False)
+    if tool == 'Edit':
+        issues += stale_uids(original, fixed)
+    elif fixed != original:
+        result['updatedInput'] = dict(ti, content=fixed)
     if issues:
         result['context'] = '[tres-format-guard] ' + path + ' (rules/godot_files.md):\n' + '\n'.join(issues)
     return result or None

@@ -5,32 +5,23 @@ disable-model-invocation: true
 # Shared Review Agent Templates
 
 <!-- Single source of truth for the review spawn, scoping and finding contract. -->
-<!-- Agent Spawn Rules inherited by session_audit_agents.md, plan_check_agents.md, structure_audit_agents.md. -->
 
 ## Agent Spawn Rules
 
+<!-- The caller's rules: `lens_briefs.py` leaves this whole section out of every brief, so a rule a seat acts on goes below it. -->
+<!-- Inherited by session_audit_agents.md, plan_check_agents.md, explore_agents.md, structure_audit_agents.md. -->
+
 - Each seat of the calling command's seat map (`orchestration` §2) is one job through its engine. A seat carrying several mandates reports each one's coverage per `orchestration` §2 *Sizing the width*. Pass explicit transport-native `model` and `effort` resolved through `orchestration`, and the seat's `kind` and `mustRead` (*Seat coverage contract*). Its own verify and merge steps run on `args.checker` (`orchestration` §5 *Effort*).
 - **ENGINE RAILS:** Results return by completion notification, so never poll with `TaskOutput`. **Never drop a mandate, or put mandates together in one seat unless the calling command's seat map does: each mandate has a distinct checklist**, whatever the context pressure or time saved. If one seat cannot hold its full in-scope context, partition into coherent batches with every original file and every mandate accounted for; report coverage for each batch.
-- **SOURCE VERIFICATION:** Use pushed context first. Open a source directly when a quote, caller, actual current version or refuting evidence needs verification; do not reread unchanged bulk input without a reason.
-- **TOOL AVAILABILITY:** Use the resolved profile's grants. Individual Read, Grep or Glob grants can be removed. Check it before a shell-dependent step. A writable profile uses its named spill path; a native profile without Write returns its full deliverable inline for parent materialization per `.claude/skills/orchestration/reference/result_retrieval.md`.
-- **VERIFY SURVIVAL CLAIMS:** A finding asserting something is covered elsewhere — *"still pinned by `X`"*, *"superseded by `Y`"*, *"`Z` is the only reference"* — needs git-aware enumeration. A Bash-enabled seat cites `git ls-files <path>` and `git grep -n <symbol> -- <path>` output. A shell-free seat cites that output supplied in CONTEXT; if absent, it marks the claim unverified for the parent rather than inferring survival or absence from Grep.
-- **NO SHARED SCRATCHPAD PATHS:** Concurrent agents share one working tree. Scratch filenames MUST be per-invocation-unique (`CONTEXT_pr94_code-reviewer.md`, not `CONTEXT.md`) — a sibling clobbers the generic name mid-run and the victim loses that lens silently.
-- **GIT PATH NOTE (Windows):** Always use forward slashes in git commands (e.g., `git show origin/branch:path/to/file`). Never use backslashes.
-- **NO COMPOUND CD COMMANDS:** Never use `cd <path> && <command>`. Use `git -C <path>` for cross-directory git operations, or use absolute paths.
 
-## Shared Scoping Rules
+### Seat coverage contract: the caller's side
 
-**Context fit:** A seat's CONTEXT lists its in-scope files by path, plus the hunks the calling command supplies; no file is pasted. The seat reads what it judges, so each file it judges is an observed call the review ledger can count.
-
-**Seat coverage contract:**
-- **Done condition.** Each seat carries `mustRead`: one `{"path", "lines"}` entry per subject file or diff path its lens covers, `lines` being its line count. `lens_briefs.py --must-read` and `--must-read-for <key>=<list>` write it into each job. A caller writing a job's `mustRead` itself takes it from `python3 .claude/tools/lens_briefs.py must-read <list file>`; the review launch refuses a seat without it. The seat is done only when its reads cover every line of every entry. The list names the subject, never its depth: a change review lists the diff of its modified files, written to scratch with `git diff -D`, and each new file whole; a document review lists the document. `-D` costs a deleted file only its header, and the parity check reads removed code. What else to read is the reviewer's call.
-- **Read coverage.** Read ranges count together: each named `Read:<path>:<first>-<last>` in `checked.toolsUsed`, or observed as `offset`/`limit` in a sidecar seat's stream. A Read naming no range covers the Read tool's default window from its first line, a shell read counts whole, as does a shell result (a loop, a pipe) that shows the entry whole, and a search covers no line.
-- **Closed gap reasons.** An unread entry goes in `gaps` as `{"item": <entry>, "reason": <reason>}`: `outside-lens` (another seat's lens owns it), `capability` (it needs a tool the seat lacks, such as running code or the engine) or `missing` (the path does not exist). Only `capability` leaves the seat partial. A mandate the seat cannot finish goes `not-reached` in `checked.mandates` with `checked.stoppedAt` `blocked`; with a must-read list read in full, that blocks only the named mandates, and the others' tokens still cover.
-- **A shortfall fails the seat.** `tools/review_result.py` fails a seat with an entry its observed reads do not cover in full and no legal gap names, whatever its `checked.stoppedAt`. A gap that is not exactly `{"item", "reason"}` with a listed item and a closed reason excuses nothing and is reported as a note; a seat with no must-read list fails on any gap without a legal reason. The panel never re-dispatches a failed seat; fix the cause first.
+- **Must-read lists.** `lens_briefs.py --must-read` and `--must-read-for <key>=<list>` write `mustRead` into each job. A caller writing a job's `mustRead` itself takes it from `python3 .claude/tools/lens_briefs.py must-read <list file>`; the review launch refuses a seat without it. The list names the subject, never its depth: a change review lists the diff of its modified files, written to scratch with `git diff -D`, and each new file whole; a document review lists the document. `-D` costs a deleted file only its header, and the parity check reads removed code.
 - **Acceptance test.** `lens_briefs.py` and `sidecar_fanout.py` write the session's task record's acceptance test into every seat by default; `"task": false` (or `--no-task`) opts out.
 - **Size before dispatch.** `lens_briefs.py` refuses a seat over its pin's usable window and names the overage. Split the list with `--must-read-for`; never truncate it.
+- **A failed seat** is never re-dispatched by the panel; fix the cause first.
 
-**Batching:** When `lens_briefs.py` refuses a seat as over its window, or `orchestration` reference `drive_dispatch.md` *Context bound* favours a split, partition the review into coherent batches, with every original file and every mandate accounted for; report which files each batch covered. Ask the user only if batching changes the approved scope, publishes externally, or crosses an ownership gate.
+**Batching:** When `lens_briefs.py` refuses a seat as over its window, or `orchestration` reference `slice_pins.md` §Context bound favours a split, partition the review into coherent batches, with every original file and every mandate accounted for; report which files each batch covered. Ask the user only if batching changes the approved scope, publishes externally, or crosses an ownership gate.
 
 Under armed `/overnight`, use full-coverage batches unless its goal states a narrower budget; record the choice. Inside a drive close-out, batch by risk while preserving every mandate and original file. Otherwise batch without asking when it preserves full coverage and approved scope.
 
@@ -64,7 +55,7 @@ For a multi-batch review, the orchestrator follows this protocol:
    After each batch completes:
    - Append new findings to the `findings` array
    - Move reviewed files from `files_remaining` to `files_reviewed`
-   - **Deduplicate:** Check new findings against existing ones by `file:line` — merge if same location
+   - **Deduplicate:** merge two findings only when both name the same defect (`orchestrator_action_protocol.md` Step 1)
    - **Cross-reference:** If a new finding references a file already reviewed in a prior batch, note it as a cross-batch finding
    - Increment `batches_completed` — **MUST use `+= 1` increment, never hardcode a literal** (off-by-one bugs from copy-paste are silent and cumulative)
 
@@ -72,11 +63,9 @@ For a multi-batch review, the orchestrator follows this protocol:
 
 4. **Final consolidation:** After all batches complete, read the full results file, apply the Orchestrator Action Protocol (merge, deduplicate, sort), and present a single unified report to the user. Do NOT present per-batch findings during the review — only the final consolidated report.
 
-5. **Batch-specific context:** Each batch's agents receive ONLY the files in that batch (full contents + diff), plus a summary of prior batch findings (descriptions only, not full code). This keeps context focused.
+5. **Batch-specific context:** Each batch's agents receive ONLY that batch's files, by path and hunk (*Context fit*), plus a summary of prior batch findings (descriptions only, not full code). This keeps context focused.
 
----
-
-## Submodule Review (MANDATORY)
+### Submodule Review (MANDATORY)
 
 **Before batching ANY files**, check whether the PR changes a submodule pointer:
 
@@ -91,14 +80,11 @@ If the pointer changed:
 3. **Include submodule files in the batch plan** — treat them as first-class review targets. Group them in a dedicated batch or with their consumers in this project.
 4. **Include the submodule diff in the CONTEXT block** for every batch that references its APIs — agents need to see both sides of an API contract change.
 
----
-
-## Shared Context Block
+### Shared Context Block
 
 Before spawning agents, the **caller** (orchestrator) must assemble a `CONTEXT` string containing:
-- The full diff (from `gh pr diff` or `git diff`)
+- The paths of all changed files (including submodule files if applicable) and the hunks the calling command supplies, never a pasted file (*Context fit*)
 - **Submodule diff** (if a submodule pointer changed — see Submodule Review above)
-- The paths of all changed files (including submodule files if applicable); each seat reads the ones it judges (*Context fit*)
 - auto-memory gotchas for touched domains
 - Architecture Philosophy rules summary (key rules, not full file)
 - Transcript corrections (if found)
@@ -114,7 +100,25 @@ Additionally, the **caller** must read these shared checklists and inject **targ
 
 **If either checklist file cannot be read, STOP and report the error.**
 
-Every lens sees only the `code_quality.md` sections its mandate names, never that file's preamble; `{{TEST_QUALITY_CHECKLIST}}` is `test_quality.md` below its frontmatter. Load the Architecture Philosophy skill as the primary compliance reference. Check every injected item against every changed file; an item that does not apply to a file's type is reported as not-applicable, never silently skipped.
+Every lens sees only the `code_quality.md` sections its mandate names, never that file's preamble; `{{TEST_QUALITY_CHECKLIST}}` is `test_quality.md` below its frontmatter. Load the Architecture Philosophy skill as the primary compliance reference.
+
+## Shared Scoping Rules
+
+- **SOURCE VERIFICATION:** Use pushed context first. Open a source directly when a quote, caller, actual current version or refuting evidence needs verification; do not reread unchanged bulk input without a reason.
+- **TOOL AVAILABILITY:** Use the resolved profile's grants. Individual Read, Grep or Glob grants can be removed. Check it before a shell-dependent step. A writable profile uses its named spill path; a native profile without Write returns its full deliverable inline for parent materialization per `.claude/skills/orchestration/reference/result_retrieval.md`.
+- **VERIFY SURVIVAL CLAIMS:** A finding asserting something is covered elsewhere — *"still pinned by `X`"*, *"superseded by `Y`"*, *"`Z` is the only reference"* — needs git-aware enumeration. A Bash-enabled seat cites `git ls-files <path>` and `git grep -n <symbol> -- <path>` output. A shell-free seat cites that output supplied in CONTEXT; if absent, it marks the claim unverified for the parent rather than inferring survival or absence from Grep.
+- **NO SHARED SCRATCHPAD PATHS:** Concurrent agents share one working tree. Scratch filenames MUST be per-invocation-unique (`CONTEXT_pr94_code-reviewer.md`, not `CONTEXT.md`) — a sibling clobbers the generic name mid-run and the victim loses that lens silently.
+- **GIT PATH NOTE (Windows):** Always use forward slashes in git commands (e.g., `git show origin/branch:path/to/file`). Never use backslashes.
+- **NO COMPOUND CD COMMANDS:** Never use `cd <path> && <command>`. Use `git -C <path>` for cross-directory git operations, or use absolute paths.
+- **Injected checklists:** Check every injected item against every changed file; an item that does not apply to a file's type is reported as not-applicable, never silently skipped.
+
+**Context fit:** A seat's CONTEXT lists its in-scope files by path, plus the hunks the calling command supplies; no file is pasted. The seat reads what it judges, so each file it judges is an observed call the review ledger can count.
+
+**Seat coverage contract:**
+- **Done condition.** Each seat carries `mustRead`: one `{"path", "lines"}` entry per subject file or diff path its lens covers, `lines` being its line count. The seat is done only when its reads cover every line of every entry. What else to read is the reviewer's call.
+- **Read coverage.** Read ranges count together: each named `Read:<path>:<first>-<last>` in `checked.toolsUsed`, or observed as `offset`/`limit` in a sidecar seat's stream. A Read naming no range covers the Read tool's default window from its first line, a shell read counts whole, as does a shell result (a loop, a pipe) that shows the entry whole, and a search covers no line.
+- **Closed gap reasons.** An unread entry goes in `gaps` as `{"item": <entry>, "reason": <reason>}`: `outside-lens` (another seat's lens owns it), `capability` (it needs a tool the seat lacks, such as running code or the engine) or `missing` (the path does not exist). Only `capability` leaves the seat partial. A mandate the seat cannot finish goes `not-reached` in `checked.mandates` with `checked.stoppedAt` `blocked`; with a must-read list read in full, that blocks only the named mandates, and the others' tokens still cover.
+- **A shortfall fails the seat.** `tools/review_result.py` fails a seat with an entry its observed reads do not cover in full and no legal gap names, whatever its `checked.stoppedAt`. A gap that is not exactly `{"item", "reason"}` with a listed item and a closed reason excuses nothing and is reported as a note; a seat with no must-read list fails on any gap without a legal reason.
 
 ## Finding Schema & Reporting Filter
 

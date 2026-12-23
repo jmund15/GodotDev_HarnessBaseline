@@ -59,9 +59,6 @@ class CheckoutRootTests(unittest.TestCase):
         (self.main / "tpl").mkdir(exist_ok=True)
         self.assertEqual(Path(_checkout_root.linked_main_copy(str(lane_nested))), self.main / "tpl")
         self.assertEqual(_checkout_root.linked_main_copy(str(self.main / "tpl")), "")
-        self.assertEqual(_checkout_root.main_homes(str(lane_nested)),
-                         [str(lane_nested), str(self.main / "tpl")])
-        self.assertEqual(_checkout_root.main_homes(str(self.main)), [str(self.main)])
 
     def test_git_dirs_tells_main_linked_and_non_repo_apart(self):
         import _checkout_root
@@ -83,18 +80,6 @@ class CheckoutRootTests(unittest.TestCase):
         finally:
             os.chdir(here)
         self.assertEqual(answers, [False, True, False])
-
-    def test_worktree_chain_yields_the_nearest_root_first(self):
-        import _checkout_root
-
-        def rev_parse(flag, cwd):
-            out = subprocess.run(["git", "-C", str(cwd), "rev-parse", flag], capture_output=True, text=True)
-            return out.stdout if out.returncode == 0 else None
-
-        self.assertEqual([Path(p) for p in _checkout_root.worktree_chain(self.linked / "sub", rev_parse)],
-                         [self.linked])
-        self.assertEqual([Path(p) for p in _checkout_root.worktree_chain(self.main, rev_parse)], [self.main])
-        self.assertEqual(list(_checkout_root.worktree_chain(self.plain, rev_parse)), [])
 
     def test_nearest_checkout_is_the_closest_folder_a_git_file_or_folder_marks(self):
         import _checkout_root
@@ -127,18 +112,6 @@ class CheckoutRootTests(unittest.TestCase):
         argv = ["guard.py", "--quiet"]
         self.assertIsNone(_checkout_root.repo_arg(argv))
         self.assertEqual(argv, ["guard.py", "--quiet"])
-
-    def test_in_checkout_holds_the_checkout_and_its_registered_worktrees(self):
-        import _checkout_root
-        outside = Path(self.temp.name) / "elsewhere"
-        self.assertTrue(_checkout_root.in_checkout(self.main / ".claude" / "rules" / "x.md", self.main))
-        self.assertTrue(_checkout_root.in_checkout(".claude/rules/x.md", self.main))
-        self.assertTrue(_checkout_root.in_checkout(self.linked / ".claude" / "rules" / "x.md", self.main))
-        self.assertTrue(_checkout_root.in_checkout(self.main / ".claude" / "rules" / "x.md", self.linked))
-        self.assertFalse(_checkout_root.in_checkout(outside / ".claude" / "rules" / "x.md", self.main))
-        self.assertFalse(_checkout_root.in_checkout(self.main / ".." / "elsewhere" / "CLAUDE.md", self.main))
-        self.assertFalse(_checkout_root.in_checkout("$T/.claude/rules/x.md", self.main))
-        self.assertFalse(_checkout_root.in_checkout("~/.claude/CLAUDE.md", self.main))
 
     def test_cli_prints_the_linked_main_root_in_posix_form(self):
         out = subprocess.run([sys.executable, str(HOOKS / "_checkout_root.py"), str(self.linked)],

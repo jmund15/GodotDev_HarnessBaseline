@@ -5,7 +5,7 @@ disable-model-invocation: true
 # Documentation Structure — `/doc_*` Framework
 
 <!-- Folder-structure rules for the /doc_* documentation-command family. -->
-<!-- Referenced by: doc_before_writing, doc_full, doc_audit_fix, doc_architecture_audit, doc_start_here_update -->
+<!-- Referenced by: doc_before_writing, doc_full, doc_start_here_update -->
 
 > **Universal Obsidian vault conventions** — native-first tooling, vault
 > read/write constraints, wikilink & heading-anchor mechanics, formatting —

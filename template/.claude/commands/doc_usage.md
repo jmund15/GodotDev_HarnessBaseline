@@ -16,7 +16,7 @@ Follow steps 1-3 from [Doc Before Writing](agents/doc_before_writing.md). Target
 - Understand the runtime behavior and in-game effects.
 
 ### 5. Write via `write_doc`
-Generate the prose through `write_doc`, not by hand — follow **Reason, Then Delegate** in [Doc Before Writing](agents/doc_before_writing.md) with `doc_type="usage"` and `Voice/tone: instructional second-person`. *Offline note:* `environment_bootstrap` §Tool provenance decides whether `mcp__ai-worker__write_doc` is offline; when offline, author the prose natively per `obsidian_conventions`, keeping this file's structure and voice rules. The Document Structure below is the spec's `Outline` — not prose for you to type.
+When you delegate the prose to `write_doc`, follow **Reason, Then Delegate** in [Doc Before Writing](agents/doc_before_writing.md) with `doc_type="usage"` and `Voice/tone: instructional second-person`. *Offline note:* `environment_bootstrap` §Tool provenance decides whether `mcp__ai-worker__write_doc` is offline; when offline, author the prose natively per `obsidian_conventions`, keeping this file's structure and voice rules. The Document Structure below is the spec's `Outline` — not prose for you to type.
 
 ## Document Structure
 

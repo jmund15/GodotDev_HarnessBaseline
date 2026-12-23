@@ -23,7 +23,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
 from _checkout_root import harness_root  # noqa: E402
-from _git_options import form  # noqa: E402
+from _git_commit import reads_only  # noqa: E402
 from _git_run import run as git_run  # noqa: E402
 
 SERVER_NAME = "git-ro"
@@ -86,8 +86,8 @@ def _flag_matches(token, name):
 
 
 def refusal(sub, args):
-    """The refused argument for this call, or None. A form the owner of what a git call writes
-    (`_git_options.form`) reads as writing is refused whole, its words joined."""
+    """The refused argument for this call, or None. A call `_git_commit.reads_only` does not read as a read is
+    refused whole, its words joined."""
     for arg in args:
         for name in ESCAPES:
             if _flag_matches(arg, name):
@@ -111,7 +111,7 @@ def refusal(sub, args):
             if previous not in BRANCH_VALUE_FLAGS:
                 return arg
             previous = ""
-    if form(sub, list(args)).kinds:
+    if not reads_only([sub] + list(args)):
         return " ".join([sub] + list(args))
     return None
 

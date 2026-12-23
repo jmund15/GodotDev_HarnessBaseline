@@ -140,26 +140,26 @@ class PartitionTests(unittest.TestCase):
         self.assertEqual(got["commit_secs"], [40.0])
         self.assertEqual(got["big_results"], {"n": 1, "chars": 20001})
 
-    def test_foreground_test_budget_is_the_runners_constant(self):
+    def test_foreground_test_budget_is_the_catalogs_constant(self):
         sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
         try:
-            import harness_tests
+            from _proof_runner import catalog
         finally:
             sys.path.pop(0)
         rows = [owner(1, "go"),
                 assistant(2, "a", [tool_use("t1", "Bash", command="bash .claude/tests/test_z.sh")]),
                 result(52, "t1")]
-        saved = harness_tests.COMMIT_BUDGET_S
-        harness_tests.COMMIT_BUDGET_S = 60
+        saved = catalog.COMMIT_BUDGET_S
+        catalog.COMMIT_BUDGET_S = 60
         try:
             self.assertEqual(self.part(rows)["fg_test_over_budget"], {"n": 0, "secs": 0.0})
-            harness_tests.COMMIT_BUDGET_S = 45
+            catalog.COMMIT_BUDGET_S = 45
             self.assertEqual(self.part(rows)["fg_test_over_budget"], {"n": 1, "secs": 50.0})
         finally:
-            harness_tests.COMMIT_BUDGET_S = saved
+            catalog.COMMIT_BUDGET_S = saved
 
-    def test_runner_import_leaves_scripts_off_the_search_path(self):
-        probe = ("import os, sys; sys.path.insert(0, %r); import session_timeline; session_timeline.runner(); "
+    def test_the_budget_import_leaves_scripts_off_the_search_path(self):
+        probe = ("import os, sys; sys.path.insert(0, %r); import session_timeline; session_timeline.commit_budget_s(); "
                  "print(any(os.path.basename(p) == 'scripts' for p in sys.path))" % os.path.join(HERE, "..", "tools"))
         got = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
         self.assertEqual(got.stdout.strip(), "False")

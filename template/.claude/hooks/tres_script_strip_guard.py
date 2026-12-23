@@ -26,21 +26,22 @@ Residual gap: an editor resave that drops a whole scripted section together with
 Modes:
     tres_script_strip_guard.py              # scan staged (git diff --cached); exit 1 on strip
     tres_script_strip_guard.py --range A..B # scan a commit range (CI / PR review); exit 1 on strip
-    tres_script_strip_guard.py --hook       # PreToolUse: deny a `git commit` that strips a binding
+    judge(cwd, git_env)                     # git's commit-msg hook (`pre_bash_dispatch.COMMIT_JUDGES`)
     tres_script_strip_guard.py --worktree   # scan working tree vs HEAD; report, exit 0
     tres_script_strip_guard.py --worktree --repair-inplace  # restore stripped bindings IN PLACE
                                              # from HEAD (keeps the editor's normalization -- the
                                              # fixed-point repair; a git-restore re-plants old-format
                                              # and re-arms the dirty-flag bomb)
+    ... --worktree --repair-inplace --run-target  # PreToolUse on a game run: the same on the call's
+                                             # `projectPath`, reported as additionalContext
     tres_script_strip_guard.py --editor-check  # warn when a Godot editor runs on an assembly newer
                                              # than its boot (the preventable bind-failure window)
 
 Owner escape hatch, which no deny offers (a deleted or moved section needs none): set
-HARNESS_ALLOW_TRES_SCRIPT_REMOVAL=1 in the environment or inline on the command. The guard cannot tell who set it.
-
-Commit scope is `hooks/_commit_scope.py`: it names the invocations that publish the index and the
-paths a merge authors.
+HARNESS_ALLOW_TRES_SCRIPT_REMOVAL=1 in the environment. The guard cannot tell who set it.
 """
+import contextlib
+import io
 import json
 import os
 import re
@@ -50,9 +51,9 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _git_run  # noqa: E402
-from _commit_scope import publication, publishes_index  # noqa: E402
+from _git_run import git_environ  # noqa: E402
 from _checkout_root import repo_arg  # noqa: E402
-from _hook_parts import bounded_decision, bounded_report  # noqa: E402
+from _hook_parts import bounded_report  # noqa: E402
 
 # Windows pipes default to cp1252 through Python 3.14; git diff text now decodes as real
 # UTF-8, so a non-ASCII .tres string payload or path would raise UnicodeEncodeError on write.
@@ -86,8 +87,7 @@ FILE_HDR = re.compile(r'^\+\+\+ (?:b/(.*?)|"b/(.*)"|/dev/null)\t?$')
 # Context lines for the second read: every line of the file, so a removed binding finds its section.
 WHOLE_FILE = 1000000
 
-# The commit's git environment, set by hook() from the invocation it judges: the staged diff is read
-# from the index that commit publishes (`GIT_INDEX_FILE=<f> git commit`). None inherits.
+# The git environment naming the index under judgment, set by `judge`. None inherits.
 _GIT_ENV = None
 
 
@@ -100,14 +100,8 @@ def diff_lines(range_arg, worktree=False, context=0):
     else:
         cmd += ["--cached"]
     cmd += ["--", "*.tres"]
-    # quotepath off: a non-ASCII path stays readable, so a finding names a path the repair and the authored filter can open.
+    # quotepath off: a non-ASCII path stays readable, so a finding names a path the repair can open.
     return _git_run.run(cmd[1:], env=_GIT_ENV, prefix=("-c", "core.quotepath=off")).text.splitlines()
-
-
-def _authored(findings, repo, git_env):
-    published = publication("commit", (), repo, git_env)
-    keep = set(published.authored(sorted({row[0] for row in findings})))
-    return [row for row in findings if row[0] in keep]
 
 
 class FileDiff:
@@ -224,11 +218,11 @@ def find_strips(range_arg, worktree=False):
 SCRATCH_DIR = Path(__file__).resolve().parents[1] / "scratch"
 
 
-def scratch_list(session_id=""):
-    """The whole-list file for this caller: one per session, so a peer session's rerun replaces only its own.
-    A caller with no session id (the CLI and SessionStart scans) names its process instead of sharing one list."""
-    stem = "".join(c if c.isalnum() or c in "-_." else "_" for c in (session_id or "pid%d" % os.getpid()))
-    return str(Path(SCRATCH_DIR) / ("tres_script_strip_findings.%s.txt" % stem))
+def scratch_list():
+    """The whole-list file for this process, so no two runs share one."""
+    return str(Path(SCRATCH_DIR) / ("tres_script_strip_findings.pid%d.txt" % os.getpid()))
+
+
 INSTRUCTION = (
     "A custom-Resource .tres section that keeps its place but loses its `script = ExtResource(...)` line "
     "loads as a bare Godot.Resource -> casts to its C# type throw at runtime with a green build (the "
@@ -254,10 +248,10 @@ def report_parts(findings):
     return lead, [finding_row(*row) for row in findings]
 
 
-def report(findings, session_id=""):
+def report(findings):
     """The CLI report, for the human or Bash call that reads stderr."""
     lead, rows = report_parts(findings)
-    sys.stderr.write(bounded_report(lead, rows, scratch_list(session_id)))
+    sys.stderr.write(bounded_report(lead, rows, scratch_list()))
 
 
 def standalone(range_arg):
@@ -270,113 +264,29 @@ def standalone(range_arg):
     return 1
 
 
-def hook():
-    try:
-        data = json.load(sys.stdin)
-    except json.JSONDecodeError:
-        print("{}")
-        return 0
-    if data.get("tool_name") != "Bash":
-        print("{}")
-        return 0
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from _git_commit import commit_invocations, bypass_declared, git_invocation, segments
-    from _git_run import git_environ
-    cmd = data.get("tool_input", {}).get("command", "")
-    commits = [c for c in commit_invocations(cmd, data.get("cwd") or ".")
-               if publishes_index(c.sub, c.rest)]
-    if commits:
-        commit = commits[-1]
-        global _GIT_ENV
-        _GIT_ENV = git_environ(commit.git_env)
-        if bypass_declared(commit.inline_env, "HARNESS_ALLOW_TRES_SCRIPT_REMOVAL"):
-            print("{}")
-            return 0
-        try:
-            os.chdir(commit.cwd)   # the scan below reads the repo the commit targets
-        except OSError:
-            pass
-
-        findings = _authored(find_strips(None), commit.cwd, commit.git_env)
-        if not findings:
-            print("{}")
-            return 0
-
-        reason = (
-            f"Blocked (rules/godot_files.md): {len(findings)} staged .tres kept a section but lost its "
-            "`script = ExtResource(...)` binding (editor-resave script strip -> bare-Resource load / "
-            "InvalidCastException). Restore the binding and stage the file again."
-        )
-        lead, rows = report_parts(findings)
-        sys.stdout.write(bounded_decision(lambda text: json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason + "\n" + text,
-        }}) + "\n", lead, rows, scratch_list(data.get("session_id") or "")))
-        return 0
-    if any(_restores_tres(git_invocation(seg)) for seg in segments(cmd)):
-        # A git-restore of a .tres re-plants the OLD-FORMAT dirty-flag bomb (missing ext_resource
-        # uids -> the editor rewrites on the next save -> the strip recurs). Allow, but advise.
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "additionalContext": (
-                "[tres-script-strip-guard] Restoring an old-format .tres re-strips it on the next "
-                "editor save. For a stripped file run "
-                "`tres_script_strip_guard.py --worktree --repair-inplace` instead."
-            ),
-        }}))
-        return 0
-    print("{}")
-    return 0
+def judge(cwd, git_env=None):
+    """Why the commit of the index `git_env` names loses a script binding, or None. Reads the repository of the
+    process's folder, which is `cwd`."""
+    if os.environ.get("HARNESS_ALLOW_TRES_SCRIPT_REMOVAL"):
+        return None
+    global _GIT_ENV
+    _GIT_ENV = git_environ(git_env)
+    findings = find_strips(None)
+    if not findings:
+        return None
+    reason = (
+        f"Blocked (rules/godot_files.md): {len(findings)} staged .tres kept a section but lost its "
+        "`script = ExtResource(...)` binding (editor-resave script strip -> bare-Resource load / "
+        "InvalidCastException). Restore the binding and stage the file again."
+    )
+    lead, rows = report_parts(findings)
+    return bounded_report(reason + "\n" + lead, rows, scratch_list())
 
 
-# Flags of `git restore` / `git checkout` whose value is the next token, never a pathspec.
-_RESTORE_VALUE_FLAGS = {"-s", "--source", "-b", "-B", "--orphan"}
-
-
-def _may_hold_tres(path):
-    """A pathspec that names a .tres, or one that could contain one: `.`, a directory, a glob."""
-    name = path.rstrip("/").rsplit("/", 1)[-1].lstrip(".")
-    return (path.endswith(".tres") or path.endswith("/") or any(c in path for c in "*?[")
-            or "." not in name)
-
-
-def _restores_tres(invocation):
-    """True when a parsed git invocation is a restore/checkout whose pathspecs may hold a .tres.
-    Without `--`, checkout's first positional is a tree-ish unless it is `.`, a .tres or a glob."""
-    if not invocation or not invocation[0] or invocation[0][0] not in ("restore", "checkout"):
-        return False
-    sub, rest = invocation[0][0], invocation[0][1:]
-    if any(a.startswith("--pathspec-from-file") for a in rest):
-        return True
-    positional, after_dashdash, i = [], None, 0
-    while i < len(rest):
-        arg = rest[i]
-        if arg == "--" and after_dashdash is None:
-            after_dashdash = len(positional)
-        elif arg in _RESTORE_VALUE_FLAGS:
-            i += 1
-        elif not arg.startswith("-"):
-            positional.append(arg)
-        i += 1
-    if after_dashdash is not None:
-        paths = positional[after_dashdash:]
-    elif sub == "checkout" and positional:
-        first = positional[0]
-        paths = positional[1:]
-        if first.rstrip("/") == "." or first.endswith(".tres") or any(c in first for c in "*?["):
-            paths = positional
-    else:
-        paths = positional
-    return any(_may_hold_tres(p) for p in paths)
-
-
-def worktree_scan(revert, repair=False):
+def worktree_scan(repair=False):
     """SessionStart surface: report (stdout -> session context) any working-tree strip.
 
-    Always exits 0 -- a SessionStart hook must inform, not block. --revert restores
-    each stripped file from HEAD (used manually or by a recovery script, never wired
-    as a default: an unstaged legit removal must not be silently clobbered).
+    Always exits 0 -- a SessionStart hook must inform, not block.
     """
     findings = find_strips(None, worktree=True)
     if not findings:
@@ -400,17 +310,9 @@ def worktree_scan(revert, repair=False):
             )
             sys.stdout.write(bounded_report(lead, rows, scratch_list()))
             return 0
-        results = repair_inplace(findings)
-        lead = header + f"[tres-script-strip-guard] Repaired {len(findings)} file(s) in place (bindings restored).\n"
+        results, whole = repair_inplace(findings)
+        lead = header + f"[tres-script-strip-guard] Repaired {whole} of {len(findings)} file(s) in place.\n"
         sys.stdout.write(bounded_report(lead, rows + results, scratch_list()))
-    elif revert:
-        _git_run.run(["checkout", "--", *[row[0] for row in findings]])
-        lead = header + f"[tres-script-strip-guard] Reverted {len(findings)} file(s) from HEAD.\n" + (
-            "WARNING: git-restore re-plants OLD-FORMAT .tres (ext_resource uid backfill pending), "
-            "re-arming the dirty-flag bomb -- the strip recurs at the next editor save. Prefer "
-            "--repair-inplace, which keeps the editor's normalization and re-adds the binding.\n"
-        )
-        sys.stdout.write(bounded_report(lead, rows, scratch_list()))
     else:
         lead = header + (
             "Fix now: verify each diff is a strip (not an intentional removal), then "
@@ -418,6 +320,21 @@ def worktree_scan(revert, repair=False):
             "normalization, re-adds bindings from HEAD). See rules/godot_files.md.\n"
         )
         sys.stdout.write(bounded_report(lead, rows, scratch_list()))
+    return 0
+
+
+def run_target():
+    """Repair the project folder a game run names, not the session's checkout, and tell the agent."""
+    try:
+        os.chdir((json.load(sys.stdin).get("tool_input") or {})["projectPath"])
+    except (ValueError, KeyError, TypeError, AttributeError, OSError):
+        return 0
+    report = io.StringIO()
+    with contextlib.redirect_stdout(report):
+        worktree_scan(repair=True)
+    if report.getvalue():
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                 "additionalContext": report.getvalue()}}))
     return 0
 
 
@@ -470,66 +387,67 @@ def editor_boot_check():
     return 0
 
 
+MARKER = 'resource_local_to_scene = ""'
+BINDING = re.compile(r'^script = ExtResource\("([^"]+)"\)', re.M)
+
+
+def _spans(text):
+    """Where each sub-resource (by its id) and the file's own `[resource]` starts and ends."""
+    heads = list(re.finditer(SECTION.pattern, text, re.M))
+    spans = {}
+    for head, after in zip(heads, heads[1:] + [None]):
+        if head.group(1) in ("sub_resource", "resource"):
+            found = re.search(r'\bid="([^"]+)"', head.group(0))
+            spans[found.group(1) if found else "resource"] = (head.start(), after.start() if after else len(text))
+    return spans
+
+
+def _script_row(text, ref_id):
+    return re.search(r'^\[ext_resource[^\n]*\bid="' + re.escape(ref_id) + r'"[^\n]*\]', text, re.M)
+
+
+def _rebind(text, head, name):
+    """`text` with section `name` bound to its script at HEAD, and None or why it could not be."""
+    binding = BINDING.search(head, *_spans(head).get(name, (0, 0)))
+    row = binding and _script_row(head, binding.group(1))
+    if not row:
+        return text, f"HEAD binds no script to {name}"
+    ref_id, path = binding.group(1), re.search(r'path="([^"]+)"', row.group(0)).group(1)
+    present = re.search(r'^\[ext_resource[^\n]*path="' + re.escape(path) + r'"[^\n]*\]', text, re.M)
+    if present:
+        ref_id = re.search(r'\bid="([^"]+)"', present.group(0)).group(1)
+    elif _script_row(text, ref_id):
+        return text, f"another ext_resource now holds id {ref_id}"
+    else:
+        after = list(re.finditer(SECTION.pattern, text, re.M))[1]
+        gap = "\n" if after.group(1) == "ext_resource" else "\n\n"
+        text = text[:after.start()] + row.group(0) + gap + text[after.start():]
+    start, end = _spans(text)[name]
+    return text[:start] + text[start:end].replace(MARKER, f'script = ExtResource("{ref_id}")', 1) + text[end:], None
+
+
 def repair_inplace(findings):
-    """Restore stripped bindings IN PLACE from HEAD, keeping the worktree's editor normalization.
+    """Restore stripped bindings IN PLACE from HEAD, keeping the worktree's editor normalization. Returns the report
+    rows and how many files came back whole.
 
     A git-checkout revert re-plants OLD-FORMAT files (missing ext_resource uids) -> the dirty-flag
     bomb (gotcha rule 4): the editor re-marks them for uid backfill, the next save rewrites them,
     and the strip recurs at the next bind-failure window. In-place keeps the editor's
     serialization and re-adds only the lost script binding, making the file a fixed point.
     """
-    results = []
+    results, whole = [], 0
     for path, *_ in findings:
-        wf = Path(path)
-        text = wf.read_text(encoding="utf-8")
-        if "resource_local_to_scene = \"\"" not in text:
-            results.append(f"  {path}: no strip marker -- already repaired?")
-            continue
+        text = Path(path).read_text(encoding="utf-8")
         head = _git_run.run(["show", f"HEAD:{path}"]).text
-        for marker in re.finditer(r'resource_local_to_scene = ""', text):
-            block_start = text.rfind("[sub_resource", 0, marker.start())
-            if block_start < 0:
-                continue
-            block_end = text.find("\n[", marker.start())
-            if block_end < 0:
-                block_end = len(text)
-            block_id = re.search(r'id="([^"]+)"', text[block_start:block_start + 200])
-            if not block_id:
-                continue
-            bid = block_id.group(1)
-            head_block = re.search(
-                r'\[sub_resource[^\n]*id="' + re.escape(bid) + r'"[^\n]*\]\n(.*?)(?=\n\[|\Z)',
-                head, re.S)
-            if not head_block:
-                results.append(f"  {path}: HEAD has no sub_resource id={bid} -- manual repair required")
-                continue
-            head_binding = re.search(r'^script = ExtResource\("([^"]+)"\)', head_block.group(1), re.M)
-            if not head_binding:
-                results.append(f"  {path}: HEAD's sub_resource id={bid} has no script binding -- manual repair")
-                continue
-            ref_id = head_binding.group(1)
-            head_ext = re.search(
-                r'\[ext_resource[^\n]*id="' + re.escape(ref_id) + r'"[^\n]*\]', head)
-            if not head_ext:
-                results.append(f"  {path}: HEAD ext_resource id={ref_id} not found -- manual repair")
-                continue
-            ext_line = head_ext.group(0)
-            ext_path = re.search(r'path="([^"]+)"', ext_line).group(1)
-            existing = re.search(r'\[ext_resource[^\n]*path="' + re.escape(ext_path) + r'"[^\n]*\]', text)
-            if existing:
-                final_id = re.search(r'id="([^"]+)"', existing.group(0)).group(1)
-            elif re.search(r'id="' + re.escape(ref_id) + r'"', text):
-                results.append(f"  {path}: ext_resource id {ref_id} collides in worktree -- manual repair")
-                continue
-            else:
-                insert_at = text.find("\n[ext_resource")
-                text = text[:insert_at] + "\n" + ext_line + text[insert_at:]
-                final_id = ref_id
-            text = text.replace(
-                'resource_local_to_scene = ""', f'script = ExtResource("{final_id}")', 1)
-            results.append(f"  {path}: restored binding -> {ext_path} (id {final_id})")
-        wf.write_text(text, encoding="utf-8", newline="\n")
-    return results
+        stripped = [name for name, (start, end) in _spans(text).items() if MARKER in text[start:end]]
+        failed = [] if stripped else ["no strip marker"]
+        for name in stripped:
+            text, why = _rebind(text, head, name)
+            failed += [why] if why else []
+        Path(path).write_text(text, encoding="utf-8", newline="\n")
+        whole += not failed
+        results.append(f"  {path}: " + ("; ".join(failed) + " -- manual repair" if failed else "bindings restored"))
+    return results, whole
 
 
 def main():
@@ -537,14 +455,14 @@ def main():
     if repo:
         os.chdir(repo)
     args = sys.argv[1:]
-    if args and args[0] == "--hook":
-        return hook()
+    if "--run-target" in args:
+        return run_target()
     if "--editor-check" in args:
         editor_boot_check()
         if "--worktree" not in args:
             return 0
     if "--worktree" in args:
-        return worktree_scan(revert="--revert" in args, repair="--repair-inplace" in args)
+        return worktree_scan(repair="--repair-inplace" in args)
     range_arg = args[1] if len(args) > 1 and args[0] == "--range" else None
     return standalone(range_arg)
 

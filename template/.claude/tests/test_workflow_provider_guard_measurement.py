@@ -70,12 +70,10 @@ def test_tier_alias_rewrites_once_through_the_emitted_input(monkeypatch, capsys)
     monkeypatch.setattr(g._session_transport, "_registry", lambda: data)
     monkeypatch.setattr(g._session_transport, "resolve", lambda: (HOST, "proof"))
     monkeypatch.setattr(g, "_session_plan", lambda: HOST)
-    monkeypatch.setattr(g.provider_capacity_guard.provider_capacity, "reading",
+    monkeypatch.setattr(g.provider_bands.provider_capacity, "reading",
                         lambda plan, data=None: {"status": "available", "sourceKind": "live"})
     monkeypatch.setattr(g, "band_and_pressure", lambda *args: (None, None))
     monkeypatch.setattr(g, "five_hour_rule", lambda *args: (None, None))
-    monkeypatch.setattr(g, "_session_record", lambda payload: (None, {"skills_loaded": ["orchestration"]}, None))
-    monkeypatch.setattr(g.citer_coverage, "workflow_reason", lambda payload: None)
     for wire_string in (False, True):
         p = copy.deepcopy(payload)
         if wire_string:

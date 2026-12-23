@@ -292,7 +292,7 @@ def main():
 
     got = planted({doc: "Writes `logs/pre_compact.json` and `baseline.lock.json`.\n"}, {doc: "pure"})
     check("generated runtime state is exempt", got == [], kinds(got))
-    got = planted({doc: "Record it in `tools/load_census.project.json` or `index_composition_baseline.json`.\n"},
+    got = planted({doc: "Record it in `tools/load_census.project.json` or `worklog-pending.md`.\n"},
                   {doc: "pure"})
     check("a project data file a harness step writes is exempt", got == [], kinds(got))
     got = planted({doc: "Each consumer keeps its own `tools/vault_sync.project.json` and `.claude/tools/x.project.json`.\n"},
@@ -471,12 +471,6 @@ def main():
                   {optional: "pure", agents: "godot"})
     check("a source the OPTIONAL_DATA table lists tolerates its named files absent", got == [], kinds(got))
 
-    restate_proof = ".claude/tests/test_restate_scan.py"
-    restate_fixture = ".claude/tests/fixtures/restate_scan/planted_probe.json"
-    got = planted({restate_proof: "LIVE = 'fixtures/restate_scan/planted_probe.json'\n"}, {restate_proof: "pure"},
-                  extra=(restate_fixture,))
-    check("a proof's optional fixture tree is not a shipped dependency", got == [], kinds(got))
-
     sync_tool = ".claude/tools/vault_sync.py"
     owner_map = ".claude/tools/vault_sync.project.json"
     owner_literal = 'CONFIG = ".claude/tools/vault_sync.project.json"\n'
@@ -608,8 +602,8 @@ def main():
     pure_file, godot_file = defaults % "pure", defaults % "godot"
     own, high, ghost, local = (".claude/tests/test_" + n + ".py" for n in ("own", "high", "ghost", "local"))
     layers = {pure_file: "pure", godot_file: "godot", own: "pure", high: "godot"}
-    rows = {"proof_excluded": {"test_high.py": "a reason"},
-            "proof_shards": {"test_ghost.py": 2}, "proof_heavy": {"test_local.py": "slow"}}
+    rows = {"proof_heavy": {"test_high.py": "a reason", "test_local.py": "slow"},
+            "proof_shards": {"test_ghost.py": 2}}
     got = kinds(planted({pure_file: json.dumps(rows), godot_file: "{}"}, layers, extra=(local,)))
     check("a defaults row names a proof its layer's consumers lack: higher layer, absent file, unshipped file",
           got == [(pure_file, "local-only", local), (pure_file, "missing", ghost), (pure_file, "needs-godot", high)], got)
@@ -620,7 +614,7 @@ def main():
                "lens_preloads": {"lens-a": ["rules/absent.md"]},
                "review_mandates": {"m": {"home": "commands/absent.md#Anchor (A)"}},
                "login_provider": "tools/absent_provider.py",
-               "proof_excluded": {"test_own.py": "merged into test_ghost.py, see " + ghost}}
+               "proof_heavy": {"test_own.py": "merged into test_ghost.py, see " + ghost}}
     got = kinds(planted({pure_file: json.dumps(entries), godot_file: "{}"}, {**layers, ".claude/tools/helper.py": "pure"}))
     check("every key that names a file is read, and a reason that mentions one is not",
           got == [(pure_file, "missing", ".claude/commands/absent.md"), (pure_file, "missing", ".claude/rules/absent.md"),

@@ -98,7 +98,7 @@ def context(result):
 
 def run_main(payload):
     r = subprocess.run([sys.executable, HOOK], input=payload if isinstance(payload, str) else json.dumps(payload),
-                       capture_output=True, text=True, timeout=60, encoding="utf-8", errors="replace")
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
     return r.returncode, (r.stdout or "").strip(), (r.stderr or "")
 
 

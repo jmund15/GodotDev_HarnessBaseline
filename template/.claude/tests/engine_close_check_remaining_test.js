@@ -9,7 +9,7 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'remaining-engines-'))
 fs.writeFileSync(path.join(temp, 'fixture'), 'true quote\n')
 const liveStart = fs.readFileSync(path.resolve(__dirname, 'fixtures/evidence/review/journal.jsonl'), 'utf8').trim().split('\n').map(JSON.parse).find(row => row.type === 'started')
 const root = path.resolve(__dirname, '../..')
-const engines = ['dispatch', 'dispatch_chains', 'worklog_relevance']
+const engines = ['dispatch', 'worklog_relevance']
 const base = { __transport: { ids: ['producer', 'checker'] }, checker: { model: 'checker', effort: 'low' }, __toolProfiles: { verify: { agentType: 'lane-verify', tier: 'fanout' } } }
 // Every closeCheck argument must reach the verifier command in every engine: each engine carries its own
 // copy of the block, and a copy that drops an argument runs a weaker check without failing anywhere else.
@@ -95,7 +95,6 @@ async function missingFlags(file, transform = source => source) {
     const evidence = [{file: path.join(temp, 'fixture'), quote: 'true quote'}]
     const claim = (subject, index) => ({subject, claim: subject, polarity: 'exists', bearing: index ? 'premise-contradiction' : 'context', evidence: index === 2 ? [] : [{file: path.join(temp, 'fixture'), quote: index ? 'fake quote' : 'true quote'}], confidence: 'verified'})
     const specs = {
-      dispatch_chains: {args: {chains: [{name: 'lane', jobs: [{label: 'job', promptPath: 'brief', model: 'producer', effort: 'low', kind: 'reviewer'}]}]}, reply: '```claims\n' + [claim('true',0),claim('fake',1),claim('empty',2)].map(JSON.stringify).join('\n') + '\n```', member: null},
       worklog_relevance: {args: {kind: 'reviewer', scope: 'scope', model: 'producer', effort: 'low'}, reply: {overlaps: [0,1,2].map(i => ({title: ['true','fake','empty'][i], domain: 'domain', relation: 'same-scope', why: 'why', recommendation: 'read-first', evidence: claim('x',i).evidence})), checked: {indexRead: true, obsidianOpened: true, shortlisted: ['true', 'fake', 'empty'], stoppedAt: 'verified-overlaps', basis: 'read', evidence}}, member: 'overlaps'},
     }
     const spec = specs[name]
@@ -150,7 +149,7 @@ async function missingFlags(file, transform = source => source) {
       }, tasks => Promise.all(tasks.map(fn => fn())), () => {}, () => {})
       assert.equal(verifierCalls, 1, name + ': close stage not called')
       assert.equal(result.verification.status, failure ? 'unavailable' : 'fail')
-      const rows = spec.member ? result[spec.member] : result.job.match(/```claims\n([\s\S]*?)```/)[1].trim().split('\n').map(JSON.parse)
+      const rows = result[spec.member]
       assert.equal(rows.length, 3, JSON.stringify(result))
       if (name === 'worklog_relevance') assert.equal(result.checked.verdict, failure ? 'UNCHECKED' : 'VERIFIED')
       for (const row of rows) {
@@ -160,8 +159,7 @@ async function missingFlags(file, transform = source => source) {
     }
     await runFull(false)
     await runFull(true)
-    if (spec.member && spec.reply) spec.reply[spec.member].reverse()
-    else if (name === 'dispatch_chains') spec.reply = '```claims\n' + spec.reply.match(/```claims\n([\s\S]*?)```/)[1].trim().split('\n').reverse().join('\n') + '\n```'
+    spec.reply[spec.member].reverse()
     await runFull(false)
     console.log('PASS ' + name + ': real checker, both source orders, applied verification, failed verifier')
   }

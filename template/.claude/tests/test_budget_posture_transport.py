@@ -82,7 +82,7 @@ def fresh(session, used7=45.0, used5=30.0, **extra):
 
 
 def cli_run(env, argv):
-    r = subprocess.run([sys.executable, HOOK] + argv, capture_output=True, text=True, env=env, timeout=60)
+    r = subprocess.run([sys.executable, HOOK] + argv, capture_output=True, text=True, env=env)
     return (r.stdout or "").rstrip("\r\n"), r.returncode
 
 
@@ -158,17 +158,14 @@ def cli_cases():
     fld_tmp = tempfile.mkdtemp(prefix="bptclifld_")
     fld_env = env_for(fld_tmp, tempfile.mkdtemp(prefix="bptclifldstate_"))
     write_capture(fld_tmp, "bptfld002", 45.0, 30.0)
-    write_capture(fld_tmp, "bptfld003", 90.0, 30.0)
 
     out, code = cli_run(env, ["--band", "--pressure", "--session", "bptown01"])
     cases.append(("`--band --pressure --session <id>` reads that session's capture, not the newest file",
                   code == 0 and out == "Hot\t1.80", "%r/%d" % (out, code)))
     out, code = cli_run(env, ["--band", "--pressure", "--five-hour", "--session", "bptown01"])
     parts = out.split("\t")
-    ratio = float(parts[4]) if len(parts) == 5 else None
-    cases.append(("`--five-hour` keeps four fields and appends the weekly run-out ratio",
-                  code == 0 and parts[:3] == ["Hot", "1.80", "0.60"] and len(parts) == 5
-                  and ratio is not None and 0.10 <= ratio <= 0.12, repr(parts)))
+    cases.append(("`--five-hour` prints four fields",
+                  code == 0 and parts[:3] == ["Hot", "1.80", "0.60"] and len(parts) == 4, repr(parts)))
     out, code = cli_run(env, ["--band", "--pressure", "--session", "bptmissing"])
     cases.append(("a session with no capture falls back to the newest one",
                   code == 0 and out.endswith("\t0.90"), "%r/%d" % (out, code)))
@@ -177,19 +174,8 @@ def cli_cases():
                   code == 0 and out.split("\t") == ["On pace", "0.90", "", ""], repr(out)))
     out, code = cli_run(fld_env, ["--band", "--pressure", "--five-hour", "--used", "--session", "bptfld002"])
     parts = out.split("\t")
-    cases.append(("`--used` appends the 5h used percent as the sixth field",
-                  code == 0 and len(parts) == 6 and parts[2] == "0.60" and parts[4] == "" and parts[5] == "30.0",
-                  repr(parts)))
-    out, code = cli_run(fld_env, ["--band", "--pressure", "--five-hour", "--used", "--session", "bptfld003"])
-    parts = out.split("\t")
-    cases.append(("`--used` keeps the run-out ratio in its own slot when the week is headroom-Hot",
-                  code == 0 and len(parts) == 6 and parts[4] != "" and parts[5] == "30.0", repr(parts)))
-    out, code = cli_run(env, ["--band", "--transport", "nosuchtransport"])
-    cases.append(("`--transport <unknown>` says `unregistered`/4, distinct from `unknown`/3",
-                  out == "unregistered" and code == 4, "%r/%d" % (out, code)))
-    out, code = cli_run(env, ["--band", "--transport"])
-    cases.append(("`--transport` with no name fails closed", out == "unknown" and code == 3, "%r/%d" % (out, code)))
-
+    cases.append(("`--used` appends the 5h used percent as the fifth field",
+                  code == 0 and len(parts) == 5 and parts[2] == "0.60" and parts[4] == "30.0", repr(parts)))
     # An absent or expired capture: bare --band exits 3 with `unknown`.
     none_tmp = tempfile.mkdtemp(prefix="bptnone_")
     out, code = cli_run(env_for(none_tmp, tempfile.mkdtemp(prefix="bptnst_")), ["--band"])

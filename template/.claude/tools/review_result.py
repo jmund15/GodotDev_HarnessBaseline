@@ -12,7 +12,6 @@ import sys
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / ".claude/hooks"))
 import _win_path  # noqa: E402
-import agy_hook_bridge  # noqa: E402
 from _win_path import drive_path  # noqa: E402
 sys.path.insert(0, str(REPO / ".claude/tools"))
 import tool_profiles  # noqa: E402
@@ -408,22 +407,16 @@ def read_span(offset, limit):
     return first, first + count - 1
 
 
-def _agy_call(entry):
-    """`(Claude tool name, input, output)` for a finished tool step of the Antigravity seat's stream
-    (`agy_seat.py run`), else None. The bridge's table maps it, so this credits the read its hooks judged."""
-    step = entry.get("step_update") if isinstance(entry, dict) and entry.get("event") == "step_update" else None
-    if not isinstance(step, dict) or step.get("step_type") != "tool" or step.get("state") != "DONE":
+def _row_call(entry):
+    """`(tool name, input, output)` for a stream row that carries its finished `call` (a seat of another client writes
+    one, `tools/agy_seat.py`), else None."""
+    call = entry.get("call") if isinstance(entry, dict) else None
+    if not isinstance(call, dict) or call.get("name") not in CALL_INPUTS or not isinstance(call.get("input"), dict):
         return None
-    info = step.get("tool_info") if isinstance(step.get("tool_info"), dict) else {}
-    mapped = agy_hook_bridge.TOOLS.get(str(step.get("tool_name") or info.get("name") or ""))
-    if not mapped or mapped[0] not in CALL_INPUTS or not isinstance(info.get("parameters"), dict):
+    given, output = call["input"], call.get("output")
+    if not _text(given.get(CALL_INPUTS[call["name"]])):
         return None
-    try:
-        given = mapped[1](info["parameters"])
-    except (TypeError, ValueError):
-        return None
-    output = info.get("output")
-    return (mapped[0], given, output if isinstance(output, str) else "") if _text(given.get(CALL_INPUTS[mapped[0]])) else None
+    return call["name"], given, output if isinstance(output, str) else ""
 
 
 def _result_text(content) -> str:
@@ -449,9 +442,9 @@ def _successful_calls(stream_path):
                     entry = json.loads(line)
                 except ValueError:
                     continue
-                agy = _agy_call(entry)
-                if agy:
-                    out.append(agy)
+                call = _row_call(entry)
+                if call:
+                    out.append(call)
                     continue
                 message = entry.get("message") if isinstance(entry, dict) else None
                 content = message.get("content") if isinstance(message, dict) else None
@@ -1189,7 +1182,7 @@ def prepare_review(jobs, results):
             record["engagement"] = "proven" if engaged(job, run.get("stream")) else "unproven"
         payload = read_payload(run.get("stdout"))
         # A seat the caller marked `recovered` holds the findings it recorded one by one in place of a return
-        # (`sidecar_fanout.recover_returns`); the same checks judge them, so only the return itself is excused.
+        # (`review_panel.recover_returns`); the same checks judge them, so only the return itself is excused.
         rows = seat_findings.recover(job["promptFile"]) if run.get("recovered") else None
         if rows:
             payload, record = {"type": "result", "structured_output": rows}, {**record, "recovered": True}

@@ -7,7 +7,8 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/tres_script_strip_guard.py\" --worktree --editor-check --repair-inplace",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/tres_script_strip_guard.py", "--worktree", "--repair-inplace", "--run-target"],
             "timeout": 30,
             "type": "command"
           }
@@ -17,17 +18,8 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/tres_nullstrip_guard.py\" --worktree",
-            "timeout": 60,
-            "type": "command"
-          }
-        ],
-        "matcher": "mcp__godot__run_project|mcp__godot__render_movie"
-      },
-      {
-        "hooks": [
-          {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/runtime_mcp_worktree_guard.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/runtime_mcp_worktree_guard.py"],
             "timeout": 30,
             "type": "command"
           }
@@ -37,7 +29,8 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/godot_run_script_guard.py\"",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/godot_run_script_guard.py"],
             "timeout": 30,
             "type": "command"
           }
@@ -49,17 +42,9 @@
       {
         "hooks": [
           {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/tres_script_strip_guard.py\" --worktree --editor-check --repair-inplace",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/tres_script_strip_guard.py", "--worktree", "--editor-check", "--repair-inplace"],
             "timeout": 30,
-            "type": "command"
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/tres_nullstrip_guard.py\" --worktree",
-            "timeout": 60,
             "type": "command"
           }
         ]

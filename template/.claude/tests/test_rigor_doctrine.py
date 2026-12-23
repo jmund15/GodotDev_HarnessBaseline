@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Rigor doctrine proof: one owner states the bar and the stage table, every stage owner cites it, and the
-retired tier and verdict words are gone. Each case id names one file, phrase or root, so a slice closes on its
+"""Rigor doctrine proof: one owner states the bar, every stage owner in the layer's stage table cites it, and
+the retired tier and verdict words are gone. Each case id names one file, phrase or root, so a slice closes on its
 own cases (`pytest -k`)."""
 import re
 import sys
@@ -13,8 +13,6 @@ REPO = CLAUDE.parent
 sys.path.insert(0, str(CLAUDE / 'tools'))
 BAR_OWNER = CLAUDE / 'skills/orchestration/reference/rigor.md'
 LAYER_OWNER = CLAUDE / 'skills/_brainstorm_shared/rigor_stages.md'
-# Every stage owner, in either layer's table, cites the bar's one home.
-ANCHORS = {'rigor.md': 'rigor.md', 'rigor_stages.md': 'rigor.md'}
 DOCTRINE = ('.claude/commands', '.claude/skills')
 
 RETIRED = (
@@ -71,10 +69,6 @@ def layer_section():
     return LAYER_OWNER.read_text(encoding='utf-8') if LAYER_OWNER.is_file() else ''
 
 
-def bar_text():
-    return BAR_OWNER.read_text(encoding='utf-8') if BAR_OWNER.is_file() else ''
-
-
 def stage_rows(text):
     rows, in_table = [], False
     for line in text.splitlines():
@@ -92,21 +86,20 @@ def stage_rows(text):
 
 def citing_owner_files():
     cases = set()
-    for anchor, text in (('rigor.md', bar_text()), ('rigor_stages.md', layer_section())):
-        rows = stage_rows(text)
-        if not rows:
-            cases.add(('<no stage table in %s>' % anchor, anchor))
-        for _stage, owner, effect, *_ in rows:
-            if not effect.startswith('Nothing'):
-                cases.update((path, anchor) for path in re.findall(r'`([\w./-]+\.md)`', owner))
+    rows = stage_rows(layer_section())
+    if not rows:
+        cases.add('<no stage table in rigor_stages.md>')
+    for _stage, owner, effect, *_ in rows:
+        if not effect.startswith('Nothing'):
+            cases.update(re.findall(r'`([\w./-]+\.md)`', owner))
     return sorted(cases)
 
 
-@pytest.mark.parametrize('path,owner', citing_owner_files(), ids=['%s>%s' % c for c in citing_owner_files()])
-def test_stage_owner_cites_its_rigor_owner(path, owner):
+@pytest.mark.parametrize('path', citing_owner_files())
+def test_stage_owner_cites_the_bar_owner(path):
     assert not path.startswith('<'), path
-    anchor = ANCHORS[owner]
-    assert anchor in (CLAUDE / path).read_text(encoding='utf-8'), '%s does not cite %s' % (path, anchor)
+    text = (CLAUDE / path).read_text(encoding='utf-8')
+    assert BAR_OWNER.name in text, '%s does not cite %s' % (path, BAR_OWNER.name)
 
 
 @pytest.mark.parametrize('case,phrase,roots', RETIRED, ids=[case for case, _, _ in RETIRED])
@@ -142,7 +135,7 @@ def test_proof_corpus_binds_every_doctrine_and_retired_root():
 
 
 def main():
-    cases = [(test_stage_owner_cites_its_rigor_owner, c, 'cites:%s>%s' % c) for c in citing_owner_files()]
+    cases = [(test_stage_owner_cites_the_bar_owner, (c,), 'cites:' + c) for c in citing_owner_files()]
     cases += [(test_retired_phrase_is_gone, row, 'retired:' + row[0]) for row in RETIRED]
     cases += [(test_retired_word_is_gone, row, 'word:' + row[0]) for row in RETIRED_WORDS]
     cases += [(test, (), test.__name__) for test in

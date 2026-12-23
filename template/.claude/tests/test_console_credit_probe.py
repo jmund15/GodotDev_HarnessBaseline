@@ -126,7 +126,7 @@ def plant(home, *, cycle=(-2, 8), grant=200, ledger=None, anchor=None, marker=No
 
 def run(env, *argv):
     result = subprocess.run([sys.executable, str(SCRIPT), *argv], capture_output=True, text=True,
-                            encoding="utf-8", errors="replace", env=env, timeout=60)
+                            encoding="utf-8", errors="replace", env=env)
     try:
         reading = json.loads(result.stdout)
     except ValueError:

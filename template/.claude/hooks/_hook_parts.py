@@ -146,9 +146,9 @@ def part_of(text, n, parts, cap=HOOK_TEXT_CAP, overflow=None):
     return "".join(last) + note(len(lines) - kept_before - len(last))
 
 
-def bounded_report(lead, rows, full_path, cap=HOOK_TEXT_CAP, reserve=0):
+def bounded_report(lead, rows, full_path, cap=HOOK_TEXT_CAP):
     """`lead` (verdict and instruction lines, each ending in a newline), then as many whole `rows` as fit
-    `cap - reserve` UTF-8 bytes in all, then a count line naming `full_path`. Rows are lines without a newline.
+    `cap` UTF-8 bytes in all, then a count line naming `full_path`. Rows are lines without a newline.
 
     Nothing is cut when every row fits. A cut writes `lead` and every row to `full_path`, so the count line's
     pointer reaches the whole list. A file that cannot be written never stops the report: the count line then
@@ -160,7 +160,7 @@ def bounded_report(lead, rows, full_path, cap=HOOK_TEXT_CAP, reserve=0):
         tail = "full list: " + full_path if saved else "full list could not be saved"
         return "  ... %d of %d lines not shown; %s%s" % (dropped, total, tail, NL)
 
-    room = cap - reserve - _size(lead) - max(_size(count_line(total)), _size(count_line(total, False)))
+    room = cap - _size(lead) - max(_size(count_line(total)), _size(count_line(total, False)))
     kept_text, kept, _ = head_of(body, room)
     if kept == total:
         return lead + body
@@ -169,22 +169,6 @@ def bounded_report(lead, rows, full_path, cap=HOOK_TEXT_CAP, reserve=0):
     except OSError:
         return lead + kept_text + count_line(total - kept, False)
     return lead + kept_text + count_line(total - kept)
-
-
-def bounded_decision(wrap, lead, rows, full_path, cap=HOOK_TEXT_CAP):
-    """The JSON document `wrap(report_text)` returns, at most `cap` UTF-8 bytes, carrying `bounded_report`'s text.
-
-    `wrap` puts the text into a hook JSON field and serializes it; JSON escaping makes the document wider than
-    the text, so the reserve grows by the overshoot until the whole document fits."""
-    reserve = _size(wrap(""))
-    out = wrap(bounded_report(lead, rows, full_path, cap, reserve))
-    for _ in range(8):
-        over = _size(out) - cap
-        if over <= 0:
-            break
-        reserve += over
-        out = wrap(bounded_report(lead, rows, full_path, cap, reserve))
-    return out
 
 
 def _write_whole(path, text):
@@ -229,10 +213,28 @@ FAULT_MARK = "reach_fault"
 
 def with_held(payload, contexts):
     """`payload` (a dict) carrying, under `HELD_FIELD`, the size (`merged_size`) of the `contexts` (strings) a PreToolUse
-    dispatcher already holds. The dispatcher hands it to the one member that delivers reference units (`reach_observer`),
+    dispatcher already holds. The dispatcher hands it to the one member that delivers reference units (`reach_carry`),
     so those units fit what the cap leaves behind the other members' notes. The member returns a fault as data, under
     `FAULT_FIELD` of its printed `hookSpecificOutput`, for the dispatcher to hand to `join_contexts`."""
     return dict(payload, **{HELD_FIELD: merged_size(contexts)})
+
+
+def job_messages(payload, environ=None):
+    """The `(name, context)` pair a dispatched job is owed after a call, as a list to put first in `join_contexts`, so
+    it is never the part dropped at the cap. A caller that is no job (no payload `agent_id`, no sidecar name in the
+    environment) gets `[]` before any file is read. One message per call, so two cannot crowd each other past the cap:
+    the dispatcher's words, else the amendment, whose stop delivery covers a call that passed it over."""
+    environ = os.environ if environ is None else environ
+    if not isinstance(payload, dict) or not (payload.get("agent_id") or environ.get("CLAUDE_CODE_SIDECAR")
+                                             or environ.get("CLAUDE_CODE_SIDECAR_PROMPT_FILE")):
+        return []
+    import job_inbox_deliver
+    text = job_inbox_deliver.deliver(payload, environ)
+    if text:
+        return [("job_inbox_deliver", text)]
+    import amend_delivery
+    text = amend_delivery.offer(payload)
+    return [("amend_delivery", text)] if text else []
 
 
 def join_contexts(named, cap=HOOK_TEXT_CAP, faults=(), payload=None):

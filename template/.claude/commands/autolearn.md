@@ -4,14 +4,6 @@ description: Find session learning signals; use /codify for a known item
 
 Phase 2 of `/session_end`. This command owns discovery, the retirement pass and the packet; `/codify` owns every decision and landing.
 
-## When to activate
-
-Trigger on `/session_end` Phase 2 or an explicit request:
-- "autolearn", "learn from this session", "update skills from these corrections"
-- "remember this pattern", "make sure you do X next time"
-
-Do NOT activate for one-off corrections or when the user declines skill modifications.
-
 ## Step 0: Session digest (MANDATORY FIRST STEP)
 
 Signal detection runs over the digest, never over what survived compaction. In `/session_end` Phase 0 already printed it; standalone, run it now:
@@ -36,7 +28,7 @@ python3 .claude/tools/autolearn_outcomes.py held --digest <full-json>
 A session row that does is a repeat signal for `/codify` and cites the listed row's `id`, because the fix recorded there did not hold.
 
 The digest rebuilds the whole session from the live transcript (append-only across compactions). JSON at
-`logs/session_digest_<sid8>.json`; older pre-compaction backups (`logs/pre_compact.json` and its summary companion) are
+`logs/session_digest_<sid8>.json`; the pre-compaction summaries (indexed by `logs/pre_compact.json`) are
 the same schema and only needed if the live transcript is gone. Recovered command-argument rows follow the
 `unattributed` rule in `session_digest.md` §Caveats.
 
@@ -46,19 +38,19 @@ The analyst returns two outputs:
 
 Each proposal names its executor: `/codify` for a guidance or memory edit, a fix job for a code or hook edit, `/worklog` only for a deferral a `worklog_reference` §Do-now gate reason holds. Non-proposal dispositions stay in the audit table even when they leave the packet.
 
-The pass is done when the parent has reconciled the table's distinct IDs and counts against the digest `pages` totals and the `git log` output, read the source rows behind every `accepted` or disputed claim, and ruled on each proposal the analyst returned.
+The pass is done when every friction row has a ruling, and the parent has read the source rows behind every `accepted` or disputed claim and ruled on each proposal the analyst returned.
 
-**Nuance recall (conditional):** apply [Transcript Nuance Recall](agents/transcript_nuance_recall.md), which owns the gate, the quote check and the cached pass. Candidates enter at MEDIUM confidence through the normal filter.
+**Nuance recall (conditional):** apply [Transcript Nuance Recall](agents/transcript_nuance_recall.md), which owns the gate, the quote check and the cached pass. Candidates enter at MEDIUM confidence.
 
 ## Retirement pass (runs beside signal detection)
 
-Codified rules may carry a retirement trigger (`/codify` Step 6). A missing marker is intentional when no invalidating condition is known; it is not malformed and implies no permanence. Scan the declared triggers and propose only rows whose supplied evidence says they fired, so the pass removes as well as adds:
+Codified rules may carry a retirement trigger (`/codify` Step 6). A missing marker is intentional when no invalidating condition is known; it is not malformed and implies no permanence. Scan the declared triggers and propose only rows the scan lists as fired, so the pass removes as well as adds:
 
 ```bash
 python3 .claude/tools/rule_retirement.py --json logs/rule_retirement.json
 ```
 
-Each `fired` row becomes one proposed retirement in the review packet, naming the rule, its trigger and the reason it fired. A fired `review-by` row is proposed as keep (renew the date to when the rule's evidence could next plausibly change, stating that reason in the renewal row), retire, or demote to `.claude/auto-memory/archive/`, citing `git log -1 --format=%cs -- <path>`. A fired `evidence` row is proposed as confirm (delete the marker), revise (rewrite the rule and re-date `since:`), or retire, citing the rows `rule_retirement.py` counted. Each `malformed` row becomes a proposed trigger repair — a trigger no kind matches retires nothing. Report the `undecidable` count with the evidence that was not supplied; do not read it as "still needed". The `driver_notes` listing holds each registry driver note with its `removeWhen`: propose removing a note only when the evidence you hold meets that observation.
+Each `fired` row becomes one proposed retirement in the review packet, naming the rule, its trigger and the reason it fired. Propose keep (renew the date to when the rule's evidence could next plausibly change, stating that reason in the renewal row), retire, or demote to `.claude/auto-memory/archive/`, citing `git log -1 --format=%cs -- <path>`. Each `malformed` row becomes a proposed trigger repair: a trigger no kind matches retires nothing.
 
 ## Signal detection
 
@@ -85,24 +77,17 @@ Scan the session for:
 
 **Packet outcomes** — run `python3 .claude/tools/autolearn_outcomes.py lookup --target <target>` before proposing: a declined row whose reason and signal still hold is not proposed again.
 
-**Ignore:** context-specific one-offs ("use X here" without "always"), ambiguous feedback, and contradictory signals (ask for clarification instead).
+**Ambiguous or contradictory feedback** is asked about, never turned into a change.
 
-## Signal quality filter
+## Mechanism claims
 
-Before proposing any change, ask:
-1. Was this correction repeated, or stated as a general rule?
-2. Would this apply to future sessions, or just this task?
-3. Is it specific enough to be actionable?
-4. Is this **new information** I wouldn't already know? Advice you would give any project does not belong here.
-5. **Falsifiable mechanism claim?** If the entry asserts how a tool/engine/API *behaves* ("X isolates Y", "Z is case-sensitive", "A causes B") — not a preference or observed event — it needs **direct evidence that isolated it**. A fix that changed more than one thing cannot isolate a mechanism (isolation means varying one factor), and a single observation is NOT verification. Run the falsification check now, or save only the observed fact — never the inferred mechanism. A saved mechanism claim MUST carry a `**Verified:** <the check that confirmed it>` line; a mechanism entry lacking it is a defect (greppable by the memory-claim audit).
-
-Only propose changes that pass questions 1–4, and 5 when the entry asserts a mechanism, then `/codify` §Step 2's generalization gates.
+A proposed entry that asserts how a tool/engine/API *behaves* ("X isolates Y", "Z is case-sensitive", "A causes B"), not a preference or observed event, needs **direct evidence that isolated it**. A fix that changed more than one thing cannot isolate a mechanism (isolation means varying one factor), and a single observation is NOT verification. Run the falsification check now, or save only the observed fact, never the inferred mechanism. A saved mechanism claim MUST carry a `**Verified:** <the check that confirmed it>` line; a mechanism entry lacking it is a defect (greppable by the memory-claim audit).
 
 ## Review packet
 
 A packet row is your own verdict; the analyst's proposal is a lead. Before a signal gets a row, run it through [`/codify`](codify.md) §Steps 0–5 yourself, under its `/autolearn` caller contract, reading the source the change touches, and decide its surface there. A signal its §Step 0 rules no change gets no row, and a tool or hook that broke its own design is fixed and reported, never asked (`CLAUDE.interactive.md` §Corrections and surfaced work), because a row the owner must work out costs them the judgment the packet exists to save.
 
-Proposals reach the owner as one packet (`CLAUDE.interactive.md` §Answering and asking the owner), retirements included. Each row names its target file and section, the change (a memory entry's text; a skill's current and proposed text), the signal quote, its confidence and recommendation; recommended rows come first. It also carries `/codify`'s §Step 0 verdict with the target's quoted text and its §Step 2 model scope. It prices the trade: what each occurrence cost and how often it recurs, against the edit's cost in loaded bytes, new code, its proof and any state its guard would need recorded. Recommend a row only when that benefit is larger (`feedback_price_the_tradeoff_before_recommending_it`). The packet ends with the reconciled prompt, friction and `fix` counts. Ask once: apply the recommended rows, choose rows, or apply none. Under an armed `/overnight`, each row becomes a `Q` row parked `owner-domain` in its Close doc, and `/overnight_review` applies the answers.
+Proposals reach the owner as one packet (`CLAUDE.interactive.md` §Answering and asking the owner), retirements included. Each row names its target file and section, the change (a memory entry's text; a skill's current and proposed text), the signal quote, its confidence and recommendation; recommended rows come first. It also carries `/codify`'s §Step 0 verdict with the target's quoted text and its §Step 2 model scope. It prices the trade: what each occurrence cost and how often it recurs, against the edit's cost in loaded bytes, new code, its proof and any state its guard would need recorded. Recommend a row only when that benefit is larger (`feedback_price_the_tradeoff_before_recommending_it`). Ask once: apply the recommended rows, choose rows, or apply none. Under an armed `/overnight`, each row becomes a `Q` row parked `owner-domain` in its Close doc, and `/overnight_review` applies the answers.
 
 ## Applying changes
 

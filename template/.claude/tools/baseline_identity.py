@@ -324,6 +324,18 @@ def _make_hit(path: str, line_no: int, kind: str, token: str, content: str) -> H
                excerpt=content.strip()[:160])
 
 
+def _may_hit(text: str, digest_sets: dict) -> bool:
+    """False when no line of `text` can hold a hit. It hashes each distinct token once, so a clean file, the usual
+    case, skips the line-by-line scan. No token shape spans a line break; `_abbreviation_candidates` also takes a
+    token at a line's edge, so every word is tried here."""
+    if _SESSION_RE.search(text):
+        return True
+    words = set(_WORD_RE.findall(text))
+    tokens = words.union(_run_windows(text), (word.lower() for word in words), _JOINED_RUN_RE.findall(text),
+                         _PATH_RE.findall(text), _HOME_RE.findall(text))
+    return not set().union(*digest_sets.values()).isdisjoint(map(_digest_full, tokens))
+
+
 def _scan_line(path: str, line_no: int, content: str, digest_sets: dict) -> list:
     hits = []
     for window in _run_windows(content):
@@ -364,10 +376,14 @@ _NO_HEADER_PATH = "<diff with no file header>"
 
 
 def _digest_sets(profile: dict) -> dict:
+    """The profile's digests per kind, built at its first scan and kept on it: a caller scans hundreds of files."""
+    if "digest_sets" in profile:
+        return profile["digest_sets"]
     digest_sets = {kind: set(v) for kind, v in digest_kinds(profile).items()}
     # The baseline's stored digests (`build_profile_for_repo`) are what the publish audit scans against.
     for kind, values in (profile.get("stored_digests") or {}).items():
         digest_sets.setdefault(kind, set()).update(values)
+    profile["digest_sets"] = digest_sets
     return digest_sets
 
 
@@ -378,6 +394,7 @@ def scan_changed(diff_text: str, profile: dict) -> list:
     plaintext profile in-process, so both scan modes share one matching engine.
     """
     digest_sets = _digest_sets(profile)
+    may_hit = _may_hit(diff_text, digest_sets)
     hits: list = []
     groups: list = []  # (path, [(line, text)]): lines adjacent in the new file, for the leak gate
     path = None
@@ -399,7 +416,8 @@ def scan_changed(diff_text: str, profile: dict) -> list:
             continue
         if raw.startswith("+"):
             where = path or _NO_HEADER_PATH
-            hits.extend(_scan_line(where, line_no or 0, raw[1:], digest_sets))
+            if may_hit:
+                hits.extend(_scan_line(where, line_no or 0, raw[1:], digest_sets))
             if open_group:
                 groups[-1][1].append((line_no or 0, raw[1:]))
             else:
@@ -475,8 +493,9 @@ def scan_tree(repo_root: Path, digests: Path) -> list:
             text = (repo_root / rel).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        for i, line in enumerate(text.splitlines(), 1):
-            hits.extend(_scan_line(rel, i, line, digest_sets))
+        if _may_hit(text, digest_sets):
+            for i, line in enumerate(text.splitlines(), 1):
+                hits.extend(_scan_line(rel, i, line, digest_sets))
     return hits
 
 

@@ -169,6 +169,10 @@ check(count == 12 and p90 == 11.0, "a writer's p90 is the nearest-rank 90th perc
 count, p90 = ap.history("read-only", str(metrics))
 check(count == 3 and p90 is None, "a sample under ten has no p90", str((count, p90)))
 check(ap.history("writer", str(tmp / "missing.jsonl")) == (0, None), "a missing metrics file is an empty sample")
+# Windows refuses an open while another process swaps the file in; a folder refuses it on every platform.
+locked = tmp / "locked.jsonl"
+locked.mkdir()
+check(ap.history("writer", str(locked)) == (0, None), "a metrics file that will not open is an empty sample")
 past = ap.clause(gate, now=now, window=WINDOW, age_min=200, history=(12, 11.0), shape="writer")
 check("past p90 of n=12 writer jobs (11 min)" in past, "a job older than the p90 says so with its sample size", past)
 within = ap.clause(gate, now=now, window=WINDOW, age_min=5, history=(12, 11.0), shape="writer")

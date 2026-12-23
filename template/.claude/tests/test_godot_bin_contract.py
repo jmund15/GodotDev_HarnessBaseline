@@ -31,7 +31,7 @@ class GodotBinContract(unittest.TestCase):
         scripts = self.temp / ".claude" / "scripts"
         scripts.mkdir(parents=True)
         shutil.copy(ROOT / ".claude" / "scripts" / "godot_bin.sh", scripts / "godot_bin.sh")
-        copy_closure(self.temp / ".claude", "scripts/engine_userdata.py")
+        copy_closure(self.temp / ".claude", "scripts/engine_userdata.py", "scripts/engine_import.py")
         (self.temp / "stub.js").write_text(STUB, encoding="utf-8")
         self.engine = self.temp / "fake_engine.exe"
         try:
@@ -50,13 +50,28 @@ class GodotBinContract(unittest.TestCase):
     def run_script(self, *args, env=None):
         return subprocess.run([BASH, (self.temp / ".claude" / "scripts" / "godot_bin.sh").as_posix(), *args],
                               cwd=self.temp, env=env or self.env, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=120)
+                              encoding="utf-8", errors="replace")
 
     def test_missing_engine_is_refused(self):
         env = dict(self.env, GODOT_BIN=(self.temp / "missing.exe").as_posix())
         done = self.run_script("stub.js", "--headless", env=env)
         self.assertNotEqual(done.returncode, 0, done.stderr)
         self.assertIn("GODOT_BIN is unset or missing", done.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_an_engine_older_than_the_project_never_starts(self):
+        (self.temp / "Game.csproj").write_text('<Project Sdk="Godot.NET.Sdk/4.8.0">', encoding="utf-8")
+        done = self.run_script("stub.js", "--headless")
+        self.assertNotEqual(done.returncode, 0, done.stderr)
+        self.assertIn("4.8.0", done.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_a_launch_stops_when_the_project_cannot_be_imported(self):
+        (self.temp / "project.godot").write_text("", encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(self.temp)], check=True)
+        done = self.run_script("stub.js", "--headless")  # node refuses the import's own arguments
+        self.assertNotEqual(done.returncode, 0, done.stderr)
+        self.assertIn("IMPORT=FAILED reason=the engine import exited", done.stderr)
         self.assertFalse(self.out.exists())
 
     def test_engine_receives_forwarded_args_and_isolated_userdata(self):

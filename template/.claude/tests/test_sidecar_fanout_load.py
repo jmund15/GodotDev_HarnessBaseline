@@ -14,6 +14,7 @@ import json
 import shlex
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -21,21 +22,22 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import provider_bands as pb
 import sidecar_fanout as sf
+import job_state
+from _job_plant import SID, JobPlant
 
 TMP = Path(tempfile.mkdtemp(prefix='sf_load_'))
 PROMPT = TMP / 'p.md'
 PROMPT.write_text('body\n', encoding='utf-8')
-LAUNCHERS = {'anthropic': 'anthropic_sidecar.sh', 'anthropic-secondary': 'anthropic_secondary_sidecar.sh',
-             'anthropic-console-secondary': 'anthropic_console_secondary_sidecar.sh'}
+PLAN_NAMES = ('anthropic', 'anthropic-secondary', 'anthropic-console-secondary')
 DATA = {
     'transports': {
-        name: dict({'costModel': 'plan-quota', 'launcher': '.claude/scripts/' + script,
-                    'status': {'state': 'available'}}, **({} if name == 'anthropic' else {'planOf': 'anthropic'}))
-        for name, script in LAUNCHERS.items()},
+        name: dict({'costModel': 'plan-quota', 'status': {'state': 'available'}},
+                   **({} if name == 'anthropic' else {'planOf': 'anthropic'}))
+        for name in PLAN_NAMES},
     'models': [{'transport': 'anthropic', 'id': 'host-exec-1', 'alias': 'h-exec', 'roles': ['executor']}],
 }
 JOB = {'label': 'j', 'alias': 'h-exec', 'promptFile': str(PROMPT), 'kind': 'scout'}
-PLANS = list(LAUNCHERS)
+PLANS = list(PLAN_NAMES)
 
 
 SIG = ('host-exec-1', None, 'scout')     # what `job_signature(JOB, DATA)` gives
@@ -112,8 +114,8 @@ class Pick(unittest.TestCase):
             for n in range(13):
                 spec = dict(JOB, label='j%d' % n)
                 argv = quiet(sf.plan_job, spec, DATA, TMP, False)[1]
-                placed.append(argv[1].rsplit('/', 1)[-1])
-        on_short = placed.count('anthropic_secondary_sidecar.sh')
+                placed.append(sf.plan_of(argv))
+        on_short = placed.count('anthropic-secondary')
         self.assertLessEqual(on_short * pb.JOB_DRAIN_PCT, 24.0, placed)
         self.assertGreater(on_short, 0)                   # still the first choice while it fits
         self.assertEqual(len(placed), 13)
@@ -141,45 +143,34 @@ class Pick(unittest.TestCase):
 
 
 class LiveLoad(unittest.TestCase):
-    def launcher(self, pid, script, label, record, snapshot=False):
-        name = '%s.%d.sh' % (script, pid) if snapshot else script
-        cmd = ('"C:\\Program Files\\Git\\bin\\bash.exe" /tmp/sidecar-snapshots/%s -m h-exec -f /p/%s.md -l %s '
-               '-X -R %s -P /o/%s.stream' % (name, label, label, record, label))
-        return {'pid': pid, 'ppid': 1, 'name': 'bash.exe', 'cmd': cmd, 'start': '2026-10-14 17:30:00'}
+    def setUp(self):
+        self.plant = JobPlant()
+        self.plant.__enter__()
+        self.addCleanup(self.plant.__exit__)
 
-    def test_launchers_count_once_per_job_on_the_plan_their_script_names(self):
-        table = {}
-        for row_ in (self.launcher(10, 'anthropic_secondary_sidecar.sh', 'a', '/o/a.record.json'),
-                     self.launcher(11, 'anthropic_secondary_sidecar.sh', 'a', '/o/a.record.json', snapshot=True),
-                     self.launcher(12, 'anthropic_secondary_sidecar.sh', 'b', '/o/b.record.json', snapshot=True),
-                     self.launcher(13, 'anthropic_sidecar.sh', 'c', '/o/c.record.json'),
-                     self.launcher(14, 'anthropic_console_secondary_sidecar.sh', 'd', '/o/d.record.json')):
-            table[row_['pid']] = row_
-        table[99] = {'pid': 99, 'ppid': 1, 'name': 'bash.exe', 'cmd': 'bash -c "cat anthropic_secondary_sidecar.sh"',
-                     'start': ''}
-        live = ('host-exec-1', None, None)      # read from the launcher's `-m`; no `-e` or `-G` on these
-        self.assertEqual(sf.live_plan_load(table, DATA),
-                         {'anthropic-secondary': [live, live], 'anthropic': [live], 'anthropic-console-secondary': [live]})
+    def job(self, label, plan, session=SID, **facts):
+        job_state.open_run(session, "L-" + label, self.plant.record(label), label=label, plan=plan, **facts)
+        self.plant.start(label)
 
-    def test_a_plan_wrappers_snapshots_are_named_for_the_shared_base_and_count_for_the_wrapper(self):
-        # Captured 2026-10-14 from the live table: the wrapper runs by its repo path, and each re-exec snapshot of
-        # it is `anthropic_sidecar.sh.<pid>.sh`, the base script every Anthropic plan shares.
-        wrapper = ('"C:\\Program Files\\Git\\bin\\..\\usr\\bin\\bash.exe" '
-                   '.claude/scripts/anthropic_secondary_sidecar.sh -m h-exec -f C:/p/a.md -l a -X -R C:/o/a.record.json')
-        snapshot = ('"C:\\Program Files\\Git\\usr\\bin\\bash.exe" /tmp/sidecar-snapshots/anthropic_sidecar.sh.'
-                    '2827347.sh -m h-exec -f C:/p/a.md -l a -X -R C:/o/a.record.json')
-        row_ = lambda pid, cmd: {'pid': pid, 'ppid': 1, 'name': 'bash.exe', 'cmd': cmd, 'start': ''}
-        table = {1: row_(1, wrapper), 2: row_(2, snapshot), 3: row_(3, snapshot)}
-        self.assertEqual(sf.live_plan_load(table, DATA), {'anthropic-secondary': [('host-exec-1', None, None)]})
+    def load(self):
+        return {plan: list(sigs) for plan, sigs in sf.live_plan_load(DATA).items()}
 
-    def test_a_job_only_its_snapshot_shows_counts_for_the_script_the_snapshot_names(self):
-        snapshot = ('"C:\\Program Files\\Git\\usr\\bin\\bash.exe" /tmp/sidecar-snapshots/anthropic_sidecar.sh.'
-                    '9.sh -m h-exec -f C:/p/b.md -l b -X -R C:/o/b.record.json')
-        table = {1: {'pid': 1, 'ppid': 1, 'name': 'bash.exe', 'cmd': snapshot, 'start': ''}}
-        self.assertEqual(sf.live_plan_load(table, DATA), {'anthropic': [('host-exec-1', None, None)]})
+    def test_every_sessions_running_jobs_count_on_the_plan_each_is_on(self):
+        self.job('a', 'anthropic-secondary', model='h-exec', effort='low', kind='scout')
+        self.job('b', 'anthropic', session='00000000-0000-4000-8000-00000000beef', model='h-exec')
+        self.job('done', 'anthropic')
+        self.plant.end('done', 0)
+        self.assertEqual(self.load(), {'anthropic-secondary': [('host-exec-1', 'low', 'scout')],
+                                       'anthropic': [('host-exec-1', None, None)]})
 
-    def test_an_unreadable_table_counts_nothing(self):
-        self.assertEqual(sf.live_plan_load({}, DATA), {})
+    def test_a_job_counts_from_when_its_runner_began(self):
+        self.job('a', 'anthropic')
+        began = sf.live_plan_load(DATA)['anthropic'][0].started
+        self.assertLess(abs(time.time() - 60 - began), 30)
+
+    def test_a_line_with_no_plan_is_left_out_of_the_count(self):
+        self.job('old', None)
+        self.assertEqual(self.load(), {})
 
 
 # What the launcher left for a job a usage limit stopped mid-run: the p22 record's shape, trimmed.
@@ -220,7 +211,6 @@ class Resume(unittest.TestCase):
             return 0
 
         with patch.object(sf.subprocess, 'call', side_effect=launch), \
-                patch.object(sf, 'supervised_launch', lambda l, child, e, a: child()), \
                 patch.object(sf, '_wait_detached', return_value=(10, False)), \
                 patch.object(sf, 'freeze_fingerprint', return_value=None), \
                 patch.object(sf, 'bound_finished_stream'), \

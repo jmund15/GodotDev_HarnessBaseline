@@ -23,7 +23,7 @@ _module_file = module_file
 
 
 def copy_closure(claude_dir, *entries, src=CLAUDE, omit=(), with_entries=True, flat=False):
-    """Copy `entries` (`.claude`-relative, e.g. "hooks/_wide_runs.py") and their import closure from `src` to the
+    """Copy `entries` (`.claude`-relative, e.g. "hooks/_dispatch_checks.py") and their import closure from `src` to the
     same relative paths under `claude_dir`; `with_entries=False` copies only what they import, for a fixture that
     plants its own copy of an entry; `flat=True` puts every file directly in `claude_dir`, for a fixture that stages
     a tool and its siblings in one folder. Returns the paths copied."""

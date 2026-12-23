@@ -29,9 +29,9 @@ The other five keys are required; the last `Triage:` line of a message counts:
 
 Standing reach is derived from load_census's standing files and imports, never declared.
 
-Callers read one shape: `derive(changes, tags)` over `planned_changes`, `changes_from_index` or
+Callers read one shape: `derive(changes, tags)` over `planned_changes` or
 `changes_from_commit`; `raises(fields, result)` compares reach and oracle, the path-derivable fields.
-`domain_keys(paths, claude_dir)` is the tag-name domain an escape row and a review yield row key on.
+`domain_keys(paths, claude_dir)` is the tag-name domain a review yield row keys on.
 The tool prints facts and admits nothing: a drive states its sizing by judgment beside what `lookup` derives
 (`drive_spine.md` §Sizing), and a sizing below a derived value says why.
 """
@@ -491,7 +491,7 @@ def planned_changes(paths):
 
 def domain_keys(paths, claude_dir):
     """The tag names `derive` reports over planned `paths`, or `["untagged"]` when it reports none: the one
-    domain function an escape row and a review yield row both key on."""
+    domain function a review yield row keys on."""
     try:
         result = derive(planned_changes(paths), load_tags(claude_dir))
     except OSError:
@@ -560,42 +560,6 @@ def _changes(statuses, read_patch, read_post_image):
 
     return [Change(path, letter, load_hunk=load_hunk, load_file=lambda p: read_post_image(p))
             for letter, path in statuses]
-
-
-def changes_from_index(repo, paths, git_env, rest):
-    """The content the commit `git commit <rest>` publishes: the index, or the working tree for a pathspec or
-    `-a` commit (the same rule `staged_paths` applies), limited to `paths`. Raises OSError when git cannot
-    read the diff."""
-    wanted = {str(p).replace("\\", "/") for p in paths}
-    source = _git_commit.commit_source(rest, repo, git_env)
-    if source is None:
-        raise OSError("a -i commit that mixes index and working-tree content")
-    worktree = source == "worktree"
-    if worktree:
-        base = ["HEAD"]
-    elif _git_commit.parse_commit_args(rest)[1]:
-        parent = _git_commit.run_git(["rev-parse", "-q", "--verify", "HEAD~1"], repo, git_env)
-        base = ["--cached", parent.strip() if parent else _EMPTY_TREE]
-    else:
-        base = ["--cached"]
-    listing = _git_commit.run_git(["-c", "core.quotepath=false", "diff", "-M", "--relative", "--name-status", "-z"] + base,
-                                  repo, git_env)
-    if listing is None:
-        raise OSError("git diff --name-status %s" % " ".join(base))
-    statuses = [(letter, path) for letter, path in _name_status(listing) if path in wanted]
-
-    def read_post_image(path):
-        if worktree:
-            try:
-                with open(os.path.join(repo, *path.split("/")), encoding="utf-8", errors="replace") as fh:
-                    return fh.read()
-            except OSError:
-                return None
-        return _git_commit.run_git(["show", ":./" + path], repo, git_env)
-
-    patch_args = ["diff", "-U0", "-M", "--relative", "--no-color", "--no-ext-diff"] + base
-    return _changes(statuses, lambda: _git_commit.run_git(["-c", "core.quotepath=false"] + patch_args, repo, git_env),
-                    read_post_image)
 
 
 def changes_from_commit(repo, sha):
@@ -702,17 +666,19 @@ def _format_oracle(values):
 def _cmd_lookup(args, tags):
     res = derive(planned_changes(args.paths), tags, root=Path(args.claude_dir).resolve().parent,
                  acceptance=args.acceptance)
+    print("derived: reach=%s oracle=%s" % (res.reach, _format_oracle(res.oracle)))
+    paths = {}  # one line per tag, with every path it matches
     for m in res.matches:
-        sets = " ".join("%s=%s" % kv for kv in sorted(m.sets.items()))
-        line = "%s: tag %s sets %s" % (m.path, m.tag, sets)
+        line = "tag %s sets %s" % (m.tag, " ".join("%s=%s" % kv for kv in sorted(m.sets.items())))
         if m.conditional:
             line += " (%s)" % m.why
         if m.probe:
             line += "; probe: %s%s" % (m.probe, "" if m.probe_validated else " [unvalidated]")
-        print(line)
+        paths.setdefault(line, []).append(m.path)
+    for line, matched in paths.items():
+        print("%s; paths: %s" % (line, ", ".join(matched)))
     for index, reason in res.invalid:
         print("invalid entry %d: %s" % (index, reason), file=sys.stderr)
-    print("derived: reach=%s oracle=%s" % (res.reach, _format_oracle(res.oracle)))
     return 0
 
 

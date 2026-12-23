@@ -8,7 +8,7 @@ stamp-inputs:
 
 # `/workstation_setup` — Engine toolchain phases
 
-Read at `/workstation_setup` Phase 8 when the godot layer is installed; Phases T1–T6 run in order, and T7 runs inside Phase 9. Entrypoint: [`../workstation_setup.md`](../workstation_setup.md). The command's report format and statuses apply to every row here.
+Read at the `/workstation_setup` phase that names one of these sections, when the godot layer is installed; T1–T6 run in order, and T7 is the smoke gate. Entrypoint: [`../workstation_setup.md`](../workstation_setup.md). The command's report format and statuses apply to every row here.
 
 `workstation_profile.py stamp` re-runs this layer's cheap checks through `tools/workstation_profile_godot.py`: a .NET SDK on PATH, `GODOT_BIN` resolving to an existing file, and each `nuget.config` local feed folder existing. It refuses on any failure.
 
@@ -91,8 +91,9 @@ Local only; cloud sessions disable it:
    background) reports real pass counts, not zero-match. Runs take this checkout's test lock plus a
    runtime slot: while a suite on this checkout is live, or `LOCK_TIMEOUT` shows the slots full,
    mark the row DEFERRED-PEER-CONTENTION with the exact command.
-3. Godot MCP boots the project: `mcp__godot__run_project`, then `get_debug_output` shows no startup
-   errors, then `stop_project`.
+3. Godot MCP boots the project: `mcp__godot__run_project {projectPath: <linked worktree>}`
+   (`rules/godot_files.md` §MCP tools), then `get_debug_output` shows no startup errors, then
+   `stop_project`.
 
 ## Tool updates — report only
 
@@ -101,4 +102,5 @@ Rows for the command's Tool updates table, in the same `UPDATE-AVAILABLE <instal
 | Tool | Installed | Latest | Upgrade owner |
 |---|---|---|---|
 | csharp-ls | `dotnet tool list -g` | `dotnet tool search csharp-ls --take 1` | §T4 step 4 |
+| godot-mcp-runtime | the `.mcp.json` pin | `npm view godot-mcp-runtime version` | the stack-update owner `reference/project_stack.md` names |
 | Godot engine | the `reference/project_stack.md` pin | the engine's release feed | the stack-update owner `reference/project_stack.md` names |

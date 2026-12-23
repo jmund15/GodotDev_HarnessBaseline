@@ -55,20 +55,9 @@ class JobInboxTests(unittest.TestCase):
         os.utime(path, (stamp, stamp))
 
     def sidecar_entry(self, label, record):
-        """The shape `dispatch_table.register_sidecars` writes, trimmed from a live session's state file."""
-        entry = {"kind": "sidecar", "id": "%s:%s:toolu_01" % (record.parent, label), "record": str(record),
-                 "fanout_dir": str(record.parent), "task_id": None, "launched_at": 1795459329.96,
-                 "jobs": [{"label": label, "model": "opus", "effort": "high", "launcher": "anthropic_secondary",
-                           "record": str(record), "fanout_dir": None, "kind": "sidecar"}],
-                 "call": "toolu_01", "writes": False}
-        import _hook_state
-        path = _hook_state.state_path(SESSION)
-        try:
-            state = json.loads(Path(path).read_text(encoding="utf-8"))
-        except OSError:
-            state = {}
-        state.setdefault("dispatch_table_pending", []).append(entry)
-        Path(path).write_text(json.dumps(state), encoding="utf-8")
+        """A launch of this session, by the line its launcher writes."""
+        import job_state
+        job_state.open_run(SESSION, "L-" + label, str(record), label=label)
 
     def resolve(self, target, session=SESSION):
         return self.tool.resolve_key(target, session, roots=[self.projects])
@@ -146,8 +135,7 @@ class JobInboxTests(unittest.TestCase):
     def run_cli(self, *args):
         env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.root), "CLAUDE_CODE_SESSION_ID": SESSION,
                "HARNESS_HOOK_STATE_DIR": str(self.state), "CLAUDE_CONFIG_DIR": str(self.base / "login")}
-        return subprocess.run([sys.executable, str(TOOL), *args], text=True, capture_output=True, env=env,
-                              timeout=60)
+        return subprocess.run([sys.executable, str(TOOL), *args], text=True, capture_output=True, env=env)
 
     def test_the_cli_prints_the_path_it_wrote_and_how_it_keyed(self):
         done = self.run_cli("send", "ae4084af70f433908", "--text", "word from the owner")

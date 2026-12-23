@@ -12,6 +12,7 @@ import types
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import review_panel  # noqa: E402
 import sidecar_fanout  # noqa: E402
 
 FAILURES = []
@@ -39,28 +40,28 @@ def fold_prompt(task, records):
         args = types.SimpleNamespace(fold=".claude/commands/agents/review_fold.md", fold_subject=["spec"],
                                      ledger_task=task, ledger_premise_commits=None, max_parallel=1,
                                      authorize=None, dry_run=True)
-        fc = sidecar_fanout.fold_check
+        fc = review_panel.fold_check
         saved = (fc.parse_subject_spec, fc.route, fc.independent_verdicts, sidecar_fanout.plan_job,
-                 sidecar_fanout.add_concurrency_guard, sidecar_fanout.fold_probe, sidecar_fanout.print_plan)
+                 sidecar_fanout.add_concurrency_guard, review_panel.fold_probe, sidecar_fanout.print_plan)
         env = {k: os.environ.get(k) for k in ("HARNESS_TASK_RECORD_DIR", "CLAUDE_CODE_SESSION_ID")}
         os.environ["HARNESS_TASK_RECORD_DIR"] = str(records_dir)
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
         fc.parse_subject_spec = lambda spec: subject
         fc.route = lambda rows, subjects: ({"F1": 0}, [], [])
         fc.independent_verdicts = lambda rows, subjects, out: (root / "verdicts.json", root / "verdicts.json")
-        sidecar_fanout.plan_job = lambda spec, data, out_dir, authorize, stage=None, prefer=None: {}
+        sidecar_fanout.plan_job = lambda spec, data, out_dir, prefer=None: {}
         sidecar_fanout.add_concurrency_guard = lambda planned, jobs, max_parallel, out_dir: []
-        sidecar_fanout.fold_probe = lambda args, seats=(), data=None: {}
+        review_panel.fold_probe = lambda args, seats=(), data=None: {}
         sidecar_fanout.print_plan = lambda planned, max_parallel: None
         try:
-            sidecar_fanout.run_review_fold(review, args, {}, root)
-            label = sidecar_fanout.FOLD_LABEL.format(1)
+            review_panel.run_review_fold(review, args, {}, root)
+            label = review_panel.FOLD_LABEL.format(1)
             prompt, findings = root / (label + "_prompt.md"), root / (label + "_findings.json")
             rows = json.loads(findings.read_text(encoding="utf-8"))["findings"] if findings.exists() else []
             return (prompt.read_text(encoding="utf-8") if prompt.exists() else ""), rows
         finally:
             (fc.parse_subject_spec, fc.route, fc.independent_verdicts, sidecar_fanout.plan_job,
-             sidecar_fanout.add_concurrency_guard, sidecar_fanout.fold_probe, sidecar_fanout.print_plan) = saved
+             sidecar_fanout.add_concurrency_guard, review_panel.fold_probe, sidecar_fanout.print_plan) = saved
             for key, value in env.items():
                 if value is None:
                     os.environ.pop(key, None)

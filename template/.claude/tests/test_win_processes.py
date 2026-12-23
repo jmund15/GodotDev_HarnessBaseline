@@ -2,7 +2,7 @@
 """Proof for hooks/_win_processes.py, the Windows process-table reader.
 
 The Win32 calls are planted, so the cases decide what the reader does with their answers on any OS: the
-command-line parse, a failed listing, one unopenable process, a read bounded to named pids, a liveness read,
+command-line parse, a failed listing, one unopenable process, a liveness read,
 and a command-line read that is broken for every process. The last case reads this machine's live table on Windows.
 
     python3 .claude/tests/test_win_processes.py
@@ -72,17 +72,13 @@ ME = os.getpid()
 LISTED = [(4, 0, "System"), (ME, 1, "python.exe"), (900, ME, "bash.exe")]
 
 
-def planted_table(commands, unopenable=(), pids=None, opened=None):
-    def opening(pid, *a):
-        if opened is not None:
-            opened.append(pid)
-        return None if pid in unopenable else pid
+def planted_table(commands, unopenable=()):
     return with_attrs({"listing": lambda: LISTED,
-                       "open_process": opening,
+                       "open_process": lambda pid, *a: None if pid in unopenable else pid,
                        "close": lambda handle: None,
                        "times": lambda handle: (133000000000000000, 20000000, 10000000),
                        "command_line": lambda handle: commands.get(handle, "")},
-                      w.table if pids is None else lambda: w.table(pids))
+                      w.table)
 
 
 def main():
@@ -110,14 +106,6 @@ def main():
     case("a process that cannot be opened keeps an empty row and the rest are read", unopenable)
     case("a command-line read that cannot read this process itself raises OSError",
          lambda: raises_oserror(lambda: planted_table({})))
-
-    def bounded():
-        opened = []
-        got = planted_table({ME: "python proof", 900: "bash x.sh"}, pids=(900, 555), opened=opened)
-        return sorted(got) == sorted([ME, 900]) and got[900]["cmd"] == "bash x.sh" and 4 not in opened, (got, opened)
-    case("named pids read only their own handles and this process's; an absent pid has no row", bounded)
-    case("a bounded read with a broken command-line read raises OSError",
-         lambda: raises_oserror(lambda: planted_table({900: "bash x.sh"}, pids=(900,))))
 
     def liveness(answered, code):
         def exit_code(handle, out):

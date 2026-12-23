@@ -54,14 +54,12 @@ def panel(tmp_path, monkeypatch):
         "model": "requested-test", "effort": "high", "tier": "executor", "mandates": ["harness-quality"], "mustRead": []}})
     write(artifacts / "roster.json", [{"key": "harness-quality", "mandates": ["harness-quality"], "tier": "executor"}])
     write(artifacts / "blobs.json", {"subject.md": blob})
-    (artifacts / "inputs").mkdir()
     monkeypatch.chdir(main)
     monkeypatch.setenv("HARNESS_REVIEW_LEDGER", "ledger.jsonl")
-    monkeypatch.setenv("HARNESS_ESCAPE_LOG", "escape.jsonl")
     argv = ["review", "--workflow-dir", str(directory.relative_to(main)), "--seats-file", str((artifacts / "seats.json").relative_to(main)),
             "--root", str(subject.relative_to(main)), "--expect-total", "0", "--stage", "candidate",
             "--subject", "doc:subject.md", "--roster", str((artifacts / "roster.json").relative_to(main)),
-            "--inputs", str((artifacts / "inputs").relative_to(main)), "--head", head,
+            "--head", head,
             "--blobs", str((artifacts / "blobs.json").relative_to(main)), "--out", "out/report.json"]
     return main, subject, argv, head, blob
 
@@ -101,7 +99,7 @@ def test_intake_absolutizes_paths_but_not_revisions(panel, monkeypatch):
     monkeypatch.setattr(post_check, "review", lambda args, **kw: captured.append(args) or 0)
     assert post_check.main(argv) == 0
     args = captured[0]
-    for name in ("root", "workflow_dir", "seats_file", "roster", "inputs", "blobs", "out"):
+    for name in ("root", "workflow_dir", "seats_file", "roster", "blobs", "out"):
         path = Path(getattr(args, name))
         assert path.is_absolute(), (name, path)
         assert path.is_relative_to(main)
@@ -134,16 +132,16 @@ def test_other_path_flags_at_intake(panel, monkeypatch):
 
 
 def test_sidecar_close_uses_same_intake(panel, monkeypatch):
-    import sidecar_fanout
+    import review_panel
     main, subject, argv, head, blob = panel
     captured = []
     monkeypatch.setattr(post_check, "review", lambda args, **kw: captured.append(args) or 0)
     args = SimpleNamespace(ledger_stage="candidate", ledger_subject="doc:subject.md",
-        ledger_roster=".claude/scratch/panel/roster.json", ledger_inputs=".claude/scratch/panel/inputs",
+        ledger_roster=".claude/scratch/panel/roster.json",
         ledger_task="proof", ledger_head=head,
         ledger_blobs=".claude/scratch/panel/blobs.json", root=str(subject.relative_to(main)))
-    assert sidecar_fanout.close_review(args, Path(".claude/scratch/panel")) == 0
+    assert review_panel.close_review(args, Path(".claude/scratch/panel")) == 0
     parsed = captured[0]
-    for name in ("sidecar_dir", "out", "root", "roster", "inputs", "blobs"):
+    for name in ("sidecar_dir", "out", "root", "roster", "blobs"):
         assert Path(getattr(parsed, name)).is_absolute(), name
     assert parsed.head == head

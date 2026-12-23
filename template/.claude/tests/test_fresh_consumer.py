@@ -6,7 +6,6 @@
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -87,14 +86,8 @@ def case2(rows):
     missing = undeclared_mandates(CLAUDE, rows)
     check(label, not missing, ", ".join("%s (%s)" % item for item in missing))
     check("2 a shipped doc naming a key only the project file holds is flagged", planted_fixture_flags())
-    unhashed = []
-    for key in sorted(catalog):
-        try:
-            if review_ledger.rule_hash(key, CLAUDE, catalog) is None:
-                unhashed.append(key)
-        except Exception as exc:  # noqa: BLE001
-            unhashed.append("%s (%s)" % (key, exc))
-    check("2 every composed catalog key's rule_hash computes", not unhashed, ", ".join(unhashed))
+    problems = review_ledger.check_keys(catalog, CLAUDE, {})
+    check("2 every composed catalog key's home resolves", not problems, ", ".join(problems))
 
 
 def planted_fixture_flags():
@@ -163,21 +156,6 @@ def case5(lock_path):
     check(label, code == 0, out.strip()[-400:])
 
 
-def case6():
-    label = "6 index_composition without a baseline file prints no baseline set"
-    with tempfile.TemporaryDirectory() as tmp:
-        db = Path(tmp) / ".search-index"
-        db.mkdir()
-        con = sqlite3.connect(str(db / "search.db"))
-        con.execute("CREATE TABLE chunks(file_path TEXT)")
-        con.execute("INSERT INTO chunks VALUES ('.claude/a.md')")
-        con.commit()
-        con.close()
-        code, out = run([str(CLAUDE / "tools" / "index_composition.py")], env_root=tmp)
-    ok = code == 0 and "no baseline set" in out and not re.search(r"vs .*baseline:", out)
-    check(label, ok, "exit %s: %s" % (code, out.strip()[-300:]))
-
-
 def case8():
     label = "8 shipped external_models.json holds no account fields (credit, credentialFile)"
     data = json.loads((CLAUDE / "reference" / "external_models.json").read_text(encoding="utf-8"))
@@ -230,7 +208,6 @@ def main():
         case3(rows)
         case4(json.loads(lock_path.read_text(encoding="utf-8")))
         case5(lock_path)
-    case6()
     case8()
     case9()
     print("%d failure(s), %d skip(s)" % (len(FAILURES), len(SKIPS)))

@@ -33,7 +33,7 @@
 
 .EXIT CODES
   0   PASS          all tiers clear, baseline ratcheted on growth or explained deletion
-  1   FAIL          a suite reported failures -> model runs step-5 adjudication
+  1   FAIL          a suite reported failures, or the build a doc-comment defect -> model runs step-5 adjudication
   2   INVALID       silent-skip signature / below sentinel -> results untrustworthy
   3   WARN          unexplained count drop -> needs user ack
   4   BLOCKED       preflight, guard, or build failure -> fix before re-running
@@ -92,8 +92,8 @@ param(
     # (exit 7). The wait holds nothing and prints a WAIT line naming the holder. 0 = probe once, do not wait.
     #
     # DEFAULTS TO WAITING because the caller is an agent that must decide something: a bare exit 7 hands back no
-    # verdict, and the documented invocation is `run_in_background: true` (commands/regression_gate.md), where blocking
-    # is free and process exit is exactly what wakes the session with the verdict. 30min covers a full suite run by the
+    # verdict, and the documented invocation is `-Detach` (commands/regression_gate.md), where blocking is free and the
+    # caller reads the verdict from the run's file. 30min covers a full suite run by the
     # holder. Expiry WAKES, it never kills (feedback_timeouts_wake_dont_kill.md): the gate ends BUSY and the caller
     # re-invokes; the holder is never touched.
     [int]      $WaitSec = 1800,
@@ -134,7 +134,7 @@ Set-StrictMode -Version Latest
 $script:VerdictRows = [ordered]@{
     'PASS'        = @{ code = 0;   meaning = 'All tiers clear.'; next = 'Proceed. Stage any baseline diff.' }
     'STATIC_PASS' = @{ code = 0;   meaning = 'Preflight, guards, build and DOCS passed. The .cs gate is NOT satisfied.'; next = 'The main check runs the full gate after the land; run one locally only to reproduce a main-check red (change_control §Gate cadence).' }
-    'FAIL'        = @{ code = 1;   meaning = 'Real test failures.'; next = 'Follow regression_gate.md §Failure handling: repair in-scope failures, then re-run the failing -Filter.' }
+    'FAIL'        = @{ code = 1;   meaning = 'Real test failures, or a doc-comment defect (a DocComment: id).'; next = 'Follow regression_gate.md §Failure handling: repair in-scope failures, then re-run the failing -Filter.' }
     'INVALID'     = @{ code = 2;   meaning = 'Silent-skip signature or below the architectural floor. Counts are untrustworthy.'; next = 'Do not read the counts. Verify the affected surface per change_control §Gate cadence, then re-run.' }
     'WARN'        = @{ code = 3;   meaning = 'Unexplained count drop. Baseline not written.'; next = 'Fix any counting or ratchet defect and re-verify. Ask the user only to accept lost coverage.' }
     'BLOCKED'     = @{ code = 4;   meaning = 'Preflight, guard or build red.'; next = 'Fix the cause on the PREFLIGHT or guard line, then re-run. gate_last.md lists each guard''s remediation.' }
@@ -186,8 +186,6 @@ function Show-GateHelp {
 
 if ($Help) { Show-GateHelp; exit 0 }
 
-. (Join-Path $PSScriptRoot 'WideRunGuard.ps1')
-Assert-WideRunAllowed -Entry 'regression_gate.ps1' -Repo $Repo -Flags @(@('StaticOnly', 'RouteOnly', 'Watch', 'Detach') | Where-Object { $PSBoundParameters.ContainsKey($_) })
 . (Join-Path $PSScriptRoot 'GodotProcess.ps1')
 $repo = Resolve-TestRepo -Repo $Repo -ScriptsRoot $PSScriptRoot
 . (Join-Path $PSScriptRoot 'TwinCheckout.ps1')
@@ -256,12 +254,13 @@ $script:BaselineAction = 'unknown'   # threaded to the result record by Complete
 $script:CommentOnlyEvidence = $null
 $script:ReusedFrom   = $null   # producer record id when this run reused a verdict
 $script:ReusedFailedTests = @() # producer's failing tests on a reused-FAIL
+$script:DocDefects   = @()     # one `DocComment:<file>:<code>` id per defective doc comment; the suites run, then the gate FAILs on them
 $script:PeersSeen    = $false  # any suite-boundary peer snapshot non-empty
 $script:ActivityKind = 'waiter' # 'waiter' until Enter-GateHeld holds the lease, then 'gate': a waiting gate holds nothing
 $script:GateOwnerRoot = $null  # Resolve-GateOwnerRoot, once, before the first activity write
 $script:PeersSeenList = @()    # the peer records behind PeersSeen, for the starved BUSY line
 $script:Load        = $null    # peers and slot holders observed at the verdict, recorded in the ledger
-$script:Waited       = $false  # Enter-GateHeld saw a busy checkout or a taken machine lane; a gate that waited re-checks REUSE
+$script:Waited       = $false  # Enter-GateHeld saw a busy checkout; a gate that waited re-checks REUSE
 $script:WaitTickSec  = 60      # how often a long wait prints its WAIT line
 $suiteResults        = [ordered]@{}
 $script:Stages       = [System.Collections.Generic.List[object]]::new()
@@ -369,7 +368,7 @@ function Complete-Gate {
     # hiccup must never fail a gate.
     $ft = @()
     try {
-        $ft = @($script:ReusedFailedTests)
+        $ft = @($script:ReusedFailedTests) + @($script:DocDefects)
         foreach ($k in $suiteResults.Keys) {
             $sr = $suiteResults[$k]
             if ($sr.r.failedTests) { $ft += @($sr.r.failedTests) }
@@ -437,6 +436,10 @@ function Complete-Gate {
 function Exit-IfStaticRoute {
     param($Route)
     if ($NoReuse -and $Route.eligible) { $Route = [pscustomobject]@{ eligible = $false; reason = 'no-reuse'; base = ''; files = @() } }
+    if ($script:DocDefects.Count -gt 0 -and ($Route.eligible -or $StaticOnly)) {
+        Add-Detail 'The doc-comment defects above are the only red: this route runs no suite.'
+        Complete-Gate 'FAIL' 1
+    }
     if ($Route.eligible) {
         Assert-TreeStable -Phase 'comment-only'
         $script:CommentOnlyEvidence = $Route
@@ -706,21 +709,13 @@ function Format-HolderLine {
     "holder=$(([string] $H.Kind) -replace ' ', '-') pid=$pidText session=$sess since=$(Format-HolderSince $H.Since) held=$($H.HeldSec)s label=`"$(([string] $H.Label) -replace '"', "'")`""
 }
 
-# The entry wait's one BUSY verdict: the holders its own probe found, or the machine lanes it waited on when the lane
-# stage blocked (`-LaneWaited`, Enter-GateHeld's own fact) and no checkout holder is left. Only that block reads the
-# lanes, and the line then carries lock=machine-slots, so the verdict names the lock it actually waited on; an
-# unrelated live lane holder never becomes the cause.
+# The entry wait's one BUSY verdict, naming the holders its own probe found.
 function Complete-EntryBusy {
-    param([string] $Site, [string] $Checkout, [object[]] $Holders = @(), [int] $WaitedSec = 0, [bool] $LaneWaited = $false)
+    param([string] $Site, [string] $Checkout, [object[]] $Holders = @(), [int] $WaitedSec = 0)
     $h = @($Holders)
     if ($h.Count -eq 0) { $h = @(Get-CheckoutHolders -Checkout $Checkout) }
-    $lock = ''
-    if ($h.Count -eq 0 -and $LaneWaited) {
-        $h = @(Get-SlotHolders -Checkout $Checkout -Families 'machine-slots')
-        if ($h.Count -gt 0) { $lock = 'machine-slots' }
-    }
     $next = if ($h.Count -gt 0) { Get-BusyNext $h[0] } else { 're-invoke: the holder left as the wait ended' }
-    Complete-Busy -Site $Site -Holders $h -WaitedSec $WaitedSec -Next $next -Lock $lock
+    Complete-Busy -Site $Site -Holders $h -WaitedSec $WaitedSec -Next $next
 }
 
 # The step the BUSY line names, by what held the checkout.
@@ -785,7 +780,6 @@ function Enter-GateHeld {
               "waited=$([int]($now - $t0).TotalSeconds)s left=$([int][math]::Max(0, ($deadline - $now).TotalSeconds))s")
     }
     $h = @()
-    $laneWaited = $false
     while ($true) {
         $h = @(Get-CheckoutHolders -Checkout $Checkout)
         if ($h.Count -gt 0) { & $say $h }
@@ -793,15 +787,10 @@ function Enter-GateHeld {
         if ($h.Count -eq 0 -or $lockOnly) {
             $takeMs = [int][math]::Min(5000, [math]::Max(0, ($deadline - (Get-Date)).TotalMilliseconds))
             $l = Enter-HeldCheckout -Repo $Checkout -Label "gate $runId" -TimeoutMs $takeMs
-            # A checkout can be free while every machine lane is taken: the take then waits its 5 s slice and comes
-            # back with no lane (or holds one after a wait). That is a wait too, and the REUSE re-check below wants it.
-            # The lane stage also counts the broker's own start, so only a full second is a lane wait.
-            $laneWait = if ($l.Acquired -and $l.Row) { [double]$l.Row.wait.lane } else { 0 }
-            $laneWaited = $laneWaited -or ($l.Blocker -eq 'machine-slots') -or ($laneWait -ge 1)
             if ($l.Acquired) {
                 $late = @(Get-CheckoutHolders -Checkout $Checkout -LateOnly)
                 if ($late.Count -eq 0) {
-                    $script:Waited = ($state.Key -ne '') -or $laneWaited
+                    $script:Waited = $state.Key -ne ''
                     # A quiet checkout waited for nothing: the probe's own time is not a wait.
                     $waitedSec = if ($script:Waited) { [int]((Get-Date) - $t0).TotalSeconds } else { 0 }
                     Emit "WAIT site=$Site acquired=1 waited=${waitedSec}s abandoned=$([int][bool]$l.Abandoned)"
@@ -822,7 +811,7 @@ function Enter-GateHeld {
         if ((Get-Date) -ge $deadline) { break }
     }
     $waited = [int]((Get-Date) - $t0).TotalSeconds
-    Complete-EntryBusy -Site $Site -Checkout $Checkout -Holders $h -WaitedSec $waited -LaneWaited $laneWaited
+    Complete-EntryBusy -Site $Site -Checkout $Checkout -Holders $h -WaitedSec $waited
 }
 function Exit-GateHeld {
     if (-not $script:HeldLease) { return }
@@ -1066,6 +1055,7 @@ if ($Watch) {
     Invoke-StageWatch -OutPath $Out -BatchPath $batchPath -IntervalSec $WatchIntervalSec
     exit $script:WatchExit
 }
+$null = Enter-KeepAwake
 
 # ---------------------------------------------------------------- cross-session REUSE
 # A peer's completed verdict for byte-identical content + the same gate code + the same coverage contract + a live
@@ -1290,7 +1280,7 @@ function Invoke-BaselineRatchet {
         return (New-RatchetResult "skipped:$reason" 'WARN' 3 $null)
     }
     $engineRaw = $BaselineRaw
-    if ($EngineProfile -and $EngineProfile.Total -gt 0) {   # no ERROR line at all means no logs were read, not a clean engine
+    if ($EngineProfile) {
         try { $engineRaw = Set-EngineErrorsText -Raw $BaselineRaw -Profile $EngineProfile -Previous (Get-Prop $Baseline 'engine_errors' $null) }
         catch { $detail.Add("engine_errors baseline not updated: $($_.Exception.Message)") }
     }
@@ -1439,13 +1429,13 @@ if (-not $sdk -or -not $engine) {
 }
 if (-not $probe.ok) {
     Emit "ENGINE=MISMATCH sdk=$sdk engine=$engine"
-    Add-Detail "csproj Godot.NET.Sdk/$sdk vs engine $engine at $godotBin. STOP — a version disagreement surfaces as mass Integration failures scattered across unrelated domains, indistinguishable from a real regression. Point GODOT_BIN at an engine matching csproj, or install it. Bump csproj ONLY when deliberately upgrading (and bump session_context_loader.py GODOT_VERSION with it). NOTE: a mismatched engine regenerates the csproj SDK line to match itself on boot/import — if csproj is dirty and you didn't edit it, that is this drift, not a real edit."
+    Add-Detail "csproj Godot.NET.Sdk/$sdk vs engine $engine at $godotBin. STOP — a version disagreement surfaces as mass Integration failures scattered across unrelated domains, indistinguishable from a real regression. Point GODOT_BIN at an engine matching csproj, or install it. Bump csproj ONLY when deliberately upgrading (through /update_project_stack, which carries every surface that copies the pin). NOTE: a mismatched engine regenerates the csproj SDK line to match itself on boot/import — if csproj is dirty and you didn't edit it, that is this drift, not a real edit."
     Complete-Gate 'BLOCKED' 4
 }
 Emit "ENGINE=OK ver=$sdk"
 if (Test-InteractiveSessionLocked) {
     Emit "SESSION=LOCKED"
-    Add-Detail "The console session is locked (LogonUI.exe is running). Advisory only: a windowed engine runs much slower on a locked desktop, and only the windowed Render unit is windowed; every other unit runs headless."
+    Add-Detail "The console session is locked (LogonUI.exe is running). Advisory only: a lock blocks nothing, and only the windowed Render unit opens a window. Its frames are paced by the clock, not the display (Resolve-RunMode)."
 }
 
 # ---------------------------------------------------------------- static guards
@@ -1506,11 +1496,14 @@ if ($docHits.Count -gt 0) {
     Add-Detail (($docHits | Select-Object -First 40) -join "`n")
     Add-Detail '``````'
     Add-Detail 'Rule: `.claude/rules/csharp_patterns.md` §Core Conventions. Full-tree sweep: `.claude/scripts/doc_warning_check.sh`.'
-    Complete-Gate 'BLOCKED' 4
-}
-Emit 'DOCS=OK'
+    $script:DocDefects = @($docHits | ForEach-Object {
+        if ($_ -match '^(?<file>.+?)\(\d+,\d+\): warning (?<code>\w+)') {
+            'DocComment:' + ([System.IO.Path]::GetRelativePath($repo, $Matches.file) -replace '\\', '/') + ':' + $Matches.code
+        }
+    } | Select-Object -Unique)
+} else { Emit 'DOCS=OK' }
 
-$commentRoute = Get-CommentOnlyRoute -Repo $repo -Tree $script:RunTree -LedgerDir $ledgerDir
+$commentRoute = Get-CommentOnlyRoute -Repo $repo -Tree $script:RunTree -LedgerDir $ledgerDir -GateIdentity $script:GateIdentity
 Exit-IfStaticRoute -Route $commentRoute
 
 # ------------------------------------------- 4b. [Tool] cascade import gate
@@ -1640,13 +1633,18 @@ function Merge-LogicResults {
     $worst = @($Results | Where-Object { $_.silentSkip -or $_.status -in @('LOCK_TIMEOUT', 'LOCKED') -or $_.status -in $script:IncompleteStatuses -or $_.status -notin @('GREEN', 'DONE') })
     $status = if ($skip) { 'SILENT_SKIP' } elseif ($worst.Count -gt 0) { [string] $worst[0].status } else { 'GREEN' }
     $show = if ($worst.Count -gt 0) { $worst[0] } else { $Results[0] }
+    # Each unit's failedMessages is a name -> message map; the adjudication looks a failed test up by name.
+    $messages = @{}
+    foreach ($r in $Results) {
+        if ($r.failedMessages -is [System.Collections.IDictionary]) { foreach ($k in $r.failedMessages.Keys) { $messages[$k] = $r.failedMessages[$k] } }
+    }
     [ordered]@{
         label = 'Logic'; raw = (($Results | ForEach-Object { "## $($_.label)`n$($_.raw)" }) -join "`n"); exit = (($Results | ForEach-Object { [int] $_.exit }) | Measure-Object -Maximum).Maximum
         status = $status; elapsed = (($Results | ForEach-Object { [double] $_.elapsed }) | Measure-Object -Maximum).Maximum; outPath = $show.outPath
         passed = $(if ($uncounted.Count -gt 0) { -1 } else { [int] (($Results | ForEach-Object { $_.passed }) | Measure-Object -Sum).Sum })
         failed = $(if ($uncounted.Count -eq $Results.Count) { -1 } else { [int] (($Results | Where-Object { $_.failed -ge 0 } | ForEach-Object { $_.failed }) | Measure-Object -Sum).Sum })
         silentSkip = [bool] $skip
-        failedTests = @($Results | ForEach-Object { $_.failedTests }); failedMessages = @($Results | ForEach-Object { $_.failedMessages })
+        failedTests = @($Results | ForEach-Object { $_.failedTests }); failedMessages = $messages
     }
 }
 
@@ -1661,7 +1659,7 @@ function Test-SuiteTiers {
     # Parsed failures remain red even when the executor also reports a count shortfall.
     if ($R.passed -ge 0 -and $R.failed -gt 0) { return @{ tier = 'FAILING'; note = "failed=$($R.failed) — genuine test failure, not a count-drift signal" } }
     if ($R.silentSkip)            { return @{ tier = 'INVALID'; note = "silent-skip signature with no parsed failures" } }
-    if ($R.status -in @('LOCK_TIMEOUT', 'LOCKED')) { return @{ tier = 'LOCKED'; note = "lock-wait window expired — a live holder owns this checkout's lock, the machine's local-work lanes or every runtime slot (the wrapper's STATUS=LOCK_TIMEOUT line names which)" } }
+    if ($R.status -in @('LOCK_TIMEOUT', 'LOCKED')) { return @{ tier = 'LOCKED'; note = "lock-wait window expired — a live holder owns this checkout's lock or every runtime slot (the wrapper's STATUS=LOCK_TIMEOUT line names which)" } }
     if ($R.status -in $script:IncompleteStatuses) { return @{ tier = 'INCOMPLETE'; note = "status=$($R.status): the child returned no readable result (its output: $($R.outPath)) — NOT a regression signal" } }
     if ($R.passed -lt 0)          { return @{ tier = 'UNPARSED'; note = "no 'Failed: N, Passed: M' line in wrapper output — do NOT treat as green" } }
     if ($R.passed -lt $sentinel)  { return @{ tier = 'INVALID'; note = "passed=$($R.passed) below architectural floor $sentinel — GodotRuntimeExecutor likely failed" } }
@@ -1693,7 +1691,7 @@ function Complete-LockedGate {
         Emit ("LOCKED label={0} lock={1} dur={2}s wait={3}s" -f $x.label, $(if ($x.lock) { $x.lock } else { 'unknown' }),
             $x.elapsedSec, [math]::Round([double] $x.lockWaitMs / 1000.0, 0))
     }
-    Add-Detail "## Machine-busy — test lock held`n`nAt least one suite reported LOCK_TIMEOUT/LOCKED: its lock-wait window expired while a live holder owned this checkout's lock, the machine's local-work lanes or every runtime slot (the wrapper's STATUS=LOCK_TIMEOUT line names which). Not a regression. The gate ends BUSY and names the live holders of the lock it waited on; re-invoke with -RetryOnly once they end."
+    Add-Detail "## Machine-busy — test lock held`n`nAt least one suite reported LOCK_TIMEOUT/LOCKED: its lock-wait window expired while a live holder owned this checkout's lock or every runtime slot (the wrapper's STATUS=LOCK_TIMEOUT line names which). Not a regression. The gate ends BUSY and names the live holders of the lock it waited on; re-invoke with -RetryOnly once they end."
     $families = @(Get-LockedFamilies -Results $lockedChildren)
     $slots = @(Get-SlotHolders -Checkout $repo -Families $families)
     Complete-Busy -Site 'locked' -Holders $slots -Lock ($families -join ',') -Next (Get-SlotNext $slots)
@@ -1717,8 +1715,7 @@ function Assert-UnitsAdmitted {
     }
 }
 
-# Runs units as this gate's held children in one pool under its run dir; results land in $script:PoolResults. The gate
-# first returns its own local-work lane (RuntimeSlots.ps1 Exit-HeldCheckoutLane): each child takes its own. The
+# Runs units as this gate's held children in one pool under its run dir; results land in $script:PoolResults. The
 # pool's -OnPoll is the mid-run editor check (every 5 s): a hit ends the pool, which kills every child, before the gate
 # hands off. Afterwards the run dir is reaped of any orphaned Godot and every child's admission is checked.
 $script:PoolResults = @()
@@ -1730,7 +1727,6 @@ $script:GateChildLockWaitMs = 300000
 $script:EditorPollSw = [System.Diagnostics.Stopwatch]::StartNew()
 function Invoke-GatePool {
     param([object[]] $Units, [string] $Phase, [switch] $RecompilePass)
-    Exit-HeldCheckoutLane -Lease $script:HeldLease
     $gpRunDir = $script:RunDir
     $gpRecompile = [bool] $RecompilePass
     $w = Get-RunPoolWidth
@@ -1951,6 +1947,7 @@ if (-not $RetryOnly) {
         }
     } catch {
         $engineProfile = $null
+        Emit "ENGINE_ERRORS=UNREAD reason=$($_.Exception.Message)"
         Add-Detail "ENGINE_ERRORS scan failed (advisory, no verdict effect): $($_.Exception.Message)"
     }
 }
@@ -2006,6 +2003,7 @@ if ($tiers -contains 'INCOMPLETE') {
     Add-Detail 'A suite did not FINISH — a unit returned no readable result (no wrapper output, no or malformed TRX) after the retry pass, with no machine-busy signature. Each unit''s wrapper.out under TRX_DIR shows what it printed. Nothing failed; the counts are partial by construction and prove nothing either way. Re-run the gate; -RetryOnly keeps prior green batches. Do NOT interpret the counts and do NOT treat this as a pass.'
     Complete-Gate 'INCOMPLETE' 6
 }
+if ($script:DocDefects.Count -gt 0) { Complete-Gate 'FAIL' 1 }
 # ---------------------------------------------------------------- ratchet
 $testWip = Get-TestWorkInProgress -Repo $repo
 $ratchet = Invoke-BaselineRatchet -SuiteResults $suiteResults -Baseline $baseline -BaselineRaw $baselineRaw `

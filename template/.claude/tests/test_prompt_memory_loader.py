@@ -147,12 +147,12 @@ def main():
              and speaks(bare, TASK, "pml00010"))
 
         hook = os.path.join(tree, "hooks", "prompt_memory_loader.py")
-        raw = [subprocess.run([sys.executable, hook], input=text, capture_output=True, text=True, timeout=90, env=env)
+        raw = [subprocess.run([sys.executable, hook], input=text, capture_output=True, text=True, env=env)
                for text in ('"notice"', "[1, 2]", "null", "42", "not json")]
         case("non-object and unreadable payloads are no-ops that exit 0",
              all(r.returncode == 0 and r.stdout.strip() in ("", "{}") and not r.stderr.strip() for r in raw))
         proc = subprocess.run([sys.executable, hook], input=json.dumps({"session_id": "pml00011", "prompt": TASK}),
-                              capture_output=True, text=True, timeout=90, env=env)
+                              capture_output=True, text=True, env=env)
         case("the registered command shape imports, runs and exits 0 with the nudge",
              proc.returncode == 0 and "Traceback" not in proc.stderr and "auto-memory" in proc.stdout)
     finally:

@@ -134,20 +134,22 @@ for case in CASES:
     print("%-38s want=%-5s got=%-5s %s  | %s"
           % (label, want, got, "OK " if ok else "FAIL", reason))
 
-launcher = os.path.join(TMP, 'probe.sh')
+runner = os.path.join(TMP, 'fake_runner.py')
 count = os.path.join(TMP, 'count')
-with open(launcher, 'w', encoding='utf-8', newline='\n') as fh:
-    fh.write('n=$(( $(cat "$VC_COUNT" 2>/dev/null || printf 0) + 1 ))\n'
-             'printf "%s" "$n" > "$VC_COUNT"\n'
-             '[ "$n" = 1 ] && { echo "REFUSED memory headroom" >&2; exit 12; }\n'
-             'while [ "$#" -gt 0 ]; do\n'
-             '  if [ "$1" = -R ]; then shift; rec="$1"; fi\n'
-             '  shift\n'
-             'done\n'
-             'printf \'{"exitCode":0,"servedModel":"probe-model"}\\n\' > "$rec"\n')
+with open(runner, 'w', encoding='utf-8', newline='\n') as fh:
+    fh.write("import os, sys\n"
+             "path = os.environ['VC_COUNT']\n"
+             "n = int(open(path).read()) + 1 if os.path.exists(path) else 1\n"
+             "open(path, 'w').write(str(n))\n"
+             "if n == 1:\n"
+             "    sys.stderr.write('REFUSED memory headroom')\n"
+             "    sys.exit(12)\n"
+             "open(sys.argv[sys.argv.index('-R') + 1], 'w').write(\n"
+             "    '{\"exitCode\":0,\"servedModel\":\"probe-model\"}')\n")
 with patch.dict(os.environ, {'LAUNCH_MIN_COMMIT_GIB': '0', 'LAUNCH_MIN_PHYSICAL_GIB': '0',
-                             'VC_COUNT': count}):
-    got, reason = void_check.preflight(launcher.replace('\\', '/'), 'probe-model')
+                             'VC_COUNT': count}), \
+        patch.object(void_check.sidecar_launch, 'RUNNER', runner):
+    got, reason = void_check.preflight('probe-plan', 'probe-model')
 with open(count, encoding='utf-8') as fh:
     attempts = fh.read()
 ok = got == 'VALID' and attempts == '2'

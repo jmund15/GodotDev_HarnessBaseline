@@ -3,11 +3,7 @@
 
 Coverage: `check(payload)` runs in-process inside pre_bash_dispatch (Bash, PowerShell, Monitor),
 post_read_dispatch (read family, Write, WebFetch, WebSearch) and post_edit_dispatch (Write, Edit, Bash, Workflow).
-This file's own PostToolUse registration uses the anchored matcher
-`^(?:Agent|Workflow|TaskStop|TaskOutput|Skill|ToolSearch|LSP|NotebookEdit|mcp__.*)$` for the
-long-running tools no dispatcher covers. Short coordination tools (AskUserQuestion, SendMessage,
-the Task list, worktree, cron and notification tools) stay uncovered; UserPromptSubmit is their
-backstop.
+prompt_dispatch runs `main()` for every prompt, the backstop for the tools no dispatcher covers.
 
 `unbounded_scan_guard.py` denies recursive grep before it runs, but only for commands that pass
 through this project's hooks in the shapes it parses. This reaper contains what slips through.
@@ -29,8 +25,7 @@ Throttle: at most one process snapshot per THROTTLE_SEC machine-wide. The fast p
 `os.stat` of `.claude/.cache/runaway-scan-reaper.stamp`; a winner claims the window through a
 `_file_lock` lock (`acquire(lock, 0)`) before touching the stamp. A held lock skips this pass
 silently; the lock is never reclaimed by age, only when its holder's handle is gone. Autonomous drives send no prompts for hours, hence
-tool-call coverage as well as UserPromptSubmit. A tool two entries cover (a Write, or an mcp__
-tool both post_read_dispatch and the narrow registration match) runs the reaper twice, which the
+tool-call coverage as well as UserPromptSubmit. A tool two dispatchers cover runs the reaper twice, which the
 throttle absorbs.
 
 This is a separate module rather than a mode of `shell_census.py`: the census snapshot is a

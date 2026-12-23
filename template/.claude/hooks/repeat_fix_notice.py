@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Hook: PreToolUse on Write|Edit — at the first edit of a runtime harness file, name its counted fixes.
+Hook: PreToolUse on Write|Edit — at the first edit of a runtime harness file fixed more than once, name its newest fixes.
 
 `reference/mechanism_litmus.md` (*A fix re-asks the litmus*) routes a repeated fix into a redesign. The
 decision it informs is the edit, and the fact it needs is the file's own fix history, read from git when
 the edit happens: `mechanism_census.counted_fixes` counts the file's fix commits since `FIX_SINCE`
 (every fix counts; a redesign commit with its plan restarts the count). Two or
 more is a repeat (`mechanism_census.MIN_REPEAT_FIXES`, the census's own floor for listing a file). The notice reports facts only: the
-count, the newest fix subjects and the clause's pointer. The clause's history read binds every mechanism and its
+newest fix subjects and the clause's pointer. It prints no count, which only grows and reads as a score. The clause's history read binds every mechanism and its
 redesign route only the files the census lists as most-fixed; which applies and what to do is the author's, and the
 hook does not order a redesign. A data file (`mechanism_census.mechanism_path` is the one definition, shared with the
 census's listing) is silent: its fixes change a value, so no decision of a mechanism repeats. Once per path, agent and
@@ -56,12 +56,12 @@ def process(input_data):
     key = "repeat_fix_notice:" + normalize(path) + _agent_suffix(input_data.get("agent_id"))
     if not fire_once_since_compaction(input_data.get("session_id") or "", key):
         return None
-    fixes = mechanism_census.counted_fixes(root, "HEAD", mechanism_census.FIX_SINCE, paths=(rel,))[0].get(rel, [])
+    fixes = mechanism_census.counted_fixes(root, "HEAD", mechanism_census.FIX_SINCE, paths=(rel,)).get(rel, [])
     if len(fixes) < mechanism_census.MIN_REPEAT_FIXES:
         return None
     subjects = "; ".join("%s %s" % (f["sha"], f["subject"][:SUBJECT_CAP]) for f in fixes[:SHOWN_SUBJECTS])
     return {"context": (
-        f"[repeat-fix] {rel} has {len(fixes)} counted fix commits, newest first: "
+        f"[repeat-fix] {rel} was fixed before; its newest fixes: "
         f"{subjects}. Clause: reference/mechanism_litmus.md, A fix re-asks the litmus. Its history read binds "
         "any mechanism; its redesign route binds the files the census lists as most-fixed."
     )}

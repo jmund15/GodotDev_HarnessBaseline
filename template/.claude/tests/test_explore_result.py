@@ -254,7 +254,7 @@ def command_line():
         jobs.write_text(json.dumps({"spillDir": str(out), "jobs": [
             {"label": "explore-%s" % key, "seat": key} for key, _ in lenses]}), encoding="utf-8")
         proc = subprocess.run([sys.executable, str(TOOLS / "explore_result.py"), str(jobs)],
-                              capture_output=True, text=True, encoding="utf-8", timeout=120, env=dict(os.environ))
+                              capture_output=True, text=True, encoding="utf-8", env=dict(os.environ))
         saved = tmp / "explore_result.json"
         check("the command writes the full result beside the jobs file", saved.is_file(), proc.stderr[-300:])
         body = json.loads(saved.read_text(encoding="utf-8")) if saved.is_file() else {}
@@ -266,7 +266,7 @@ def command_line():
               proc.stdout[-400:])
         check("the saved result holds every claim", len(body.get("claims", [])) > 0 and body.get("coverage"), list(body))
         proc = subprocess.run([sys.executable, str(TOOLS / "explore_result.py"), str(tmp / "absent.json")],
-                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+                              capture_output=True, text=True, encoding="utf-8")
         check("an unreadable jobs file exits 2", proc.returncode == 2, (proc.returncode, proc.stderr[-300:]))
 
 

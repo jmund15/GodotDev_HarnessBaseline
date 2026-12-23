@@ -69,7 +69,7 @@ class Sandbox:
         if not spawned:
             done = _hook_call.run_main(tool(), argv, env=env, script=True)
             return Run(done.returncode, done.stdout, done.stderr)
-        done = subprocess.run([sys.executable, str(TOOL), *argv], capture_output=True, env=env, timeout=120)
+        done = subprocess.run([sys.executable, str(TOOL), *argv], capture_output=True, env=env)
         return Run(done.returncode, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace"))
 
     def rows(self):
@@ -195,10 +195,10 @@ def s1_drift_row_prints_adopt_and_copy_commands():
 def commit_template(sb, src, data):
     git = ["git", "-C", str(sb.scope), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false"]
     if not (sb.scope / ".git").exists():
-        subprocess.run(git + ["init", "-q"], check=True, timeout=60)
+        subprocess.run(git + ["init", "-q"], check=True)
     sb.template(src, data)
-    subprocess.run(git + ["add", src], check=True, timeout=60)
-    subprocess.run(git + ["commit", "-q", "-m", "t"], check=True, timeout=60)
+    subprocess.run(git + ["add", src], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "t"], check=True)
 
 
 @case

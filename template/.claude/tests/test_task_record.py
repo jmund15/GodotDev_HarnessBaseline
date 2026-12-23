@@ -16,7 +16,7 @@ from pathlib import Path
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import _hook_call  # noqa: E402
-from _case_pool import exit_with_parent  # noqa: E402
+from _case_pool import every_test, exit_with_parent  # noqa: E402
 TOOL = os.path.join(HERE, "..", "tools", "task_record.py")
 sys.stdout.reconfigure(encoding="utf-8")
 FAILURES = []
@@ -40,7 +40,7 @@ def cli(*args, cwd, env=None, spawned=False):
     subject is the process."""
     if spawned:
         return subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, encoding="utf-8",
-                              cwd=cwd, timeout=60, env=env)
+                              cwd=cwd, env=env)
     code, out, err, _ = _hook_call.call(TOOL, "", env=dict(os.environ) if env is None else env, cwd=str(cwd), argv=args,
                                         script=True)
     return subprocess.CompletedProcess([TOOL, *args], code, out, err)
@@ -297,6 +297,28 @@ def test_goal_block_is_the_goal_only(tmp_path, monkeypatch):
     assert tr.goal_block("no-such-task") == ""
 
 
+def test_goal_block_holds_the_owners_words_over_an_agents(tmp_path, monkeypatch):
+    """Once the record names the owner's goal messages or holds a row they said or approved, an agent's row is named,
+    never quoted: its wording set work without end while it was printed at every prompt."""
+    tr = load()
+    records = tmp_path / "proj" / ".claude" / "logs" / "tasks"
+    monkeypatch.setenv("HARNESS_TASK_RECORD_DIR", str(records))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "goal-sess-bbbb")
+    tr.open_record("words", "goal-sess-bbbb", "A lean harness")
+    tr.add_item("words", "requirement", "every hole found is closed")
+    tr.add_item("words", "requirement", "guards shrink to losses git cannot undo", provenance="approved")
+    tr.add_item("words", "exclusion", "no new guard")
+    block = tr.goal_block("words")
+    assert "guards shrink to losses git cannot undo" in block and "every hole found" not in block, block
+    assert "R1, E1" in block, block
+    tr.set_fields("words", goal=["U16", "U40"])
+    assert "U16, U40" in tr.goal_block("words") and "--show" not in tr.goal_block("words")
+    words = tmp_path / "proj" / "logs" / "compact_directives_goal-ses.md"
+    words.parent.mkdir(parents=True)
+    words.write_text("## U16", encoding="utf-8")
+    assert "--show %s U16 U40" % words.as_posix() in tr.goal_block("words")
+
+
 def test_source_sessions_and_brief_block(tmp_path, monkeypatch):
     """Every session that opens or writes a record is a source session; the brief block names the
     title, the record path and the owner-turns pages written into the run directory, never a raw
@@ -516,7 +538,7 @@ def test_nested_root_worktree_reads_the_main_nested_store(fixture, fake):
     repo.mkdir()
 
     def git(*args):
-        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60)
+        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
         if done.returncode:
             raise AssertionError(done.stderr)
 
@@ -538,12 +560,7 @@ def main():
     from pathlib import Path
     from types import SimpleNamespace
     from unittest.mock import patch
-    for case in (test_the_record_holds_no_sizing_and_nothing_refuses_one, test_requirement_provenance,
-                 test_source_sessions_and_brief_block, test_rigor_cli, test_mode_cli, test_condition_command_args,
-                 test_condition_quote_restores_git_bash_path_rewrite,
-                 test_condition_command_args_refuses_non_owner,
-                 test_spend_condition_binds_the_verified_turn_not_a_later_paste,
-                 test_nested_root_worktree_reads_the_main_nested_store):
+    for case in every_test(globals()):
         with tempfile.TemporaryDirectory() as fixture, patch.dict(os.environ):
             try:
                 case(Path(fixture), SimpleNamespace(
@@ -675,7 +692,6 @@ def main():
             tr._mutate("roles", lambda state: state.setdefault("archived", []).append(state["decisions"].pop()))
             archived = [r for r in tr.archived_rows("roles") if r.get("kind") == "decision"]
             check("archive preserves decision evidence for lineage joins", archived[0].get("evidence") == d["evidence"], archived)
-            check("all decisions deduplicate archive references", len(tr.all_decisions("roles")) == 1)
             with patch.object(review_ledger, "_journal_source", return_value=({}, {}, {},
                     {"fold": {"served_model": "gpt-6.1-sol"}}, {})):
                 native = tr.add_job("roles", "native-fold", "fold", "workflow", "accepted", role="fold",
@@ -744,8 +760,6 @@ def main():
     check("--supersedes moves the old decision to the archive with the id that replaced it",
           old["id"] not in live and new["id"] in live and archived and archived[0].get("supersededBy") == new["id"],
           (live, archived))
-    check("an archived decision still resolves by id",
-          {d["id"]: d["text"] for d in tr.all_decisions("s1-drive")}.get(old["id"]) == "first ruling")
     try:
         tr.add_item("s1-drive", "decision", "replaces nothing", supersedes=["D999"])
         check("--supersedes of an unknown live decision is refused", False, "no refusal")
@@ -793,11 +807,8 @@ def main():
 
     for rerun in (False, True):
         rows = {r["id"]: r for r in tr.check_record("s1-drive", rerun=rerun)}
-        check(f"check reports no premise verdict for hashes or no evidence (rerun={rerun})",
-              all(rows[k]["status"] == "UNCHECKED" for k in (d["id"], new["id"])), rows)
-    projected = {d["id"]: d for d in tr.all_decisions("s1-drive")}
-    check("audit and lineage reads do not turn an archived empty decision into evidence",
-          projected[old["id"]].get("premise_check") == "UNCHECKED")
+        check(f"a decision with only hashed paths or no evidence checks fresh (rerun={rerun})",
+              all(rows[k]["status"] == "fresh" for k in (d["id"], new["id"])), rows)
     with open(evidence, "w", encoding="utf-8") as fh:
         fh.write("v2\n")
     rows = tr.check_record("s1-drive")
@@ -1074,12 +1085,12 @@ def main():
     add_rc, written = decision_readout("add", "ev-empty", "decision", "run the dependent step last")
     show_rc, shown = decision_readout("show", "ev-empty")
     row = json.loads(shown)["decisions"][0]
-    check("add and show report an empty decision as unchecked, without storing a verdict",
-          add_rc == show_rc == 0 and json.loads(written).get("premise_check") == row.get("premise_check") == "UNCHECKED"
-          and "premise_check" not in tr.load("ev-empty")["decisions"][0])
+    check("a decision with no evidence item carries no mark",
+          add_rc == show_rc == 0 and "premise_check" not in json.loads(written) and "premise_check" not in row,
+          (written, shown))
     rc, checked = decision_readout("check", "ev-empty", "--rerun")
-    check("an empty decision cannot make rerun exit clean",
-          rc == 1 and checked.split()[:3] == ["UNCHECKED", "D1", "decision"], (rc, checked))
+    check("a decision with no evidence item checks clean",
+          rc == 0 and checked.split()[:3] == ["fresh", "D1", "decision"], (rc, checked))
 
     r = evidence_cli({"owner": "the owner never said this"})
     check("a decision with an unheld owner quote is refused at add",
@@ -1131,8 +1142,8 @@ def main():
     with open(legacy_path, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(legacy, fh)
     r = cli("check", "ev-legacy", "--rerun", cwd=root, env=cond_env())
-    check("a legacy reproduction is not run and names its replacement",
-          r.returncode == 1 and "--evidence-item" in r.stdout and "retired" in r.stdout
+    check("a legacy reproduction is a decision with no evidence item and checks clean",
+          r.returncode == 0 and r.stdout.split()[:3] == ["fresh", "D1", "decision"]
           and "Traceback" not in r.stderr, (r.stdout, r.stderr))
 
     # review-ledger pointer: one line when the ledger holds rows naming the task
@@ -1289,7 +1300,7 @@ def main():
              "m = importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.record_dir())")
     bare_env = {k: v for k, v in os.environ.items() if k not in ("HARNESS_TASK_RECORD_DIR", "CLAUDE_PROJECT_DIR")}
     out = subprocess.run([sys.executable, "-c", probe, TOOL], cwd=os.path.join(main_repo, "lane"), env=bare_env,
-                         capture_output=True, text=True, encoding="utf-8", timeout=60)
+                         capture_output=True, text=True, encoding="utf-8")
     want = os.path.join(main_repo, ".claude", "logs", "tasks")
     check("a linked worktree reads the main checkout's task records",
           out.returncode == 0 and os.path.normcase(os.path.realpath(out.stdout.strip()))

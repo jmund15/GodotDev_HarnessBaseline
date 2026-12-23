@@ -169,9 +169,11 @@ function Get-FilterSilenceBudgetMs {
 # tagged classes it cannot render in .skipped, and run_test_suite.ps1 refuses a run whose .skipped is non-empty. An unreadable filter or one
 # selecting no class fails closed to headless.
 # -Declared is a mode the caller already decided (the pool's planner); it skips the derivation and returns an empty .skipped. .engineArgs are the engine flags
-# for the mode. Headless runs with the Dummy audio driver implied and a fixed 60 fps step: physics-paced tests run faster
-# than real time, so a headless test costs its game time, not the wall clock. A windowed run names the Dummy audio driver,
-# so no test run plays through the machine's speakers.
+# for the mode. Every test run steps at a fixed 60 fps, so a frame count is a fixed game time on any host, and a run costs
+# its game time, not the wall clock. A windowed run also turns V-Sync off: with the display powered off a V-Sync frame
+# stalls until the unit hangs. The engine skips its own frame pacing under a fixed step (`--max-fps` does nothing), so a
+# test that reads a drawn image waits for that image, never for a frame count. Headless implies the Dummy audio driver; a
+# windowed run names it, so no test run plays through the machine's speakers.
 function Resolve-RunMode {
     param([Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Filter, [switch] $Windowed,
           [ValidateSet('', 'headless', 'windowed')] [string] $Declared = '')
@@ -185,7 +187,7 @@ function Resolve-RunMode {
             elseif ($tagged.Count -lt $selected.Count) { $skipped = [string[]]@($tagged | ForEach-Object { $_.fqn }) }
         }
     }
-    $engineArgs = if ($mode -eq 'headless') { '--headless --fixed-fps 60' } else { '--audio-driver Dummy' }
+    $engineArgs = '--fixed-fps 60 ' + $(if ($mode -eq 'headless') { '--headless' } else { '--audio-driver Dummy --disable-vsync' })
     [pscustomobject]@{ mode = $mode; skipped = $skipped; engineArgs = $engineArgs }
 }
 
@@ -504,12 +506,13 @@ function New-IntegrationPlan {
         }
     }
     $renderExcl = Format-RenderExclusions -Classes $RenderClasses
+    $quarantineClause = if ($Quarantine) { "&$Quarantine" } else { '' }
     $i = 0
     $rows = @(foreach ($b in $batches) {
         $i++
         [pscustomobject]@{
             label = "Integration_B$i"; segs = @($b.segs); expectedSec = [math]::Round($b.sec, 1); unmeasured = [bool] $b.unmeasured; windowed = $false
-            filter = '(' + (($b.segs | ForEach-Object { "FullyQualifiedName~Tests.Integration.$_." }) -join '|') + ')' + (($b.excl | ForEach-Object { "&FullyQualifiedName!~Tests.Integration.$_." }) -join '') + $renderExcl + "&$Quarantine"
+            filter = '(' + (($b.segs | ForEach-Object { "FullyQualifiedName~Tests.Integration.$_." }) -join '|') + ')' + (($b.excl | ForEach-Object { "&FullyQualifiedName!~Tests.Integration.$_." }) -join '') + $renderExcl + $quarantineClause
             status = 'PENDING'; passed = 0; failed = 0; elapsed = 0; workWall = 0; ran = $false; trx = ''; out = ''
         }
     })
@@ -517,7 +520,7 @@ function New-IntegrationPlan {
         $m = Get-UnitMeasure -Manifest $Manifest -Keys @($script:RenderUnit)
         $rows += [pscustomobject]@{
             label = $script:RenderUnit; segs = @($script:RenderUnit); expectedSec = $(if ($m.measured) { [math]::Round($m.sec, 1) } else { 3.0 }); unmeasured = (-not $m.measured); windowed = $true
-            filter = '(' + (($RenderClasses | ForEach-Object { "FullyQualifiedName~$_." }) -join '|') + ")&$Quarantine"
+            filter = '(' + (($RenderClasses | ForEach-Object { "FullyQualifiedName~$_." }) -join '|') + ')' + $quarantineClause
             status = 'PENDING'; passed = 0; failed = 0; elapsed = 0; workWall = 0; ran = $false; trx = ''; out = ''
         }
     }

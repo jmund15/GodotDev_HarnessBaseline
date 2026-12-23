@@ -155,8 +155,7 @@ def status_fixture():
             fh.write("\n".join(lines) + "\n")
     old = time.time() - 4000
     os.utime(os.path.join(d, "w-stalled.stream"), (old, old))
-    r = subprocess.run([sys.executable, MOD, "--status", d], capture_output=True, text=True,
-                       timeout=60, encoding="utf-8", env=dict(os.environ, SIDECAR_STALL_SEC="900"))
+    r = subprocess.run([sys.executable, MOD, "--status", d], capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, SIDECAR_STALL_SEC="900"))
     states = {}
     for ln in r.stdout.splitlines():
         parts = ln.split()

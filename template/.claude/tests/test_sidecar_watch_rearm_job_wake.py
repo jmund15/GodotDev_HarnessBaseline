@@ -1,101 +1,99 @@
-"""Prove a Workflow run's completion notice carries the project's job wake lines through the rearm hook.
+"""Proof cases for hooks/sidecar_watch_rearm.py: a completion notice carries its wake, and every other prompt is silent.
 
-The `sidecar_watch_rearm` hook runs the `job_wake` command of `project_subsystems/adaptation.json` for the folder the
-run wrote into, and prints nothing for another task, a command with no output or a project that declares none. The
-host record is the captured one, `fixtures/wake_digest/workflow_host.json`, with a planted spillDir.
-
-    python3 .claude/tests/test_sidecar_watch_rearm_job_wake.py
+A wait's notice brings the wake its output holds. A Workflow run's notice brings the project's `job_wake` lines for the
+folder the run wrote into, and names the check its claims still owe. The host record is the captured one under
+`fixtures/wake_digest`; its index line is written by `job_state`.
 """
 import json
 import os
-from pathlib import Path
-import re
-import subprocess
 import sys
-import tempfile
-import time
+import unittest
+import unittest.mock
 
-ROOT = Path(__file__).resolve().parent.parent
-MEMBER = ROOT / "hooks" / "sidecar_watch_rearm.py"
-SID = "rearmwake0-0000-0000-0000-000000000000"
-GROUP = "running or queued (no live watcher):"
-passed = 0
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _job_plant import ROOT, SID, JobPlant  # noqa: E402
+import _hook_call  # noqa: E402
+import _hook_state  # noqa: E402
+import watch_records  # noqa: E402
 
-
-def check(ok, label, detail=""):
-    global passed
-    if not ok:
-        raise AssertionError("%s: %s" % (label, detail))
-    passed += 1
-    print("PASS", label)
+HOOK = os.path.join(ROOT, "hooks", "sidecar_watch_rearm.py")
+NOTICE = ("<task-notification><task-id>%s</task-id>%s<status>completed</status><summary>Background command \"Wait\" "
+          "completed (exit code 0)</summary></task-notification>")
+CLAIM = "```claims\n%s\n```" % json.dumps({"claim": "c", "polarity": "supports", "evidence": [{"file": "f.txt", "quote": "q"}]})
 
 
-def process(pid):
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + " " + (
-        "winpid=%d " % pid if os.name == "nt" else "") + "pid=%d" % pid
+class ANotice(unittest.TestCase):
+    def setUp(self):
+        self.plant = JobPlant()
+        self.plant.__enter__()
+        self.addCleanup(self.plant.__exit__)
+        with open(os.path.join(ROOT, "tests", "fixtures", "wake_digest", "workflow_host.json"), encoding="utf-8") as fh:
+            self.host = {k: v for k, v in json.load(fh).items() if k not in ("runId", "status", "args", "result")}
+
+    def write(self, name, text):
+        path = os.path.join(self.plant.root, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    def declare(self, body):
+        """The project's `job_wake` command runs `body`; None declares none."""
+        stub = self.write("wake_stub.py", body or "").replace("\\", "/")
+        self.write(".claude/skills/project_subsystems/adaptation.json",
+                   json.dumps({"job_wake": "python3 %s <run>" % stub} if body else {}))
+
+    def returned(self, **host):
+        return self.plant.workflow(status="completed", args={"spillDir": self.plant.out}, **dict(self.host, **host))
+
+    def text(self, task, output=None):
+        """The context the hook adds to the prompt that carries this notice."""
+        prompt = NOTICE % (task, "<output-file>%s</output-file>" % output if output else "")
+        code, _, err, out = _hook_call.call(HOOK, {"session_id": SID, "hook_event_name": "UserPromptSubmit", "prompt": prompt},
+                                            env=dict(os.environ, CLAUDE_PROJECT_DIR=self.plant.root))
+        self.assertEqual((code, err), (0, ""))
+        return (out or {}).get("additionalContext", "")
+
+    def test_a_workflows_notice_brings_the_projects_lines_for_its_folder(self):
+        self.returned()
+        for body, task, lines in (("import sys; print('ready', sys.argv[1])", "t-wf_1", True), ("print('ready')", "another", False),
+                                  ("pass", "t-wf_1", False), (None, "t-wf_1", False)):
+            with self.subTest(body=body, task=task):
+                self.declare(body)
+                self.assertEqual("ready" in self.text(task), lines)
+        self.declare("import sys; print('ready', sys.argv[1])")
+        self.assertIn(os.path.basename(self.plant.out), self.text("t-wf_1"))
+
+    def test_a_returned_run_with_unchecked_claims_names_the_check(self):
+        for result, named in (({}, True), ({"verification": {"status": "pass", "counts": {}, "verdicts": {}}}, False)):
+            run = self.returned(result=result)
+            with open(os.path.join(run, "journal.jsonl"), "w", encoding="utf-8") as fh:
+                for row in ({"type": "started", "key": "k", "agentId": "a1", "label": "w1"},
+                            {"type": "result", "key": "k", "agentId": "a1", "result": CLAIM}):
+                    fh.write(json.dumps(row) + "\n")
+            self.assertEqual("post_check.py claims --workflow-dir" in self.text("t-wf_1"), named, result)
+
+    def test_a_waits_notice_brings_the_wake_its_output_holds(self):
+        wake = "DONE seat exit=0\nRUNNING other for 153 min\nSTILL RUNNING 1"
+        text = self.text("b1", self.write("w.output", "driver pid 7\n%s\n%s\n\n[exited with code 0]\n" % (watch_records.WAKE_HEAD, wake)))
+        self.assertIn(wake, text)
+        self.assertNotIn("driver pid", text)
+        self.assertEqual(self.text("b1", self.write("plain.output", "12 passed\n")), "")
+        self.assertEqual(self.text("b1", os.path.join(self.plant.root, "absent.output")), "")
+
+    def test_a_wake_too_long_for_one_hook_value_says_where_to_read_on(self):
+        path = self.write("w.output", "".join("DONE seat%d exit=0\n" % n for n in range(2000)) + "STILL RUNNING 0\n")
+        text = self.text("b1", path)
+        self.assertLessEqual(len(text), watch_records.HOOK_TEXT_CAP)
+        self.assertIn(path, text)
+        self.assertIn("DONE seat0 exit=0", text)
+
+    def test_any_prompt_ends_the_cover_of_a_wake_on_its_way(self):
+        watch_records.mark_inflight()
+        self.assertTrue(_hook_state.read_json_salvage(_hook_state.state_path(SID)).get(watch_records.INFLIGHT_KEY))
+        self.text("none")
+        self.assertFalse(_hook_state.read_json_salvage(_hook_state.state_path(SID)).get(watch_records.INFLIGHT_KEY))
 
 
-with tempfile.TemporaryDirectory(prefix="rearm_job_wake_") as temp:
-    root = Path(temp)
-    state = root / "state"
-    state.mkdir()
-    record = root / "running.record.json"
-    (root / "running.record.json.pid").write_text(process(os.getpid()))
-    state_file = state / (SID[:8] + ".json")
-    entry = {"kind": "sidecar", "id": str(record), "record": str(record), "launched_at": time.time(),
-             "jobs": [{"label": "running", "launcher": "test"}]}
-    env = dict(os.environ, HARNESS_HOOK_STATE_DIR=str(state), HARNESS_PROMPT_DISPATCH_TIMING=str(root / "timing.jsonl"),
-               CLAUDE_PROJECT_DIR=str(root), HARNESS_GIT_STATE_CACHE_DIR=str(root / "git-state-cache"))
-
-    def run_hook(prompt):
-        payload = {"session_id": SID, "hook_event_name": "UserPromptSubmit", "prompt": prompt}
-        run = subprocess.run([sys.executable, str(MEMBER)], input=json.dumps(payload), text=True,
-                             capture_output=True, env=env, timeout=40)
-        check(run.returncode == 0 and "fault" not in run.stderr and "timeout" not in run.stderr,
-              "hook stays healthy", run.stderr)
-        if not run.stdout.strip():
-            return ""
-        return json.loads(run.stdout)["hookSpecificOutput"]["additionalContext"]
-
-    launch = [json.loads(line) for line in (ROOT / "tests" / "fixtures" / "sidecar_watch_rearm"
-                                             / "workflow_launch.jsonl").read_text(encoding="utf-8").splitlines()]
-    result = next(block["content"] for row in launch for block in row["message"]["content"]
-                  if isinstance(block, dict) and block.get("type") == "tool_result")
-    result = result if isinstance(result, str) else result[0]["text"]
-    run_id = re.search(r"Run ID: (\S+)", result).group(1)
-    session_dir = root / "session"
-    run_dir = session_dir / "subagents" / "workflows" / run_id
-    run_dir.mkdir(parents=True)
-    (run_dir / "journal.jsonl").write_text("")
-    (session_dir / "workflows").mkdir()
-
-    host = json.loads((ROOT / "tests" / "fixtures" / "wake_digest" / "workflow_host.json").read_text(encoding="utf-8"))
-    host["args"] = {"spillDir": (root / "runfolder").as_posix()}
-    (session_dir / "workflows" / (run_id + ".json")).write_text(json.dumps(host))
-    workflow_entry = {"kind": "workflow", "id": run_id, "name": "dispatch", "run_dir": str(run_dir),
-                      "launched_at": time.time(), "jobs": [], "task_id": host["taskId"]}
-    state_file.write_text(json.dumps({"dispatch_table_pending": [workflow_entry]}))
-    ready = "item-x: ready (job job-x)"
-    stub = root / "wake_stub.py"
-    stub.write_text("print(%r)" % ready)
-    declared = root / ".claude" / "skills" / "project_subsystems" / "adaptation.json"
-    declared.parent.mkdir(parents=True)
-    declared.write_text(json.dumps({"job_wake": "python3 %s <run>" % stub.as_posix()}))
-    notice = "<task-notification><task-id>%s</task-id><status>completed</status></task-notification>" % host["taskId"]
-    output = run_hook(notice)
-    check(ready in output.splitlines()[-1] and "Workflow dispatch returned" in output and "watch_records.py" not in output,
-          "a Workflow run's completion notice lists the wake lines for its folder and asks for no arm", output)
-    other = notice.replace(host["taskId"], "someothertask")
-    check(run_hook(other) == "", "a notice for another task adds no wake line")
-    stub.write_text("pass")
-    check(run_hook(notice) == "", "a command with no output prints nothing")
-    stub.write_text("print(%r)" % ready)
-    declared.write_text(json.dumps({}))
-    check(run_hook(notice) == "", "a project with no declaration prints nothing")
-    declared.write_text(json.dumps({"job_wake": "python3 %s <run>" % stub.as_posix()}))
-    state_file.write_text(json.dumps({"dispatch_table_pending": [workflow_entry, entry]}))
-    output = run_hook(notice)
-    check(ready in output and str(record) in output.split(GROUP, 1)[-1],
-          "with a sidecar beside it, the wake line and the uncovered sidecar both print", output)
-
-print("test_sidecar_watch_rearm_job_wake: %d passed, 0 failed" % passed)
+if __name__ == "__main__":
+    unittest.main()

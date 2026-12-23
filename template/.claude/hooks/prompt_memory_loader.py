@@ -18,8 +18,7 @@ prompt under MIN_PROMPT_CHARS is a confirmation that earns nothing and spends no
 
 Why a fact and not a match: relevance of an entry to a prompt is not decidable from the index's wording without a
 model. Matching prompt words against the entries' name and description fires on mostly unrelated entries, so the
-agent, which can judge relevance, is told the state and the search tool. The rule it serves is `CLAUDE.core.md` *Memory*; the plan-file domain table
-stays with `plan_memory_reminder`.
+agent, which can judge relevance, is told the state and the search tool. The rule it serves is `CLAUDE.core.md` *Memory*.
 
 Whether a person typed the prompt is the dispatcher's decision (`prompt_dispatch.AUDIENCE`).
 """

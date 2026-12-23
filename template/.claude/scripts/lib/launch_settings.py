@@ -37,12 +37,19 @@ _ENV_PLACEHOLDER = re.compile(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}")
 AMEND_BOUND = 600
 
 
-def _registers_amend(workdir, event):
-    """True when the checkout's own settings run the amendment hook at `event` with at least AMEND_BOUND."""
+def _exec_hook(script, timeout, *args):
+    """The entry that starts `script` directly, with no shell."""
+    return {"type": "command", "command": "python3", "args": [script.as_posix(), *args], "timeout": timeout}
+
+
+def _registers_amend(workdir):
+    """True when the checkout's own settings run the amendment hook at Stop with at least AMEND_BOUND: such a
+    checkout delivers amendments itself."""
+    from _hook_entry import line
     for name in ("settings.json", "settings.local.json"):
         try:
-            rows = json.loads((Path(workdir) / ".claude" / name).read_text(encoding="utf-8"))["hooks"][event]
-            if any("hooks/amend_delivery.py" in hook.get("command", "") and hook.get("timeout", 0) >= AMEND_BOUND
+            rows = json.loads((Path(workdir) / ".claude" / name).read_text(encoding="utf-8"))["hooks"]["Stop"]
+            if any("hooks/amend_delivery.py" in line(hook) and hook.get("timeout", 0) >= AMEND_BOUND
                    for row in rows for hook in row.get("hooks", [])):
                 return True
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -61,17 +68,17 @@ def merge(base_json, root, shape="", prompt_file="", workdir="", record="", prog
     unreadable plugin that this launch does not need. Raises SettingsError for one it does need."""
     base = json.loads(base_json) if base_json.strip() else {}
     root = Path(root).resolve()
+    sys.path.insert(0, (root / "hooks").as_posix())
+    from _hook_entry import line
     child_dir = workdir or os.getcwd()
     if prompt_file:
         prompt = Path(prompt_file).resolve().as_posix()
-        command = 'python3 "%s" --prompt-file "%s"' % (
-            (root / "hooks/sidecar_recompact_reprompt.py").as_posix(), prompt)
+        args = ["--prompt-file", prompt]
         events = [("SessionStart", "compact"), ("PreCompact", None)]
         # A Claude child given a compaction point (AC_AUTO_COMPACT_WINDOW) below its model's real window holds its
         # first auto-compaction until it saves its findings (the hook's --hard-window). The hold is wired only for a
         # child whose resolved tools include one of the hook's save tools: a read-only child cannot answer the nudge.
         hard = None
-        sys.path.insert(0, (root / "hooks").as_posix())
         try:
             from sidecar_recompact_reprompt import WRITE_TOOLS
         except Exception:
@@ -90,27 +97,25 @@ def merge(base_json, root, shape="", prompt_file="", workdir="", record="", prog
         # closed: no spill.
         record_path = record or progress
         if tools and not can_write and record_path:
-            command += ' --spill "%s"' % (os.path.abspath(record_path).replace("\\", "/") + ".compaction.md")
+            args += ["--spill", os.path.abspath(record_path).replace("\\", "/") + ".compaction.md"]
             events += [("PostToolUse", None), ("Stop", None)]
         if hard:
-            command += " --hard-window %d" % hard
+            args += ["--hard-window", str(hard)]
             events.append(("PostToolUse", None))
         for event, matcher in events:
             rows_ = base.setdefault("hooks", {}).setdefault(event, [])
             if not any(row.get("matcher") == matcher and any(
-                    "sidecar_recompact_reprompt.py" in hook.get("command", "")
+                    "sidecar_recompact_reprompt.py" in line(hook)
                     for hook in row.get("hooks", [])) for row in rows_):
-                row = {"hooks": [{"type": "command", "command": command, "timeout": 15}]}
+                row = {"hooks": [_exec_hook(root / "hooks/sidecar_recompact_reprompt.py", 15, *args)]}
                 rows_.append({"matcher": matcher, **row} if matcher else row)
         # Every briefed prompt promises amendment delivery (`sc_read_prompt`); the child's own checkout may predate the
-        # hook, so the launcher's root supplies it. A checkout that registers it gets no second copy: the client dedupes
-        # only identical command strings, so both would start on every tool call.
-        command = 'python3 "%s"' % (root / "hooks/amend_delivery.py").as_posix()
-        for event, matcher in (("PreToolUse", "*"), ("Stop", None)):
-            if _registers_amend(child_dir, event):
-                continue
-            row = {"hooks": [{"type": "command", "command": command, "timeout": AMEND_BOUND}]}
-            base.setdefault("hooks", {}).setdefault(event, []).append({"matcher": matcher, **row} if matcher else row)
+        # hook, so the launcher's root supplies it. A checkout that registers it gets no second copy.
+        if not _registers_amend(child_dir):
+            for event, matcher in (("PreToolUse", "*"), ("Stop", None)):
+                row = {"hooks": [_exec_hook(root / "hooks/amend_delivery.py", AMEND_BOUND)]}
+                base.setdefault("hooks", {}).setdefault(event, []).append(
+                    {"matcher": matcher, **row} if matcher else row)
     sys.path.insert(0, (root / "tools").as_posix())
     import adaptation, tool_profiles
     kind_plugin = (tool_profiles.load_table()["kinds"].get(shape) or {}).get("plugin", "")
@@ -120,23 +125,20 @@ def merge(base_json, root, shape="", prompt_file="", workdir="", record="", prog
         if plugin.state == "ready":
             rows += [dict(row, _root=plugin.root) for row in plugin.manifest["sidecar_hooks"] if isinstance(row, dict)]
         elif kind_plugin == name:
-            raise SettingsError("plugin %s unreadable (%s): a %s launch needs it. Fix %s/.claude/plugin.%s.json, "
-                                "then relaunch." % (name, plugin.error, shape, plugin.root or "its root", name))
-        else:
+            raise SettingsError("plugin %s %s (%s): a %s launch needs it. Fix %s/.claude/plugin.%s.json, "
+                                "then relaunch." % (name, plugin.state, plugin.error, shape, plugin.root or "its root", name))
+        elif plugin.state == "unreadable":
             warnings.append("plugin %s unreadable (%s): its hook rows are not merged." % (name, plugin.error))
-    # The launcher's own row: a child in a linked worktree may write only its workdir, spill dir, brief's writeSet
-    # and the paths its jobs file declares (`{env:SC_JOB_WRITES}`, set by the fan-out for that job).
+    # The launcher's own row: a child in a linked worktree may not write in the main checkout or move its shell there.
     # It is a floor guard, and the client runs the call of a hook that exits neither 0 nor 2 or that it cancels: the
     # command denies the first, and the timeout leaves a loaded machine's process start and the guard's own deadline room.
     builtin = {"matcher": "Write|Edit|NotebookEdit|Bash", "when": {"SC_MAIN_ROOT": None}, "timeout": 600,
-               "command": "python3 {root}/hooks/sidecar_workdir_guard.py {workdir} {main_root} {spill_dir} "
-                          "{prompt} {env:SC_JOB_WRITES} || { [ $? = 2 ] || echo 'Denied: sidecar_workdir_guard did "
-                          "not finish, so this call was not judged. Re-issue it; if it repeats, stop and report it.' "
+               "command": "python3 {root}/hooks/sidecar_workdir_guard.py {workdir} {main_root} || { [ $? = 2 ] || "
+                          "echo 'Denied: sidecar_workdir_guard did not finish,so this call was not judged. Re-issue it; if it repeats, stop and report it.' "
                           ">&2; exit 2; }"}
     rows = [builtin] + [row for row in (rows if isinstance(rows, list) else [])
                         if not (isinstance(row, dict) and "sidecar_workdir_guard.py" in str(row.get("command", "")))]
     env = dict(os.environ, SC_SHAPE=shape, SC_PROMPT_FILE=prompt_file)
-    sys.path.insert(0, (root / "hooks").as_posix())
     from _checkout_root import linked_main_root
     workdir = os.path.abspath(workdir) if workdir else ""
     main_root = linked_main_root(workdir) if workdir else ""
@@ -174,7 +176,7 @@ def merge(base_json, root, shape="", prompt_file="", workdir="", record="", prog
     if not _registers_floor(child_dir):
         base.setdefault("hooks", {}).setdefault("PreToolUse", []).append({
             "matcher": "Bash|PowerShell|Monitor|TaskStop",
-            "hooks": [{"type": "command", "command": 'python3 "%s"' % (root / "hooks/pre_bash.py").as_posix(), "timeout": 75}]})
+            "hooks": [_exec_hook(root / "hooks/pre_bash.py", 75)]})
     return (json.dumps(base) if base else ""), warnings
 
 

@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix="gsd_emit_") as root, tempfile.Temporary
 
     def prompt(session="emit0001"):
         run = subprocess.run([sys.executable, HOOK], input=json.dumps({"session_id": session}), capture_output=True,
-                             text=True, timeout=60, cwd=repo, env=env, encoding="utf-8")
+                             text=True, cwd=repo, env=env, encoding="utf-8")
         return run.returncode, run.stdout
 
     rc, out = prompt()

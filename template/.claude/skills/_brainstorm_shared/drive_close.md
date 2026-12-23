@@ -11,8 +11,8 @@
    evidence; a requirement no row maps is not met, and only taste is owner-judges (`appetite_invariant.md`
    *Usability is analytical*). A partial or not-met row is repaired as a slice and re-run before the scope run, and no
    push precedes this verification, even after a green scope run. Step 6 writes the record into the Part's roadmap row
-   (`roadmap_triggers_mvp.md` §6.10, the `complete` row). The owner's play checklist is built from these rows, and
-   an owner-deferred, partial or unprobed row is never reported met.
+   (`roadmap_triggers_mvp.md` §6.10, the `complete` row). An owner-deferred, partial or unprobed row is never
+   reported met.
 2. Candidate review (the Candidate review row), run only at the drive's close (`change_control`
    §Gate cadence). Any other close runs step 1, and the seam review when its row admits it. The chain
    position places this step, not the commit: a plan that commits per job runs it over the landed commits.
@@ -29,12 +29,12 @@
    `review_ledger.py rows --task <task id>`, the skips from the task record's decisions.
 3. When preparing a branch for a PR or merge, run `/pr_ready` over the readiness checks the diff admits, reusing
    current coverage. A clean battery means every admitted lens returned and none reported a critical finding; one is H4.
-4. Close out dispatch ratings (`/orchestration_metrics` §Incremental rating, *Phase close*) when consumed dispatches
-   remain unrated.
-5. Commit per the project's commit rules (`change_control` §Commits). The drive does not push; a later push follows
+4. Commit per the project's commit rules (`change_control` §Commits). The drive does not push; a later push follows
    `CLAUDE.interactive.md` §Landing what you finish, and one the Owner approval row admits waits for the owner.
-6. The adapter's write-back, which its header's owner stop or close clause names: the roadmap flip for a Part, with
+5. The adapter's write-back, which its header's owner stop or close clause names: the roadmap flip for a Part, with
    the journey sweep of an MVP the flip makes `🧪 Ready for playtest` (`roadmap_triggers_mvp.md` §6.11 *Status*),
    `/worklog complete` with the commit ref per item in the session it lands, or none.
-7. Write the final report to the owner per `reference/deliverable_report.md`; its screenshots reuse step 1's
+6. Where the project ships a play-list command, run it on the drive's commits (`<base>..<head>`, or the PR): it
+   writes the owner's play list to the vault's `PRTesting/` folder, and its `Play list:` line goes in the report.
+   Write the final report to the owner per `reference/deliverable_report.md`; its screenshots reuse step 1's
    playtest frames, and it lists the drive's leaks by stage (`drive_spine.md` §Leaks), or says there were none.

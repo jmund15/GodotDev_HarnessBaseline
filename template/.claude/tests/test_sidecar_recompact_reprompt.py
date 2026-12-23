@@ -26,8 +26,7 @@ with open(BRIEF, "w", encoding="utf-8", newline="\n") as fh:
 def run(payload, prompt_file=BRIEF, cwd=None):
     env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SIDECAR_PROMPT_FILE"}
     args = [sys.executable, HOOK] + (["--prompt-file", prompt_file] if prompt_file else [])
-    r = subprocess.run(args, input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8",
-                       timeout=30, env=env, cwd=cwd)
+    r = subprocess.run(args, input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", env=env, cwd=cwd)
     return r.returncode, r.stdout, r.stderr
 
 

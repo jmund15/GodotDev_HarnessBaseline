@@ -2,7 +2,7 @@
 """What one dispatch will read: job count, model and effort, reading per job, and the reading jobs repeat.
 
 Usage:
-    dispatch_size.py <file>      a `sidecar_fanout.py` jobs file, or `dispatch.js` / `dispatch_chains.js`
+    dispatch_size.py <file>      a `sidecar_fanout.py` jobs file, or `dispatch.js`
                                  Workflow args saved as JSON
 
 Prints one line, for example
@@ -791,7 +791,7 @@ def _kind_refusals(jobs: list) -> list:
     `check_job_fields`), in the fan-out's own refusal text. The check runs the same predicates
     `sidecar_fanout.plan_job` runs, on a copy. Every job, a dispatch.js-shaped one (`promptPath`) included, is checked
     against the operations it declares (`sidecar_fanout.check_job_operations`); one that declares none is named
-    not checked, since its kind was picked by hand, and that one line covers the wide-run check too (`wide_run_lines`)."""
+    not checked, since its kind was picked by hand."""
     try:
         import sidecar_fanout
     except Exception as exc:
@@ -814,7 +814,7 @@ def _kind_refusals(jobs: list) -> list:
             text = str(exc)
             refusals.append("preflight: unmet: " + (text if text.startswith("job ") else "job %s: %s" % (label, text)))
     if undeclared:
-        refusals.append("preflight: not checked: each kind and wide run against its job's operations (%s): no `runs` "
+        refusals.append("preflight: not checked: each kind against its job's operations (%s): no `runs` "
                         "or `writes` declared (reference/sidecar_dispatch.md §Job kind)"
                         % ", ".join("`%s`" % label for label in undeclared))
     return refusals
@@ -887,13 +887,11 @@ def _credit_lines(spec, root: Path, session_id: str, transcript_path) -> list:
             tier = None
         if tier:
             tiers.setdefault(tier, []).append(job.get("label") or "job%d" % (index + 1))
-    credit = _ladder_credit(session_id, root)
+    credit = _ladder_credit(session_id)
     for tier in sorted(tiers) if credit is not None else ():
         if not credit.covers(tier):
-            cause = (model_ladder_gate.STALE_CAUSE if credit.status == model_ladder_gate.STALE
-                     else "this context holds no ladder slice of it")
-            out.append("preflight: unmet: tier `%s` (%s): %s: %s" % (
-                tier, ", ".join(tiers[tier]), cause, model_ladder_gate.SLICE_STEP.format(which=tier, tiers=tier)))
+            out.append("preflight: unmet: tier `%s` (%s): this context holds no ladder slice of it: %s" % (
+                tier, ", ".join(tiers[tier]), model_ladder_gate.SLICE_STEP.format(which=tier, tiers=tier)))
     if model_ladder_gate is None:
         out.append("preflight: not checked: skill credit (the gate reader did not import)")
         return out
@@ -932,29 +930,6 @@ def codify_prompt_lines(spec) -> list:
                 out.append("preflight: unmet: job %s: %s %s (a codify derivation prompt is written only by tools/codify_prompt.py); "
                            "a derivation that read it is void and relaunches" % (
                                job.get("label") or "?", norm, bad[0]))
-    return out
-
-
-def wide_run_lines(spec, root: Path) -> list:
-    """One `preflight: unmet:` line per job whose declared `runs` (or brief `task` checks) hold a wide test run, else [].
-
-    Every dispatch route refuses such a launch, so the preflight shows it before the call
-    (`instruction_quality` §3); `_dispatch_checks.wide_run_refusal` owns the match, and a `gate` job passes. A job
-    declaring no `runs` or `writes` is named once by the kind check's `not checked` line (`_kind_refusals`)."""
-    if _dispatch_checks is None:
-        return ["preflight: not checked: wide runs (the dispatch check did not import)"]
-    try:
-        jobs = _jobs_of(spec)
-    except ValueError:
-        return []
-    out = []
-    for job in jobs:
-        runs = _dispatch_checks.declared_runs(job)
-        for text in _brief_texts(job, root) or [None]:
-            why = _dispatch_checks.wide_run_refusal(job.get("kind"), runs, text, root)
-            if why:
-                out.append("preflight: unmet: job %s: %s" % (job.get("label") or "?", why))
-                break
     return out
 
 
@@ -1021,7 +996,7 @@ def preflight_lines(spec, root=None, session_id=None, transcript_path=None) -> l
     except ValueError:
         return ["preflight: not checked: launch preconditions (the spec holds no job list)"]
     out = (_input_unmet(spec, jobs, root) + _kind_refusals(jobs) + _pin_basis_unmet(jobs) + codify_prompt_lines(spec)
-           + wide_run_lines(spec, root) + launch_refusal_lines(jobs, root) + _over_window_unmet(spec, root))
+           + launch_refusal_lines(jobs, root) + _over_window_unmet(spec, root))
     session_id = session_id or os.environ.get("CLAUDE_CODE_SESSION_ID")
     if not session_id:
         return out + ["preflight: not checked: ladder and skill credit (CLAUDE_CODE_SESSION_ID is unset)"]
@@ -1064,13 +1039,12 @@ def _job_tier(job: dict, by_kind: dict):
     return job.get("tier") or (by_kind.get(job["kind"]) if job.get("kind") else None)
 
 
-def _ladder_credit(session_id, root):
-    """The session's `model_ladder_gate.ladder_credit` against the ladder under `root`, else None when there is no
-    session or the gate reader is unavailable (the caller then states nothing it would have read from it)."""
+def _ladder_credit(session_id):
+    """The session's `model_ladder_gate.ladder_credit`, else None when there is no session or the gate reader is unavailable (the caller then states nothing it would have read from it)."""
     if not session_id or model_ladder_gate is None:
         return None
     try:
-        return model_ladder_gate.ladder_credit(session_id, root=Path(root) if root else _project_root())
+        return model_ladder_gate.ladder_credit(session_id)
     except Exception:
         return None
 
@@ -1110,7 +1084,7 @@ def fact_lines(spec, root=None, data=None, ladder=None, now=None, read=None, ses
     except Exception as err:
         return ["cheaper claimants: not compared for this dispatch: %s" % err]
     out, compared = [], []
-    credit = _ladder_credit(session_id, root)
+    credit = _ladder_credit(session_id)
     for job, sized in zip(jobs, size["perJob"]):
         label, model = sized["label"], sized["model"]
         tier = _job_tier(job, by_kind)

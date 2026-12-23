@@ -72,7 +72,7 @@ $stubLauncher = {
 function Get-MaxOverlap {
     param($Records)
     $events = foreach ($r in $Records) {
-        [void]$r.Proc.WaitForExit(30000)
+        [void]$r.Proc.WaitForExit()
         [pscustomobject]@{ t = $r.At; d = 1 }
         [pscustomobject]@{ t = $r.Proc.ExitTime.ToUniversalTime(); d = -1 }
     }
@@ -284,13 +284,13 @@ try {
         $script:SuiteWrapperPath = $echo
         try {
             $u = New-Unit -Label 'Argv Plain'
-            $p = Start-SuiteChild -Unit $u -ResultsRoot $script:RunsRoot; [void]$p.WaitForExit(30000)
+            $p = Start-SuiteChild -Unit $u -ResultsRoot $script:RunsRoot; [void]$p.WaitForExit()
             $plain = Get-Content (Get-SuiteChildOutPath -ResultsRoot $script:RunsRoot -Label $u.label) -Raw
             $u2 = New-Unit -Label 'ArgvHeld'
-            $p = Start-SuiteChild -Unit $u2 -ResultsRoot $script:RunsRoot -Held -RecompilePass; [void]$p.WaitForExit(30000)
+            $p = Start-SuiteChild -Unit $u2 -ResultsRoot $script:RunsRoot -Held -RecompilePass; [void]$p.WaitForExit()
             $held = Get-Content (Get-SuiteChildOutPath -ResultsRoot $script:RunsRoot -Label $u2.label) -Raw
             $u3 = New-Unit -Label 'ArgvHeldOnly'
-            $p = Start-SuiteChild -Unit $u3 -ResultsRoot $script:RunsRoot -Held; [void]$p.WaitForExit(30000)
+            $p = Start-SuiteChild -Unit $u3 -ResultsRoot $script:RunsRoot -Held; [void]$p.WaitForExit()
             $heldOnly = Get-Content (Get-SuiteChildOutPath -ResultsRoot $script:RunsRoot -Label $u3.label) -Raw
         } finally { $script:SuiteWrapperPath = $saved }
         $argv = { param($t) if ($t -match 'ARGV=(.*)') { @($Matches[1].Trim() -split '\|') } else { @() } }

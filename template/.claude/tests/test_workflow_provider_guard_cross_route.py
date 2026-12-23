@@ -29,8 +29,7 @@ def route(guard, plans):
     bands.plan_entry = lambda transport, reading: transport
     guard.call_pins = lambda payload: []
     try:
-        data = {"transports": {"antigravity": {"launcher": "scripts/antigravity_sidecar.sh"},
-                               "codex": {"launcher": "scripts/codex_proxy_sidecar.sh"}}}
+        data = {"transports": {"antigravity": {}, "codex": {}}}
         return guard._cross_plan_route({}, "anthropic", data)
     finally:
         bands.facts, bands.plan_entry, guard.call_pins, guard._dispatch_checks.read_capacity = saved
@@ -47,14 +46,14 @@ def case(fn):
 @case
 def an_unmetered_plan_is_named_as_a_route():
     got = route(load(), [{"transport": "antigravity", "room": None, "unmetered": True, "why": "unmetered"}])
-    return "antigravity via scripts/antigravity_sidecar.sh" in got, got
+    return got.endswith(": antigravity."), got
 
 
 @case
 def a_free_route_is_named_with_its_limit():
     got = route(load(), [{"transport": "codex", "room": None, "free": True, "slots": 1,
                           "why": "free: no quota, no charge; 1 job at a time (one GPU)"}])
-    return ("codex free: no quota, no charge; 1 job at a time (one GPU) via scripts/codex_proxy_sidecar.sh" in got
+    return (got.endswith(": codex free: no quota, no charge; 1 job at a time (one GPU).")
             and "cache cold" not in got), got
 
 
@@ -67,7 +66,7 @@ def a_plan_dropped_without_a_reading_is_not_named():
 @case
 def a_plan_with_room_is_named():
     got = route(load(), [{"transport": "codex", "room": 0.5}])
-    return "codex via scripts/codex_proxy_sidecar.sh" in got, got
+    return got.endswith(": codex."), got
 
 
 failed = 0

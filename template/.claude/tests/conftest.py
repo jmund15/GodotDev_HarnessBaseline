@@ -18,12 +18,11 @@ it ends a proof that never finishes and bounds no slow one. The recorded passes 
 start, longest first.
 A proof whose file has a `proof_shards` row collects as one `proof` item per shard (`proof[2/3]`), each a child told
 its `HARNESS_PROOF_SHARD` and `HARNESS_PROOF_SHARDS`, so xdist spreads a slow proof's cases over the workers.
-`proof_excluded` and `proof_heavy` skip with their reason unless `--harness-all` (the runner's `--all`);
+`proof_heavy` proofs skip with their reason unless `--harness-all` (the runner passes it, since it
+names only proofs it picked);
 `proof_quarantine` (file name: its cause) runs a seen-flaky proof as `xfail(strict=False)`, so it still runs and reports
-and its failure is no red; a
-`proof_serial` proof skips while xdist workers share the machine. The pass that runs them alone is
-`-p no:xdist --harness-serial` over the tree, which selects only those proofs; the main check and the baseline CI
-both run it. `--harness-targets FILE` over the same tree collects only the proofs FILE names (the main check's range
+and its failure is no red.
+`--harness-targets FILE` over the same tree collects only the proofs FILE names (the main check's range
 pass), so a selection never costs a path argument each: pytest rescans this folder once per path argument, and the
 bridge reads every file in it each time. A proof whose interpreter is missing
 fails as cannot-run (v1's runner: unavailable coverage is never green). A file named with a
@@ -74,14 +73,14 @@ def _runner_modules():
     saved = list(sys.path)
     sys.path[:0] = [str(CLAUDE / "scripts"), str(CLAUDE / "tools"), str(CLAUDE / "hooks")]
     try:
-        from _proof_runner import attempt, catalog, deadline, evidence, excerpt
+        from _proof_runner import attempt, catalog, deadline, excerpt
         import adaptation
     finally:
         sys.path[:] = saved
-    return attempt, catalog, deadline, evidence, excerpt, adaptation
+    return attempt, catalog, deadline, excerpt, adaptation
 
 
-_attempt, _catalog, _deadline, _evidence, _excerpt, _adaptation = _runner_modules()
+_attempt, _catalog, _deadline, _excerpt, _adaptation = _runner_modules()
 # Fixture repos are copied while their template's git may still be writing: `git commit` detaches `maintenance run --auto`
 # (an `objects/maintenance.lock`, then packs), and a `copytree` racing it raises `shutil.Error`. No test wants background
 # git work, so every git a test spawns (also the floor's own, and `git init` templates) starts with it off. The entries
@@ -95,6 +94,7 @@ _KNOWN = _deadline.read_known(str(CLAUDE))
 # Git's list of repository-local variables belongs to the installed git. The master asks it here, before a worker
 # starts, and every worker and proof child inherits the answer in its environment (`_git_run.local_env_vars`).
 _deadline._git_run.local_env_vars()
+_deadline.keep_awake()
 
 
 def _here(path):
@@ -273,47 +273,13 @@ class ProofFailed(Exception):
     pass
 
 
-_REUSE = {"cache": None, "built": False}
-
-
-def _pass_cache():
-    """The main-check profile's pass cache, built once per worker (D2): None unless this run is the main check
-    (`HARNESS_MAIN_CHECK` carries the landed tip) and the run may reuse (`HARNESS_NO_PASS_CACHE` is unset)."""
-    if not _REUSE["built"]:
-        _REUSE["built"] = True
-        tip = os.environ.get("HARNESS_MAIN_CHECK")
-        if tip and not os.environ.get("HARNESS_NO_PASS_CACHE"):
-            saved = list(sys.path)
-            sys.path[:0] = [str(CLAUDE / "scripts")]
-            try:
-                import harness_tests
-                _REUSE["cache"] = harness_tests._PassCache(str(CLAUDE.parent), profile=True, tip=tip, lane=True)
-            except (ImportError, RuntimeError, OSError):
-                _REUSE["cache"] = None
-            finally:
-                sys.path[:] = saved
-    return _REUSE["cache"]
-
-
-def _reusable(path):
-    """Whether the main check may reuse this proof at all (D1): `evidence.eligible` owns the rule and its reasons."""
-    return _evidence.eligible(str(path), _POLICY.serial, _QUARANTINE)
-
-
 def _run_case(path, shard=None, shards=1):
-    """One bridged proof (or one of its shards), under the one time limit. In the main check the proof goes through the pass cache: a would-hit pass reuses the
-    row it stands on, and about one in five runs anyway (`evidence.attempt`). Returns `(result, row, verified)`."""
-    cache = _pass_cache() if _reusable(path) else None
-
-    def launch(recheck, sink):
-        return _attempt.run_proof(str(path), timeout=_attempt.DEFAULT_TIMEOUT, root=str(CLAUDE.parent),
-                                  pytest_lane=True, shard=shard, shards=shards, typed=True, reads_sink=sink)
-
-    outcome = _evidence.attempt(cache, str(path), launch, verify=cache is not None,
-                                tip=cache.tip if cache else None,
-                                run_id=os.environ.get("HARNESS_MAIN_CHECK_RUN"),
-                                shard=shard, shards=shards)
-    return outcome.result, outcome.row, outcome.verified, outcome.unobserved, outcome.evict_failed, outcome.missed
+    """One bridged proof (or one of its shards), under the one time limit."""
+    result = _attempt.run_proof(str(path), timeout=_attempt.DEFAULT_TIMEOUT, root=str(CLAUDE.parent),
+                                pytest_lane=True, shard=shard, shards=shards, typed=True)
+    if result.status == "pass" and shards == 1:  # a whole run's own time, never a shard's
+        _deadline.record_pass(str(CLAUDE), str(path), result.run_s)
+    return result
 
 
 class ProofItem(pytest.Item):
@@ -322,22 +288,7 @@ class ProofItem(pytest.Item):
         self.shard, self.shards = shard, shards
 
     def runtest(self):
-        result, row, verified, unobserved, evict_failed, missed = _run_case(self.path, self.shard, self.shards)
-        if row is not None:
-            # D8: a reuse names the tip and run its byte-identical pass stands on, in the junit the close reads.
-            self.user_properties.append(("reused", "%s:%s" % (row.get("tip") or "-", row.get("run") or "-")))
-        elif verified and result.status in ("pass", "fail"):
-            # Only a run that reached a verdict is a verify result: a skip or a cannot-run proves nothing.
-            self.user_properties.append(("reuse_verify", "pass" if result.status == "pass" else "red"))
-        if missed is not None:
-            # Why the profile cache ran the proof (the parts that moved), so the close can tally why nothing reused.
-            self.user_properties.append(("reuse_miss", ",".join(missed) or "no row"))
-        if unobserved:
-            # A profile run that recorded no pass names why, so the close's `0 reused` never reads as normal.
-            self.user_properties.append(("unobserved", unobserved))
-        if evict_failed:
-            # A sampled red whose row could not be deleted names why, so a stranded pass never reads as normal.
-            self.user_properties.append(("reuse_evict", evict_failed))
+        result = _run_case(self.path, self.shard, self.shards)
         if result.status == "platform-skip":
             found = re.search(r"^(?:# )?PLATFORM-SKIP-PROOF (.*)$", result.detail, re.M)
             pytest.skip(found.group(1) if found else "platform skip")
@@ -366,9 +317,7 @@ class ProofFile(pytest.File):
 
 def pytest_addoption(parser):
     parser.addoption("--harness-all", action="store_true",
-                     help="also run adaptation.json's proof_excluded and proof_heavy proofs (harness_tests.py --all)")
-    parser.addoption("--harness-serial", action="store_true",
-                     help="run only adaptation.json's proof_serial proofs, alone (-p no:xdist); none is a pass")
+                     help="also run adaptation.json's proof_heavy proofs")
     parser.addoption("--harness-targets", metavar="FILE",
                      help="collect only the proofs FILE names, one path per line (main_check.py's range pass)")
 
@@ -429,8 +378,6 @@ def pytest_configure(config):
         _KNOWN = json.loads(handed)
     if not os.environ.get("HARNESS_PROOF_TIMEOUT_S") and not hasattr(config, "workerinput"):
         _sweep_hangs()  # once per run, from the controller: a hung worker leaves a report the controller never read
-    if config.getoption("harness_serial") and config.getoption("numprocesses", default=0):
-        raise pytest.UsageError("--harness-serial requires -p no:xdist (or -n 0)")
     if config.getoption("harness_targets"):
         config.stash[_TARGETS] = _named_targets(config, config.getoption("harness_targets"))
     # `run_proof` gives a proof two case jobs (HARNESS_CASE_JOBS). Under `-n` each worker already holds a CPU, so those
@@ -459,10 +406,6 @@ def _spread_opening_pairs(items, workers):
 def pytest_collection_modifyitems(config, items):
     every = config.getoption("harness_all", default=False)
     shared = _shared(config)
-    if config.getoption("harness_serial", default=False):
-        kept = [item for item in items if _here(item.path) and Path(str(item.path)).name in _POLICY.serial]
-        config.hook.pytest_deselected(items=[item for item in items if item not in kept])
-        items[:] = kept
     # Workers take cases in collection order: the proofs with the longest recorded time are the long ones, so they start
     # first, and within a time a bridged proof (a whole file) starts before a single pytest case.
     items.sort(key=lambda item: (-_recorded(item.path), not isinstance(item, ProofItem)) if _here(item.path)
@@ -474,21 +417,12 @@ def pytest_collection_modifyitems(config, items):
         if not _here(path):
             continue
         name, reason = path.name, None
-        if not every and name in _POLICY.excluded:
-            reason = f"proof_excluded: {_POLICY.excluded[name]} (--harness-all runs it)"
-        elif not every and name in _POLICY.heavy:
+        if not every and name in _POLICY.heavy:
             reason = f"proof_heavy: {_POLICY.heavy[name]} (--harness-all runs it)"
-        elif shared and name in _POLICY.serial:
-            reason = f"proof_serial: {_POLICY.serial[name]}; it runs alone: python -m pytest -p no:xdist {name}"
         if reason:
             item.add_marker(pytest.mark.skip(reason=reason))
         elif name in _QUARANTINE:
             item.add_marker(pytest.mark.xfail(strict=False, reason=f"quarantined: {_QUARANTINE[name]}"))
-
-
-def pytest_sessionfinish(session, exitstatus):
-    if session.config.getoption("harness_serial", default=False) and exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED:
-        session.exitstatus = pytest.ExitCode.OK
 
 
 _DESELECTED_PROOFS = []

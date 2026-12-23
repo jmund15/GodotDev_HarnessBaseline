@@ -24,9 +24,7 @@ reads that key from the dir's own `.claude/` root, so a planted registry never t
 A header block also declares `mandates: <key>, <key>` (one line): the review-ledger catalog keys
 (adaptation.json `review_mandates`) the lens owns. `Lens.mandates` lists them; `index` prints them; the
 engine and `review_ledger.py` expand a seat's lenses through them. `review_ledger.py keys --check` judges
-the declarations, and `review_ledger.rule_hash` hashes one key's rule text: its home plus every file a lens
-declaring the key preloads (`review_ledger.mandate_doctrine`), so a mandate's doctrine dependencies have
-this one source.
+the declarations.
 
 A header line `admission: <label>[, <label>]` lists the lens's admission labels (`Lens.admission`); a
 `/session_audit` lens is conditional when `conditional` is one of them. `execution_depth.md` §Mandate admission

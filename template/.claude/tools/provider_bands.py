@@ -50,9 +50,11 @@ import json
 import os
 import sys
 import time
+from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cli_usage import usage  # noqa: E402
+import exhausted_marker  # noqa: E402
 import model_registry  # noqa: E402
 import provider_capacity  # noqa: E402
 import quota_bands  # noqa: E402
@@ -140,7 +142,7 @@ def reading(transport, ttl=DEFAULT_TTL_S, data=None):
 
 def plan_quota_transports(data=None):
     """Plans that spend a plan allowance, whose route has at least one selectable model, whose
-    own status is not unavailable and whose launcher is on disk.
+    own status is not unavailable.
 
     A plan with no available model is out of consideration entirely -- advising a route
     to it would name a launcher that refuses at its own availability gate.
@@ -151,7 +153,7 @@ def plan_quota_transports(data=None):
     for name, cfg in (data.get("transports") or {}).items():
         if model_registry.route_of(name, data) not in live:
             continue
-        if ((cfg or {}).get("status") or {}).get("state") == "unavailable" or model_registry.missing_launcher(name, data):
+        if ((cfg or {}).get("status") or {}).get("state") == "unavailable":
             continue
         try:
             if model_registry.cost_model_for(name, data) == "plan-quota":
@@ -266,9 +268,36 @@ def _bound_rate(window, windows, now):
     return None if best is None else (best[1], window_name(best[2]))
 
 
+def _idle(transport, window, now, samples):
+    """True when the plan's own samples of `window` over the last day (`RECENT_HORIZON_S`, any reset period) are at
+    least two, an hour or more apart (`RECENT_MIN_SPAN_S`), and every one reads 0% used: no use is observed."""
+    seen = []
+    for s in samples or []:
+        if not isinstance(s, dict) or (window.get("name") and s.get("window") != window.get("name")):
+            continue
+        if usage_samples is None or usage_samples.plan_of(s) != transport:
+            continue
+        ts, used = s.get("ts"), s.get("used")
+        if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not now - RECENT_HORIZON_S <= ts <= now + 300:
+            continue
+        if isinstance(used, bool) or not isinstance(used, (int, float)):
+            continue
+        if used != 0:
+            return False
+        seen.append(float(ts))
+    return len(seen) >= 2 and max(seen) - min(seen) >= RECENT_MIN_SPAN_S
+
+
 def unused_at_reset(transport, window, now=None, samples=None, windows=None):
     """{pct, basis, daysLeft} for `window`: the share of its allowance the plan's recent rate leaves
     at its reset, or None when the window cannot say (no used share, length or future reset).
+
+    `idle`: a window at 0% used that is dormant (no reset: no use has started it) or whose plan's own samples
+    show no use over the last day (`_idle`) forecasts its whole allowance unused, whatever its elapsed time. A
+    window whose length starts at first use reads 0% with a reset a full window away for as long as it idles,
+    and each idle day of it is allowance lost. A window that just rolled on a plan that spent in the day before
+    is not idle: it has no forecast until its own elapsed time states a rate. `daysLeft` of a dormant window
+    is its whole length.
 
     A window ahead of even pace (`ahead_of_pace`: its used share is more than the share of the window gone) leaves
     nothing, whatever its last day's rate: `pct` is 0 and `basis` `pace`. A quiet day after an early burst is a
@@ -290,10 +319,14 @@ def unused_at_reset(transport, window, now=None, samples=None, windows=None):
         return None
     reset = provider_capacity._epoch(window.get("resetsAt"))
     minutes = window.get("windowDurationMins")
-    if reset is None or reset <= now:
-        return None
     if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes <= 0:
         return None
+    if reset is None and quota_bands.dormant_band(used, None):
+        return {"pct": 100.0, "basis": "idle", "daysLeft": minutes / 1440.0}
+    if reset is None or reset <= now:
+        return None
+    if used == 0 and _idle(transport, window, now, _samples() if samples is None else samples):
+        return {"pct": 100.0, "basis": "idle", "daysLeft": (reset - now) / 86400.0}
     if windows is None:
         try:
             windows = ((provider_capacity.cached(transport) or {}).get("quota") or {}).get("windows")
@@ -454,6 +487,86 @@ def free_text(transport, data):
     return None, "free: no quota, no charge; " + reason
 
 
+class Verdict(NamedTuple):
+    """`may_start`'s answer. `code` 0 starts; else the launcher exit code (tools/sidecar_argv.py LAUNCHER_EXITS): 10
+    spent, 6 balance, 3 login refused, 8 no reading to decide on. `why` says it, `warning` names an unreadable meter
+    that lets the job start, `marker` holds a usage-limit marker's own refusal lines, `window` a spent window and
+    `used` that window's share and reset."""
+    code: int = 0
+    why: str = ""
+    warning: str = ""
+    marker: tuple = ()
+    window: str = ""
+    used: str = ""
+    floor: bool = False  # the reading is at its dispatch floor, and `why` states it whole
+
+
+def _used_text(window):
+    """" (<name> at N% used, resets HH:MM local)" for a spent window, "" without one."""
+    if not window:
+        return ""
+    reset = provider_capacity._epoch(window.get("resetsAt"))
+    when = time.strftime("%H:%M", time.localtime(reset)) if reset is not None else "unknown"
+    return " (%s at %s%% used, resets %s local)" % (window.get("name"), window.get("usedPercent"), when)
+
+
+def judge(plan, reading, floor=0.0, cash=False, now=None):
+    """The `Verdict` one capacity reading gives: a spent plan refuses, and on a `cash` plan so does a balance under
+    `floor`; an unreadable meter is not a spent plan."""
+    try:
+        status = reading["status"]
+        quota = reading.get("quota") or {}
+        windows = [w for w in quota.get("windows") or [] if isinstance(w, dict)]
+        if status == "dispatch-floor":
+            return Verdict(10, provider_capacity.floor_refusal(reading, now), floor=True)
+        if status == "auth-error":
+            return Verdict(3, "%s authentication failed." % plan)
+        if status == "insufficient":
+            return Verdict(6, "%s balance is insufficient." % plan)
+        if status in provider_capacity.UNREADABLE:
+            reason = " ".join(str((reading.get("error") or {}).get("message") or "").split())
+            return Verdict(warning=reason or provider_capacity.reason_text(reading) or "%s capacity is %s"
+                           % (plan, status))
+        if status not in ("available", "exhausted", "unsupported"):
+            return Verdict(8, "unknown provider capacity status '%s'." % status)
+        spent = next((w for w in windows if quota_bands.is_exhausted(w.get("usedPercent"), quota.get("credits"))), None)
+        if status == "exhausted" or spent:
+            name = (quota.get("bindingWindow") if status == "exhausted" else None) or (spent or {}).get("name")
+            return Verdict(10, "%s plan allowance is exhausted." % plan, window=name or "",
+                           used=_used_text(next((w for w in windows if w.get("name") == name), None)))
+        if cash and floor > 0:
+            amount = (reading.get("balance") or {}).get("amount")
+            if amount is None:
+                return Verdict(8, "provider capacity has no required balance.")
+            if float(amount) < floor:
+                return Verdict(6, "balance $%s is below the $%.1f floor." % (amount, floor))
+        return Verdict()
+    except (KeyError, AttributeError, TypeError, ValueError, StopIteration):
+        return Verdict(8, "provider capacity output is malformed.")
+
+
+def may_start(plan, data=None, *, floor=0.0, cash=False, read=None):
+    """May a job start on `plan` now. Every start asks this: the runner just before a child, the native Workflow route
+    before a dispatch, and placement through `judge` on the reading it ranks."""
+    marker = exhausted_marker.refusal(plan, data=data)
+    if marker:
+        return Verdict(10, marker[0], marker=tuple(marker))
+    try:
+        reading = read(plan, data) if read else provider_capacity.reading(plan, data=data)
+    except Exception as exc:
+        return Verdict(8, "the provider capacity read failed (%s)." % exc)
+    return judge(plan, reading, floor, cash)
+
+
+def _marked(transport, reading, now):
+    """A plan row's `why` while a marker holds the plan, else ""."""
+    found = exhausted_marker.standing(transport, capacity=reading, now=now)
+    if not found:
+        return ""
+    kind = "a failed-login" if found[0].get("reason") == "auth" else "a usage-limit"
+    return "%s marker holds it until %s" % (kind, reset_text(found[1], now))
+
+
 def plan_room(transport, data, read, now):
     """{transport, room, window, left, headroom, headroomWindow, headroomResetsAt, windows, longRoom, longWindow, daysLeft, planType, unusedAtReset when it projects} for a plan with allowance left, else
     {transport, room: None, why, windows, longRoom, longWindow} for a readable plan a window drops (exhausted or
@@ -464,32 +577,44 @@ def plan_room(transport, data, read, now):
     of two windows are different units and a job's draw is priced per window; `longRoom` is the room of the longest
     window, which survives a short window's reset."""
     cfg = ((data or {}).get("transports") or {}).get(transport) or {}
-    if is_free(transport, data):
-        slots, why = free_text(transport, data)
-        return {"transport": transport, "room": None, "free": True, "slots": slots, "why": why}
-    if cfg.get("costModel") == "plan-quota" and isinstance(cfg.get("capacityUnsupported"), dict):
-        # An unmetered plan: the registry says no reader can measure its allowance, so no reading is taken.
-        # It never ranks as roomy, and its launcher's own gate decides.
-        return {"transport": transport, "room": None, "unmetered": True,
-                "why": "unmetered: " + (cfg["capacityUnsupported"].get("reason") or "no quota reader")}
-    try:
-        got = read(transport, data)
-    except Exception as exc:
-        return {"transport": transport, "room": None,
-                "why": "unreadable: %s" % (str(exc)[:120] or type(exc).__name__)}
+    unmetered = cfg.get("costModel") == "plan-quota" and isinstance(cfg.get("capacityUnsupported"), dict)
+    got = failed = None
+    if not (is_free(transport, data) or unmetered):
+        try:
+            got = read(transport, data)
+        except Exception as exc:
+            failed = str(exc)[:120] or type(exc).__name__
     if not isinstance(got, dict):
-        return {"transport": transport, "room": None, "stale": True,
-                "why": "warming: no fresh reading"}
+        held = _marked(transport, None, now)  # no reading: only a marker can hold it
+        if held:
+            return {"transport": transport, "room": None, "why": held}
+        if is_free(transport, data):
+            slots, why = free_text(transport, data)
+            return {"transport": transport, "room": None, "free": True, "slots": slots, "why": why}
+        if unmetered:
+            # The registry says no reader can measure this allowance. It never ranks as roomy, and its launcher's own
+            # gate decides.
+            return {"transport": transport, "room": None, "unmetered": True,
+                    "why": "unmetered: " + (cfg["capacityUnsupported"].get("reason") or "no quota reader")}
+        if failed:
+            return {"transport": transport, "room": None, "why": "unreadable: %s" % failed}
+        return {"transport": transport, "room": None, "stale": True, "why": "warming: no fresh reading"}
     status = got.get("status")
     quota = got.get("quota") if isinstance(got.get("quota"), dict) else {}
     windows = [w for w in quota.get("windows") or [] if isinstance(w, dict)]
     facts = _window_facts(windows)
     long_value, long_name = _long_room(windows, now)
-    if status == "dispatch-floor":
-        return {"transport": transport, "room": None, "why": provider_capacity.floor_refusal(got, now),
-                "windows": facts, "longRoom": long_value, "longWindow": long_name}
-    if status == "exhausted":
-        return {"transport": transport, "room": None, "why": "exhausted",
+    name = quota.get("routingWindow")
+    spent = judge(transport, got, now=now)
+    refused = _marked(transport, got, now)
+    if not refused and spent.code == 10:
+        refused = (spent.why if status == "dispatch-floor" else
+                   "exhausted" if status == "exhausted" or spent.window == name else
+                   "exhausted: %s window" % spent.window)
+    if not refused and spent.code in (3, 6):
+        refused = spent.why
+    if refused:
+        return {"transport": transport, "room": None, "why": refused,
                 "windows": facts, "longRoom": long_value, "longWindow": long_name}
     if status in provider_capacity.UNREADABLE:
         # The reader states why it cannot read: that reason is the whole answer, in the words every
@@ -500,15 +625,9 @@ def plan_room(transport, data, read, now):
         cause = str((got.get("error") or {}).get("message") or "") if isinstance(got.get("error"), dict) else ""
         return {"transport": transport, "room": None,
                 "why": "unreadable: status %s" % status + (": %s" % cause if cause else "")}
-    name = quota.get("routingWindow")
     window = next((w for w in windows if w.get("name") == name), None)
     if window is None:
         return {"transport": transport, "room": None, "why": "unreadable: no routing window"}
-    for w in [window] + [w for w in windows if w is not window]:
-        if quota_bands.is_exhausted(w.get("usedPercent"), quota.get("credits")):
-            return {"transport": transport, "room": None,
-                    "why": "exhausted" if w is window else "exhausted: %s window" % w.get("name"),
-                    "windows": facts, "longRoom": long_value, "longWindow": long_name}
     value = room(window, now)
     if value is None:
         return {"transport": transport, "room": None,
@@ -582,17 +701,19 @@ def fits(row, committed_pct, drain_pct):
 
 
 def pick_key(row):
-    """Sort key (best last) among the plans that hold the job (`fits`). A free route ranks first: it spends nothing,
-    where unused quota is only a forecast another job may still spend. Then a plan whose quota projects
-    `USED_RESOLUTION` or more unused at its reset ranks above one that does not -- that quota is lost at the reset
-    either way. Within each group the most weekly room (`rank_room`) ranks first: room weighs the quota left against
-    the time left, so a near reset with quota left still ranks high, and a thin margin is not drained while another
-    plan has most of its week unspent. Percentages are never compared across plans, whose allowances differ."""
+    """Sort key (best last) among the plans that hold the job (`fits`): (route group, forecast group, forecast
+    unused share, room). A free route ranks first: it spends nothing, where unused quota is only a forecast another
+    job may still spend. Then a plan whose quota projects `USED_RESOLUTION` or more unused at its reset ranks above
+    one that does not: that quota is lost at the reset either way. Inside that group the plan forecast to lose the
+    larger share of its allowance (`spare_pct`, whole percents) pays, so an idle plan (100%) is spent first and a
+    plan in use shares work by its pace; the weekly room (`rank_room`) breaks a tie. The other plans rank by room
+    alone. A plan ahead of its pace forecasts nothing unused and never joins the forecast group."""
     if row.get("free"):
-        return (2, 0, 0.0)
-    if spare_pct(row) is not None:
-        return (1, 1, rank_room(row))
-    return (1, 0, rank_room(row))
+        return (2, 0, 0, 0.0)
+    share = spare_pct(row)
+    if share is not None:
+        return (1, 1, share, rank_room(row))
+    return (1, 0, 0, rank_room(row))
 
 
 def ledger_job(row):
@@ -946,8 +1067,8 @@ def pick(tier, session_plan=None, data=None, read=None, now=None):
     got = facts(tier, session_plan, data=data, read=read, now=now)
     capacities = got["capacities"]
     ready = sorted((r for r in got["plans"] if r["room"] is not None),
-                   key=lambda r: (-pick_key(r)[1], -round(rank_room(r), 2), r["transport"] != session_plan,
-                                  r["transport"]))
+                   key=lambda r: (-pick_key(r)[1], -pick_key(r)[2], -round(rank_room(r), 2),
+                                  r["transport"] != session_plan, r["transport"]))
     dropped = sorted((r for r in got["plans"] if r["room"] is None), key=lambda r: not r.get("free"))
     top = ready[0] if ready else next((r for r in dropped if r.get("free")), None)
     dropped_text = "".join(" | " + (plan_entry(r["transport"], capacities.get(r["transport"]), now)
@@ -1034,11 +1155,10 @@ def _read_plans(names, data, read, now, live):
 
 
 def _route_plans(route, data):
-    """The plans that can place a job on `route` without spending dollars, their launcher on disk."""
+    """The plans that can place a job on `route` without spending dollars."""
     transports = data.get("transports") or {}
     return [name for name in model_registry.plans_of(route, data)
-            if (transports.get(name) or {}).get("costModel") in PLACED_COST_MODELS
-            and not model_registry.missing_launcher(name, data)]
+            if (transports.get(name) or {}).get("costModel") in PLACED_COST_MODELS]
 
 
 def _plan_texts(rows, session_plan, data, read=None, now=None):
@@ -1118,7 +1238,7 @@ def cached_reader(now=None):
 def route_hint(model, session_plan, data=None, read=None, now=None, ladder=None):
     """Lines naming the plan routes that serve `model`'s ladder row, or [] when the answer is not a pay-per-token
     refusal's: `model` (alias or id) runs on a marginal-usd route, and another current row of its ladder row
-    runs on a plan or free route a launcher exists for. Each line is `plan <plan> as <alias> (<launcher>): <room>`,
+    runs on a plan or free route. Each line is `plan <plan> as <alias>: <room>`,
     with the room in the words `for-role` prints, in registry order and never ranked; a closing line names the
     plan route as the next step only when one of them has room. Raises `model_registry.UnknownModel` for a name
     the registry lacks. It reads the capacity cache only (`cached_reader`), never a live probe, because a launcher
@@ -1143,14 +1263,13 @@ def route_hint(model, session_plan, data=None, read=None, now=None, ladder=None)
         for plan in plans:
             if plan not in texts:
                 continue
-            launcher = os.path.basename((transports.get(plan) or {}).get("launcher") or "")
-            lines.append("    plan %s as %s (%s): %s" % (plan, row.get("alias") or row["id"], launcher, texts[plan][1]))
+            lines.append("    plan %s as %s: %s" % (plan, row.get("alias") or row["id"], texts[plan][1]))
             any_room = any_room or texts[plan][2]
     if not lines:
         return []
     out = ["  The same ladder row (%s) also runs on a plan route:" % cell] + lines
     if any_room:
-        out.append("  Relaunch with a launcher and alias above to spend plan quota first.")
+        out.append("  Relaunch on a plan and alias above to spend plan quota first.")
     return out
 
 

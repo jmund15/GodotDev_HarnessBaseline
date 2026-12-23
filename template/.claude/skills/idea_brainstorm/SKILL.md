@@ -6,7 +6,7 @@ description: >-
 
 # Idea Brainstorm
 
-Answers *"what could exist?"*, producing the candidate POOL that [`architecture_brainstorm`](../architecture_brainstorm/SKILL.md) (*"how should we build it?"*) narrows from. Socratic narrowing, trade-off comparison and Parts-authoring live there, not here. Shared surface: [`_brainstorm_shared/common.md`](../_brainstorm_shared/common.md).
+Answers *"what could exist?"*, producing the candidate POOL that [`architecture_brainstorm`](../architecture_brainstorm/SKILL.md) (*"how should we build it?"*) narrows from. Socratic narrowing, trade-off comparison and Parts-authoring live there, not here.
 
 ## The Hard Gate
 
@@ -40,7 +40,7 @@ This skill runs before `/architecture_brainstorm`. Phase cardinality and flow to
 **[Shared]** [`existing_doc_check.md §1`](../_brainstorm_shared/existing_doc_check.md) — required asks, dispatched as [`/explore`](../../commands/explore.md) lenses selected under [`explore_agents.md`](../../commands/agents/explore_agents.md) §Lens Roster & Trigger Rules. Prior-art records existing ownership without constraining idea generation.
 
 **Two doc-hit cases:**
-- **Same topic** (digest doc IS this topic, status-tagged): resume per common §1.1. `ideation-active` → resume mid-procedure; `ideation-complete` → hand off to `/architecture_brainstorm`.
+- **Same topic** (digest doc IS this topic, status-tagged): resume per `existing_doc_check.md` §1.1. `ideation-active` → resume mid-procedure; `ideation-complete` → hand off to `/architecture_brainstorm`.
 - **Adjacent design space** (doc covers a neighboring system whose commitments touch this topic but were not authored against it — a meta-economy brainstorm hitting a pre-existing event-system doc): proceed. Its claims are **priors to validate**, not canon. Surface competing ideas on merit; flag conflicts for `/architecture_brainstorm` (§6 *deference-filter*).
 
 ### Step 2: Scope-framing Socratic (often optional)
@@ -116,7 +116,7 @@ Run the pipeline once per natural cluster. Clusters map to user-surfaced themes;
 
 After all clusters are processed, find cross-cluster hybrids — ideas whose power comes from spanning two or more clusters. Present every hybrid whose value depends on spanning clusters, omitting two ideas merely placed side by side; give each a rationale and tag it `[cross-cluster: N+M]` (Step 3 phase 5 vocabulary; the numbers name the spanning clusters). Hybrids often surface architectural primitives spanning subsystems — the arch skill's richest material.
 
-**Hybrid → arch handoff.** Each accepted hybrid becomes its OWN `/architecture_brainstorm` invocation per `common.md §5.1` spawn-placement (typically same-folder via criterion-3 failure — its design is consumed by this topic's parent, not by more than one unrelated parent), taking the hybrid's name as cluster slug. Track via the saved doc's Cross-Pollination section.
+**Hybrid → arch handoff.** Each accepted hybrid becomes its OWN `/architecture_brainstorm` invocation per `doc_conventions.md §5.1` spawn-placement (typically same-folder via criterion-3 failure — its design is consumed by this topic's parent, not by more than one unrelated parent), taking the hybrid's name as cluster slug. Track via the saved doc's Cross-Pollination section.
 
 ### Step 5: Save the idea-bank doc
 
@@ -126,10 +126,10 @@ The step's procedure is [`idea_bank_doc.md`](reference/idea_bank_doc.md), and it
 
 After the user approves the idea-bank doc:
 
-- Bump `status` to `ideation-complete` + mirror in the Revision History footer (same edit; `common.md §5`).
+- Bump `status` to `ideation-complete` + mirror in the Revision History footer (same edit; `doc_conventions.md §5`).
 - Invoke `/update_roadmap` with: the saved `ideas.md` path (identifies the topic folder); the Step 5 per-cluster Routing actions (its Step 2 translates them to Part States); the recommended starting cluster (becomes Pos=1).
 
-It runs batch-propose — one approval applies all `roadmap.md` edits (Parts table, Mermaid block, derived views, revision log). With no roadmap in the folder, it creates one from the `common.md §6` schema.
+It runs batch-propose — one approval applies all `roadmap.md` edits (Parts table, Mermaid block, derived views, revision log). With no roadmap in the folder, it creates one from the `roadmap_schema.md §6` schema.
 
 ### Handoff
 
@@ -142,7 +142,7 @@ It runs batch-propose — one approval applies all `roadmap.md` edits (Parts tab
 | "More ideas = better brainstorm" | Volume without filter is *dumping*; the user becomes curator. Surface the converged, honed set per cluster. |
 | "Filter risks killing creative ideas" | Filter is explicit and auditable (tone / pillar / scope / mechanic / redundancy / novelty); uncertain culls flag `[mechanic-uncertain]`. Killing for clear tone or pillar mismatch is correct. |
 | "Mechanic conflicts will be caught at user-review" | User-review is design judgment, not fact-checking. Ideas contradicting established systems (potions costing mana to *craft* when the model is mana-at-*cast*) are a Step 3 filter failure. |
-| "Idea-bank output should include implementation Parts directly" | Parts are roadmap-shape (`common.md §6`), authored by `/architecture_brainstorm` from a committed design. Routing yields `arch-pending` / `idea-rework` / `workshop-pending` via `/update_roadmap`, never `plan-pending` (that needs arch's readiness gate). |
+| "Idea-bank output should include implementation Parts directly" | Parts are roadmap-shape (`roadmap_schema.md §6`), authored by `/architecture_brainstorm` from a committed design. Routing yields `arch-pending` / `idea-rework` / `workshop-pending` via `/update_roadmap`, never `plan-pending` (that needs arch's readiness gate). |
 | "Just one question to scope-frame — let me ask three" | Ask a framing question only if its answer rules out candidate ideas, and batch those per [`flow_and_frontier.md §9`](../_brainstorm_shared/flow_and_frontier.md) (Step 2); the rest is architecture-narrowing in disguise. |
 | "The prior doc says X, so the idea bank should respect X (deference-filter)" | Adjacent prior docs predate this brainstorm and may not survive contact with the systems being newly designed. Rationale using *only words from the prior doc* is deference, not filtering. Surface competing ideas; `/architecture_brainstorm` arbitrates in its Socratic-and-approaches Step 1 procedure *adjacent-design-space*. |
 | "Bundle all per-cluster open questions into one global section" | The monolithic-handoff failure Per-Cluster Routing fixes. Per-cluster questions stay in-cluster; only cross-cluster ones go global. |
@@ -153,7 +153,7 @@ It runs batch-propose — one approval applies all `roadmap.md` edits (Parts tab
 
 ## 7. Cross-references
 
-- [`existing_doc_check.md`](../_brainstorm_shared/existing_doc_check.md) §1 existing-doc check, §1.1 resume table, §1.2 stale-roadmap remediation; [`doc_production.md`](../_brainstorm_shared/doc_production.md) §2 rationale spot-check, §3 MCP-offline, §4 user-review gate; [`common.md`](../_brainstorm_shared/common.md) §5 doc path/frontmatter, §5.1 spawn-placement; [`common.md`](../_brainstorm_shared/common.md) §6 roadmap.md schema; [`roadmap_triggers_mvp.md`](../_brainstorm_shared/roadmap_triggers_mvp.md) §6.10 Triggers; [`flow_and_frontier.md`](../_brainstorm_shared/flow_and_frontier.md) §7 phase cardinality, §8 `decisions.md`, §9 interview mechanic
+- [`existing_doc_check.md`](../_brainstorm_shared/existing_doc_check.md) §1 existing-doc check, §1.1 resume table, §1.2 stale-roadmap remediation; [`doc_production.md`](../_brainstorm_shared/doc_production.md) §2 rationale spot-check, §3 MCP-offline, §4 user-review gate; [`doc_conventions.md`](../_brainstorm_shared/doc_conventions.md) §5 doc path/frontmatter, §5.1 spawn-placement; [`roadmap_schema.md`](../_brainstorm_shared/roadmap_schema.md) §6 roadmap.md schema; [`roadmap_triggers_mvp.md`](../_brainstorm_shared/roadmap_triggers_mvp.md) §6.10 Triggers; [`flow_and_frontier.md`](../_brainstorm_shared/flow_and_frontier.md) §7 phase cardinality, §8 `decisions.md`, §9 interview mechanic
 - [`architecture_brainstorm`](../architecture_brainstorm/SKILL.md) runs AFTER this skill; [`debugging`](../debugging/SKILL.md) covers known-root-cause fixes, not idea generation
 - [`/update_roadmap`](../../commands/update_roadmap.md) — Step 6; [`/idea_brainstorm_fanout`](../../commands/idea_brainstorm_fanout.md) — Step 3 `--fan_out`
 - `feedback_no_unilateral_condensation.md` — Step 3 Diverge verbatim-port discipline

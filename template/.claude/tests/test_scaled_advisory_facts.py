@@ -6,19 +6,17 @@ from pathlib import Path
 HOOKS = Path(__file__).resolve().parents[1] / 'hooks'
 sys.path.insert(0, str(HOOKS))
 import _hook_state as state
-import foreground_wait_guard
 import run_call_router as router
 import skill_load_marker as marker
 
 
-def test_delegate_foreground_run_advice_once_per_compaction(tmp_path, monkeypatch):
+def test_moved_run_advice_once_per_compaction(tmp_path, monkeypatch):
     monkeypatch.setenv('HARNESS_HOOK_STATE_DIR', str(tmp_path))
-    monkeypatch.delenv('CLAUDE_CODE_PROMPT_CACHE_TTL', raising=False)
     payload = {'tool_name': 'Bash', 'agent_id': 'child', 'session_id': 'router',
-               'tool_input': {'command': 'dotnet build'}}
+               'tool_input': {'command': 'pwsh -File .claude/scripts/%s.ps1' % min(router.LONG_RUNS & router.RUNNERS)}}
     assert router.route(payload)[1]
     updated, notes = router.route(payload)
-    assert not updated.get('run_in_background') and updated['timeout'] == foreground_wait_guard.SUBAGENT_WAIT_MS and notes == []
+    assert updated['run_in_background'] is True and notes == []
     state.clear_compaction_keys('router')
     assert router.route(payload)[1]
 

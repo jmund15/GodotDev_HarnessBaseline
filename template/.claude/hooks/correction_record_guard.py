@@ -23,7 +23,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _command_text import has_flag, script_runs  # noqa: E402
+from _shell_lex import has_flag, script_runs  # noqa: E402
 from _hook_state import skill_in_context  # noqa: E402
 from _job_prompt import declared_runs  # noqa: E402
 from _prompt_provenance import in_delegate  # noqa: E402
@@ -53,7 +53,7 @@ def pass_declared(runs):
 
 
 def writes_ledger(command):
-    """True when a segment of `command`, or of any code it holds (`_command_text.script_runs`), runs the ledger
+    """True when a segment of `command`, or of any code it holds (`_shell_lex.script_runs`), runs the ledger
     script's record command outside a scratch ledger and not as a help read."""
     return any(has_flag(words, "record") and not has_flag(words, "--file")
                and not any(has_flag(words, flag) for flag in ("--help", "-h"))

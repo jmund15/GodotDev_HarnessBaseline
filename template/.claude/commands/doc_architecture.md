@@ -20,7 +20,7 @@ Follow steps 1-3 from [Doc Before Writing](agents/doc_before_writing.md). Target
 - Read relevant tests to understand behavioral contracts.
 
 ### 5. Write via `write_doc`
-Generate the prose through `write_doc`, not by hand — follow **Reason, Then Delegate** in [Doc Before Writing](agents/doc_before_writing.md) with `doc_type="architecture"` and `Voice/tone: terse-technical`. If `write_doc` is unavailable, author the prose natively per `obsidian_conventions`, keeping this file's structure and voice rules. The Document Structure below is the spec's `Outline` (and the per-section shape to request) — not prose for you to type.
+When you delegate the prose to `write_doc`, follow **Reason, Then Delegate** in [Doc Before Writing](agents/doc_before_writing.md) with `doc_type="architecture"` and `Voice/tone: terse-technical`. If `write_doc` is unavailable, author the prose natively per `obsidian_conventions`, keeping this file's structure and voice rules. The Document Structure below is the spec's `Outline` (and the per-section shape to request) — not prose for you to type.
 
 ## Document Structure
 

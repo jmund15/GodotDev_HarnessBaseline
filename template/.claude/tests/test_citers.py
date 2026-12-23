@@ -260,7 +260,7 @@ def exclusion_checks():
         target: ALPHA + "inbound-key\n", subject: plan,
         ".claude/plans/other.md": "inbound-key\n",
         ".claude/instruction_rows/rulings.jsonl": '{"key": "inbound-key"}\n',
-        ".claude/escape_log.jsonl": '{"key": "inbound-key"}\n',
+        ".claude/consumed_rows.jsonl": '{"key": "inbound-key"}\n',
         ".claude/other_generated.jsonl": '{"key": "inbound-key"}\n',
         **{p: '{"key": "inbound-key"}\n' * 12 for p in (
             ".claude/orchestration_metrics.jsonl", ".claude/autolearn_outcomes.jsonl",
@@ -271,7 +271,7 @@ def exclusion_checks():
     coverage = (data or {}).get("coverage", {})
     check("the subject plan's own lines are not inbound citers", proc.returncode == 0 and subject not in paths, paths)
     check("consumed JSONL and other generated records remain inbound citers",
-          {".claude/escape_log.jsonl", ".claude/instruction_rows/rulings.jsonl", ".claude/other_generated.jsonl"} <= paths, paths)
+          {".claude/consumed_rows.jsonl",".claude/instruction_rows/rulings.jsonl", ".claude/other_generated.jsonl"} <= paths, paths)
     check("enumerated logs are excluded before caps",
           not any(p in {".claude/orchestration_metrics.jsonl",
                   ".claude/autolearn_outcomes.jsonl", ".claude/self_evaluate_archive.jsonl"} for p in paths)

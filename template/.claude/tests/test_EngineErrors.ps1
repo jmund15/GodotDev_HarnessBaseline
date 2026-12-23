@@ -50,6 +50,11 @@ try {
         'ERROR: [Report] perf C:\Users\someone\AppData\Local\Temp\run_8f3a91c2\out.json missing'))
     Write-Log 'Sanity' @('plain output line', 'USER ERROR: Something the user triggered.')
 
+    $empty = Join-Path $root 'no-logs'
+    New-Item -ItemType Directory -Force -Path $empty | Out-Null
+    $refused = try { $null = Get-EngineErrorProfile -RunDir $empty; $false } catch { $_.Exception.Message -match 'no godot_test.log' }
+    Assert-True 'a run with no log is refused, never counted as zero errors' $refused
+
     $p = Get-EngineErrorProfile -RunDir $root
     Assert-True 'total counts every ERROR / SCRIPT ERROR / USER ERROR line, no WARNING' ($p.Total -eq 40 + 12 + 1 + 1 + 25 + 1 + 1 + 1) "total=$($p.Total)"
     Assert-True 'a signature counts across batches' ($p.Signatures[$tile] -eq 65) "got=$($p.Signatures[$tile])"

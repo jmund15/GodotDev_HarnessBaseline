@@ -16,7 +16,7 @@ Runs `python3 .claude/hooks/analyze_godot_logs.py`. `--help` is the one home for
 | "What just happened?" | `--json --mode tail --last 20` | ~3K tok |
 | "[Tag] frequency" | `--json --mode tags` | ~150 tok |
 | "Everything ExampleAgent did" | `--json --mode entity --node ExampleAgent` | varies |
-| "Targeted timeline" | `--json --target HSM --target Transition` | varies |
+| "Targeted timeline" | `--json --target HSM Transition` | varies |
 | "Previous game session" | add `--log previous` to any | varies |
 | "Check the test run" | add `--log test` to any (reads the newest `godot_test.log`) | varies |
 

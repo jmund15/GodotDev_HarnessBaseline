@@ -8,8 +8,8 @@ watched submodules, high-risk prompt patterns, drive commands, teardown helpers,
 root, the Integration quarantine filter, memory domains, paired repos, the rule file each one's commit path follows (`paired_repo_rules`), content domains and
 scopes, structure exceptions, PR domains, content nouns, the work-triage tag registry
 (`sensitivity_tags`, read by `tools/triage.py`), the citation checker's code extensions and
-vocabulary words (`source_extensions`, `symbol_stopwords`, read by `tools/verify_doc_citations.py`), the rule-text scope and row-file location (`instruction_scope`, read by `tools/rule_units.py` and `tools/restate_scan.py`), the review mandate catalog and
-ledger catalog and path scope (`review_mandates`, read by `tools/review_ledger.py` and `tools/escape_log.py`; `review_scope`, read by `tools/pr_scripted_checks.py`), the proof runner's excluded/timeout tables and shard counts (`proof_shards`, {proof: count}, read by the runner and
+vocabulary words (`source_extensions`, `symbol_stopwords`, read by `tools/verify_doc_citations.py`), the review mandate catalog and
+ledger catalog and path scope (`review_mandates`, read by `tools/review_ledger.py`; `review_scope`, read by `tools/pr_scripted_checks.py`), the proof runner's excluded/timeout tables and shard counts (`proof_shards`, {proof: count}, read by the runner and
 the bridge), the directories a project proof scans whole (`proof_corpus`, {proof: [dir, ...]}), the proofs a file binds
 (`proof_bindings`, {repo path: [proof name, ...]}, read by the runner's catalog; a row for a shipped file and a shipped proof
 belongs in the defaults of the higher of their layers, because `adaptation.json` never ships), the absolute document roots the project reads outside the repo (`doc_roots`, re-injected after compaction by `hooks/compact_directive_anchor.py`), the key prefix a registry's lens headings share (`lens_prefixes`, {registry: prefix}, read by `tools/lens.py`; a registry with no row keeps its literal prefix, and review's literal is empty, so it takes every heading), the doctrine files a project attaches to a lens beyond its header `preload:` lines (`lens_preloads`, {lens key: [path relative to `.claude/`]}, read by `tools/lens.py`). The baseline tracks only this file's default seed (manifest `sync: seed`);
@@ -51,7 +51,7 @@ Two contracts share this loader:
 
 `plugins` maps a plugin name to its checkout root (relative: against the checkout holding this file; default
 `{}`). `plugin()` reads `<root>/.claude/plugin.<name>.json` on each call and answers `absent` (no `plugins` key
-for the name), `unreadable` (the root, registration, schema, a required key or the entry file is bad) or
+for the name, or a missing root that `workstation_profile.py record` found not installed on this machine), `unreadable` (the root, registration, schema, a required key or the entry file is bad) or
 `ready`; `plugin_entry()` loads a ready plugin's entry module by path, after naming the running checkout in
 `HARNESS_CORE_ROOT`. `ENTRY_CALLS` is each plugin's declared entry calls ({plugin: {call: [parameter names]}}), the
 one list the core's consumers, their proofs and the plugin's own contract proof read. The registration's
@@ -76,15 +76,6 @@ default branch, with no proof run (empty: no runner), read by `/commit_push` ste
 refuses the launch and `tools/dispatch_size.py`'s preflight prints `preflight: unmet:` with the text it prints on stdout
 under exit 1; exit 0 is no refusal and any other end is a failed command (the launch refuses, the preflight says `not
 checked`) (empty: no refusal).
-`regenerable_ignored` lists the project's ignored build outputs that a delete of an orphaned or retired worktree may
-discard: paths from the worktree root, `fnmatch` patterns, a listed directory covering everything under it; read by
-`hooks/_delete_rule.py` from the project root it judges for (empty: only the shared caches and the ignored
-`.agents`, `bin` and `obj` folders, which need no row).
-`worktree_create_tools` lists the script basenames a session runs as `python <tool> create <name> ...` to make the
-worktree `<root>/.claude/worktrees/<name>` (a tool that prints `error:` on every failure); the floor counts such a
-call as this session's creation of that worktree, read by `hooks/_own_worktree.py` (empty: only `git worktree add`).
-`heavy_operations` is the regexes naming a test or build runner; a sidecar brief that matches none is admitted at
-the light memory floors, and with no list every job is heavy (`tools/launch_memory.py`).
 `gate_cadence` is a job's cadence table; `tools/gate_cadence.py` owns its shape and validator, and a malformed
 table fails `get gate_cadence` (exit 1).
 `areas` is the ordered list of `[area, path prefix]` rows the census reads for size by area (`tools/mechanism_census.py`): a file
@@ -93,9 +84,6 @@ takes the row whose prefix is longest among those that start its path, and a fil
 read by `hooks/test_suite_gate_coverage_guard.py` (empty: every directory must be gated; an entry whose rationale is
 not a non-empty string is no exclusion).
 `drift_scan` is the config of `tools/drift_scan.py` ({sources, consumers, min_length, ignore}; empty: not configured).
-`floor_replay_plant` is a project's optional replay-plant hook module, a path relative to `.claude/`
-(`tools/floor_replay.py` loads it by path; empty: the replay plants nothing and reports nothing), so a
-project that owns an area outside the floor plants it without the shared replay naming that project's module.
 `declared_logins` lists extra Claude config directories (beyond `~/.claude` and `CLAUDE_CONFIG_DIR`) that
 `tools/_logins.py` includes in core login and transcript discovery even when no provider registry is installed
 (empty: none).
@@ -148,16 +136,13 @@ DEFAULTS: dict = {
     "paired_repos": [],
     "paired_repo_rules": {},
     "content_domains": [],
-    "content_scopes": [],
     "structure_exceptions": [],
     "pr_domains": [],
     "content_nouns": [],
-    "proof_excluded": {},
     "proof_heavy": {},
-    "proof_serial": {},
     "proof_shards": {},
     "proof_quarantine": {},
-    "proof_skip_base_copies": False,
+    "proof_skip_base_copies": True,
     "proof_corpus": {},
     "proof_bindings": {},
     "review_mandates": {},
@@ -165,7 +150,6 @@ DEFAULTS: dict = {
     "sensitivity_tags": [],
     "source_extensions": [],
     "symbol_stopwords": [],
-    "instruction_scope": {"paths": [], "rows_dir": None},
     "doc_roots": [],
     "vault_project_dir": "DevProjects/{project}/Claude",
     "areas": [],
@@ -175,16 +159,12 @@ DEFAULTS: dict = {
     "lens_preloads": {},
     "index_prebuild": [],
     "land_prefix": "",
-    "heavy_operations": [],
     "main_check": "",
     "land_watch": "",
     "job_wake": "",
     "launch_refusal": "",
-    "regenerable_ignored": [],
-    "worktree_create_tools": [],
-    "gate_cadence": {"slice": [], "merge": [], "close": [], "wide": []},
+    "gate_cadence": {"slice": [], "merge": [], "close": []},
     "drift_scan": {},
-    "floor_replay_plant": "",
     "declared_logins": [],
     "login_provider": "",
     "pr_pipeline": {"discover": [], "sync": [], "pre_review": [], "waive": [], "post_review": [],
@@ -212,13 +192,10 @@ _TYPES: dict = {
     "paired_repos": list,
     "paired_repo_rules": dict,
     "content_domains": list,
-    "content_scopes": list,
     "structure_exceptions": list,
     "pr_domains": list,
     "content_nouns": list,
-    "proof_excluded": dict,
     "proof_heavy": dict,
-    "proof_serial": dict,
     "proof_shards": dict,
     "proof_quarantine": dict,
     "proof_skip_base_copies": bool,
@@ -229,7 +206,6 @@ _TYPES: dict = {
     "sensitivity_tags": list,
     "source_extensions": list,
     "symbol_stopwords": list,
-    "instruction_scope": dict,
     "doc_roots": list,
     "vault_project_dir": str,
     "areas": list,
@@ -239,16 +215,12 @@ _TYPES: dict = {
     "lens_preloads": dict,
     "index_prebuild": list,
     "land_prefix": str,
-    "heavy_operations": list,
     "main_check": str,
     "land_watch": str,
     "job_wake": str,
     "launch_refusal": str,
-    "regenerable_ignored": list,
-    "worktree_create_tools": list,
     "gate_cadence": dict,
     "drift_scan": dict,
-    "floor_replay_plant": str,
     "declared_logins": list,
     "login_provider": str,
     "pr_pipeline": dict,
@@ -329,20 +301,42 @@ def merge(per_file) -> dict:
 
 # `path` is a key path; `name[]` walks each row of a list.
 RETIRED_KEYS: list = [
+    {"path": "proof_excluded",
+     "replacement": "delete it: every proof is picked by a normal run; delete a proof not worth running, or name a "
+                    "scheduled one in proof_heavy"},
+    {"path": "content_scopes",
+     "replacement": "delete it: its only reader, the playtest checklist's section merge, was removed"},
+    {"path": "gate_cadence.wide",
+     "replacement": "delete it: its only reader, the wide-run classifier (`_wide_runs`), was removed"},
     {"path": "memory_domains[].triggers",
-     "replacement": "memory_domains[].paths: globs over the files a plan declares (plan_memory_reminder matches "
-                    "those; no reader of a row's words remains)"},
+     "replacement": "memory_domains[].paths: globs naming the domain's files (no reader of a row's trigger words remains)"},
     {"path": "high_risk_patterns",
      "replacement": "delete it: its only reader, prompt_memory_loader's keyword list, was removed"},
     {"path": "drive_commands",
      "replacement": "delete it: its only reader, prompt_memory_loader's drive branch, was removed"},
-    {"path": "instruction_scope.behavior_paths",
-     "replacement": "delete it: its only reader, rule_units' behavior-claim ledger, was removed (`paths` and `rows_dir` stay)"},
+    {"path": "instruction_scope",
+     "replacement": "delete it: its only readers, the duplicate-rule scan and its sentence units, were removed"},
     {"path": "proof_timeouts",
      "replacement": "delete it: every proof runs under one flat time limit (`_proof_runner/attempt.py` `DEFAULT_TIMEOUT`), "
                     "so no reader of a per-proof cap remains"},
     {"path": "seat_forbidden_trees",
      "replacement": "delete it: its only reader, the free OpenCode CLI launcher (`opencode_run_sidecar.sh`), was removed"},
+    {"path": "regenerable_ignored",
+     "replacement": "delete it: its only reader, the loss floor's delete rule (`_delete_rule`), was removed; the floor "
+                    "now judges a recursive delete by tracked files and unsaved checkouts"},
+    {"path": "worktree_create_tools",
+     "replacement": "delete it: its only reader, the floor's worktree-ownership proof (`_own_worktree`), was removed"},
+    {"path": "proof_serial",
+     "replacement": "delete it: no proof runs alone any more; a proof that must not share a pytest run is fixed at its "
+                    "fixture"},
+    {"path": "floor_replay_plant",
+     "replacement": "delete it: its only reader, the shell guards' replay tool (`floor_replay.py`), was removed"},
+    {"path": "heavy_operations",
+     "replacement": "delete it: every launch meets one memory floor (`launch_memory.py` `JOB_FLOOR_GIB`), so no reader "
+                    "of a job's class remains"},
+    {"path": "pre_bash.protected",
+     "replacement": "delete it: its only reader, kill_guard's read of a target's command line, was removed; every raw "
+                    "stop goes to `reap.py`, which judges ownership from records"},
 ]
 _ROW_NAME_LIMIT = 5
 
@@ -503,9 +497,14 @@ def _lock_substitution(root, name: str) -> str:
     return value
 
 
+def expanded_vault(value) -> Path:
+    """A `VAULT_ROOT` value as a path. A public project writes it under `~`, so its lock names no home folder."""
+    return Path(value).expanduser()
+
+
 def vault_root(root) -> Path:
     """The lock's `VAULT_ROOT` for the checkout at `root`. Raises ValueError naming the lock when it holds none."""
-    return Path(_lock_substitution(root, "VAULT_ROOT"))
+    return expanded_vault(_lock_substitution(root, "VAULT_ROOT"))
 
 
 def vault_project_rel(root) -> Path:
@@ -536,14 +535,10 @@ class PluginUnreadable(Exception):
 
 ENTRY_CALLS = {
     "bench": {
-        "roster_summary": [],
-        "ladder_banner": [],
         "has_rosters": [],
         "rosters": ["pid_alive"],
         "running_cells": ["name"],
         "detached_units": ["session_id", "pid_alive"],
-        "campaign_of": ["label"],
-        "grid_running": ["campaign"],
         "wait_call": ["target"],
         "live_runs": ["process_table"],
     },
@@ -583,16 +578,35 @@ def plugin_at(root, name: str) -> Plugin:
     return Plugin("ready", root, manifest, "")
 
 
+def plugin_roots(claude_dir) -> dict:
+    """{name: root} for each configured plugin whose value is a path, a relative one against the checkout."""
+    return {name: Path(claude_dir).parent / value for name, value in get(claude_dir, "plugins").items()
+            if isinstance(value, str) and value.strip()}
+
+
+def _not_installed_here(root) -> bool:
+    """True when this machine's setup recorded `root` as a plugin it does not have. An unrecorded missing root stays
+    unreadable, so a plugin that vanishes from a machine that had it is still reported."""
+    tools = str(Path(__file__).resolve().parent)
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    try:
+        import workstation_profile
+    except ImportError:
+        return False
+    return workstation_profile.plugin_not_installed(root)
+
+
 def plugin(claude_dir, name: str) -> Plugin:
     """The state of plugin `name`, read fresh from `plugins` and its registration on every call."""
-    roots = get(claude_dir, "plugins")
-    if name not in roots:
+    if name not in get(claude_dir, "plugins"):
         return Plugin("absent", None, {}, "")
-    value = roots[name]
-    if not isinstance(value, str) or not value.strip():
+    root = plugin_roots(claude_dir).get(name)
+    if root is None:
         return _unreadable(None, "plugins.%s is not a root path" % name)
-    root = Path(value)
-    return plugin_at(root if root.is_absolute() else Path(claude_dir).parent / root, name)
+    if not root.exists() and _not_installed_here(root):
+        return Plugin("absent", None, {}, "not installed on this machine: %s" % root)
+    return plugin_at(root, name)
 
 
 def plugins(claude_dir) -> list:
@@ -606,7 +620,7 @@ def plugin_list(claude_dir, key: str):
     for name, found in plugins(claude_dir):
         if found.state == "ready":
             items += found.manifest.get(key, [])
-        else:
+        elif found.state == "unreadable":
             unreadable.append("plugin %s unreadable: %s" % (name, found.error))
     return items, unreadable
 

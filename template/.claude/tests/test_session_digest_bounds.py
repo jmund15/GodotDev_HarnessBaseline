@@ -52,21 +52,17 @@ class DigestBoundsTests(unittest.TestCase):
         self.assertIn('LATEST_OUTCOME_SENTINEL', text)
         self.assertIn('--select', text)
 
-    def test_default_and_explicit_handoff_match_and_retain_priority_rows(self):
+    def test_default_and_explicit_handoff_match_and_retain_first_and_latest_rows(self):
         data = record(300)
         data['user_messages'] = [
-            {'index': 1, 'timestamp': '2026-09-12T12:00:00Z', 'signals': [],
+            {'index': 1, 'timestamp': '2026-09-12T12:00:00Z',
              'content': 'FEATURE_ANCHOR ' + 'a' * 900},
-            {'index': 2, 'timestamp': '2026-09-12T12:01:00Z', 'signals': ['correction'],
-             'content': 'PRIORITY_CORRECTION ' + 'b' * 900},
-            {'index': 3, 'timestamp': '2026-09-12T12:02:00Z', 'signals': ['question'],
-             'content': '(answer) PRIORITY_ANSWER ' + 'c' * 900, 'recovered': 'question_answer'},
         ] + [
-            {'index': i, 'timestamp': '2026-09-12T12:03:00Z', 'signals': [],
+            {'index': i, 'timestamp': '2026-09-12T12:03:00Z',
              'content': f'noise-{i} ' + 'n' * 900}
-            for i in range(4, 300)
+            for i in range(2, 300)
         ] + [
-            {'index': 300, 'timestamp': '2026-09-12T12:04:00Z', 'signals': [],
+            {'index': 300, 'timestamp': '2026-09-12T12:04:00Z',
              'content': 'FINAL_DIRECTIVE ' + 'd' * 900},
         ]
         task = '[task-record] drive-1 phase=build next=NEXT_ACTION\n- requirement: NEAR_CAP_TASK_RECORD'
@@ -76,8 +72,7 @@ class DigestBoundsTests(unittest.TestCase):
                                  task_record=task)
         self.assertEqual(default, explicit)
         self.assertLessEqual(len(default.encode('utf-8')), digest.HANDOFF_MAX_BYTES)
-        for sentinel in ('FEATURE_ANCHOR', 'PRIORITY_CORRECTION', 'PRIORITY_ANSWER',
-                         'FINAL_DIRECTIVE', 'NEAR_CAP_TASK_RECORD'):
+        for sentinel in ('FEATURE_ANCHOR', 'FINAL_DIRECTIVE', 'NEAR_CAP_TASK_RECORD'):
             self.assertIn(sentinel, default)
         self.assertIn('omitted', default)
         self.assertIn('shown/total', default)
@@ -85,7 +80,7 @@ class DigestBoundsTests(unittest.TestCase):
     def test_handoff_pressure_never_clips_mandatory_tail(self):
         data = record(300)
         data['user_messages'] = [
-            {'index': i, 'timestamp': '2026-09-12T12:00:00Z', 'signals': ['correction'],
+            {'index': i, 'timestamp': '2026-09-12T12:00:00Z',
              'content': ('PRESSURE_ANCHOR ' if i == 0 else f'priority-{i} ') + 'x' * 900}
             for i in range(300)
         ]

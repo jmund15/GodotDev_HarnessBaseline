@@ -109,10 +109,6 @@ case("recovery_work counts new tools before a compact boundary, not summaries or
          ev(type='system', subtype='compact_boundary'),
          ev(type='assistant', message={'content': [{'type': 'text', 'text': '<summary>x</summary>'}]}),
          DONE]) == 1 and rc.recovery_work([WORK, DONE, RETRY_500]) == 0)
-case("--work exposes the same count to the launcher",
-     lambda: subprocess.run([sys.executable, TOOL, '--work'], input=DONE + '\n', capture_output=True,
-                            text=True, timeout=60).stdout.strip() == '0')
-
 case("structured permanent statuses outrank transient wording",
      lambda: all(rc.classify([ev(type='result', session_id='s1', is_error=True,
                                 api_error_status=status, result='WebSocket stream error')]) == (None, None)
@@ -120,7 +116,7 @@ case("structured permanent statuses outrank transient wording",
 
 case("the resume classifier's own selftest passes",
      lambda: subprocess.run([sys.executable, TOOL, "--selftest"], capture_output=True,
-                            text=True, timeout=60).returncode == 0)
+                            text=True).returncode == 0)
 case("a 429 retry run below the limit is not a usage limit",
      lambda: rc.watch([RETRY_429] * 9, 0, 10)[1:3] == (9, False))
 case("ten bare api_retry 429 rate_limit events are a transient throttle, not spent allowance",
@@ -178,52 +174,20 @@ case("an agy success result counts as work, never a limit",
      lambda: rc.watch([AGY_OK], 0, 10)[0:3] == (True, 0, False))
 
 
-def watch_cli_partial_line():
-    path = os.path.join(TMP, "partial.jsonl")
-    with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(WORK + "\n" + RETRY_429[:10])
-    out = subprocess.run([sys.executable, TOOL, "--watch", path, "0", "0", "10"],
-                         capture_output=True, text=True, timeout=60).stdout.strip().split("\t")
-    return out[0] == str(len(WORK) + 1) and out[1] == "1" and out[3] == "0"
-
-
-case("--watch consumes only complete lines and reports the new offset", watch_cli_partial_line)
 ERR_RESULT = ev(type="result", subtype="success", is_error=True, terminal_reason="api_error",
                 result="Credit balance is too low", session_id="s1")
 case("terminal_result: a success result is 0, an error result is 1",
      lambda: rc.terminal_result([WORK, DONE]) == 0 and rc.terminal_result([WORK, ERR_RESULT]) == 1)
+case("terminal_result: an agy result ends its run the same way, a quota refusal aside",
+     lambda: [rc.terminal_result([WORK, row]) for row in (AGY_OK, AGY_AUTH, AGY_QUOTA)] == [0, 1, None])
 case("terminal_result: no result, or only a usage-limit result, is None",
      lambda: rc.terminal_result([WORK, RETRY_429]) is None and rc.terminal_result([WORK, LIMIT_RESULT]) is None)
 
-
-def watch_cli_result_field():
-    path = os.path.join(TMP, "ended.jsonl")
-    with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(WORK + "\n" + ERR_RESULT + "\n")
-    out = subprocess.run([sys.executable, TOOL, "--watch", path, "0", "0", "10"],
-                         capture_output=True, text=True, timeout=60).stdout.rstrip("\n").split("\t")
-    plain = subprocess.run([sys.executable, TOOL, "--watch", "-", "0", "0", "10"], input=WORK + "\n",
-                           capture_output=True, text=True, timeout=60).stdout.rstrip("\n").split("\t")
-    return len(out) == 7 and out[6] == "1" and out[5] == "s1" and len(plain) == 7 and plain[6] == ""
-
-
-case("--watch prints the chunk's terminal result (1 = error) as a seventh field, empty without one",
-     watch_cli_result_field)
-case("--watch with the wrong argument count exits 2",
-     lambda: subprocess.run([sys.executable, TOOL, "--watch", "-"], capture_output=True,
-                            text=True, timeout=60).returncode == 2)
 
 NOW = time.time()
 TASK_UPDATED = ev(type="system", subtype="task_updated", task_id="b1")
 case("stream_status: a result followed only by background-task bookkeeping is finished",
      lambda: rc.stream_status(stream("taskafter.stream", [WORK, DONE, TASK_UPDATED]), NOW)[0] == "finished")
-case("terminal_result_age: the age of a stream ending on a result, through trailing system events",
-     lambda: 590 <= rc.terminal_result_age(stream("aged.stream", [WORK, ERR_RESULT, TASK_UPDATED], age=600),
-                                           time.time()) <= 610)
-case("terminal_result_age: a stream with work after its result, or no result, is None",
-     lambda: rc.terminal_result_age(stream("rewoke.stream", [WORK, DONE, WORK]), NOW) is None
-     and rc.terminal_result_age(stream("noresult.stream", [WORK]), NOW) is None
-     and rc.terminal_result_age(os.path.join(TMP, "absent.stream"), NOW) is None)
 case("stream_status: a running job the client resumed past the output-token cap is output-cap",
      lambda: rc.stream_status(stream("capped.stream", [WORK, CAPPED_TURN, WORK]), time.time())[0] == "output-cap")
 case("stream_status: output-cap names the fix, the row's registry output maximum",

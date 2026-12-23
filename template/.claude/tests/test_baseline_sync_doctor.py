@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_baseline_sync as T  # noqa: E402
-from _case_pool import run_cases  # noqa: E402
+from _case_pool import every_test, run_cases  # noqa: E402
 
 IGNORE_ENTRIES_REL = ".claude/gitignore.harness"
 IGNORE_ENTRIES = ".claude/.cache/\n.claude/settings.local.json\n"
@@ -154,68 +154,44 @@ def test_doctor_names_a_wrong_auto_memory_directory() -> None:
         assert "C:/elsewhere/auto-memory" in rows["auto-memory-dir"]["detail"]
 
 
-def test_doctor_fails_a_block_that_lags_the_shipped_entries() -> None:
-    with T._fixture() as path:
-        root = _fixed_consumer(path)
-        T._write(root / IGNORE_ENTRIES_REL, (IGNORE_ENTRIES + ".claude/tmp/\n").encode())
-        code, rows = _doctor(root)
-        row = rows["gitignore-block"]
-        assert code != 0 and row["status"] == "fail" and "differs" in row["detail"], row
-        assert "pull" in row["fix"], row
-
-
-def test_init_and_pull_write_the_ignore_block_and_keep_project_lines() -> None:
-    with T._fixture() as path:
-        root, baseline, remote, _c = T._v2_fixture(path, {
-            IGNORE_ENTRIES_REL: {"upstream": IGNORE_ENTRIES.encode()},
-        })
-        T._write(root / ".gitignore", b"build/\n")
-        (root / ".claude" / "baseline.lock.json").unlink()
-        init = T._run(root, "init", "--baseline-dir", str(baseline), "--repo", str(remote).replace("\\", "/"),
-                      "--sub", "{{PROJECT_NAME}}=Demo", "--layers", "pure")
-        assert init.returncode == 0, T._out(init)
-        text = (root / ".gitignore").read_text(encoding="utf-8")
-        assert text == "build/\n\n" + GITIGNORE_BLOCK, repr(text)
-        T._write(root / ".gitignore", ("build/\n\n" + GITIGNORE_BLOCK.replace(".claude/.cache/\n", "")).encode())
-        pull = T._run_baseline(root, baseline, "pull")
-        assert pull.returncode == 0, T._out(pull)
-        assert (root / ".gitignore").read_text(encoding="utf-8") == text, "pull did not restore the block"
-        again = T._run_baseline(root, baseline, "pull")
-        assert "harness block written" not in T._out(again), T._out(again)
-        assert (root / ".gitignore").read_text(encoding="utf-8") == text
-
-
-def test_doctor_fails_a_search_block_that_lags_the_shipped_entries() -> None:
+def test_doctor_fails_an_ignore_block_that_lags_the_shipped_entries() -> None:
     with T._fixture() as path:
         root = _fixed_consumer(path)
         code, rows = _doctor(root)
         assert rows["searchignore-block"]["status"] == "ok", rows["searchignore-block"]
+        T._write(root / IGNORE_ENTRIES_REL, (IGNORE_ENTRIES + ".claude/tmp/\n").encode())
         T._write(root / SEARCH_ENTRIES_REL, SEARCH_ENTRIES.encode())
         code, rows = _doctor(root)
-        row = rows["searchignore-block"]
-        assert code != 0 and row["status"] == "fail" and "# >>> harness >>>" in row["detail"], row
-        assert "pull" in row["fix"], row
+        for name, detail in (("gitignore-block", "differs"), ("searchignore-block", "# >>> harness >>>")):
+            row = rows[name]
+            assert code != 0 and row["status"] == "fail" and detail in row["detail"] and "pull" in row["fix"], row
 
 
-def test_init_and_pull_write_the_search_block_and_keep_project_lines() -> None:
+def test_init_and_pull_write_each_ignore_block_and_keep_project_lines() -> None:
     with T._fixture() as path:
         root, baseline, remote, _c = T._v2_fixture(path, {
             IGNORE_ENTRIES_REL: {"upstream": IGNORE_ENTRIES.encode()},
             SEARCH_ENTRIES_REL: {"upstream": SEARCH_ENTRIES.encode()},
         })
+        T._write(root / ".gitignore", b"build/\n")
         T._write(root / ".searchignore", b"Tests/\n")
         (root / ".claude" / "baseline.lock.json").unlink()
         init = T._run(root, "init", "--baseline-dir", str(baseline), "--repo", str(remote).replace("\\", "/"),
                       "--sub", "{{PROJECT_NAME}}=Demo", "--layers", "pure")
         assert init.returncode == 0, T._out(init)
-        text = (root / ".searchignore").read_text(encoding="utf-8")
-        assert text == "Tests/\n\n" + SEARCH_BLOCK, repr(text)
+        written = {".gitignore": "build/\n\n" + GITIGNORE_BLOCK, ".searchignore": "Tests/\n\n" + SEARCH_BLOCK}
+
+        def read():
+            return {name: (root / name).read_text(encoding="utf-8") for name in written}
+
+        assert read() == written, repr(read())
+        T._write(root / ".gitignore", ("build/\n\n" + GITIGNORE_BLOCK.replace(".claude/.cache/\n", "")).encode())
         T._write(root / ".searchignore", b"Tests/\n")
         pull = T._run_baseline(root, baseline, "pull")
         assert pull.returncode == 0, T._out(pull)
-        assert (root / ".searchignore").read_text(encoding="utf-8") == text, "pull did not restore the block"
+        assert read() == written, "pull did not restore a block: %r" % (read(),)
         again = T._run_baseline(root, baseline, "pull")
-        assert "harness block written" not in T._out(again), T._out(again)
+        assert "harness block written" not in T._out(again) and read() == written, T._out(again)
 
 
 def test_pull_keeps_this_proofs_planted_tokens() -> None:
@@ -324,24 +300,7 @@ def test_doctor_allows_a_tracked_ignored_row_and_a_local_ignored_row() -> None:
 
 def main() -> int:
     T._git_fixture.warm()  # one layout for every case process to copy
-    return run_cases([
-        test_doctor_reports_every_gap_of_a_planted_consumer,
-        test_doctor_without_a_repo_fails_git_repo,
-        test_doctor_on_a_fixed_consumer_is_all_ok_and_exits_zero,
-        test_doctor_owner_content_alone_exits_zero,
-        test_doctor_reads_the_worklog_path_the_worklog_command_uses,
-        test_doctor_names_a_wrong_auto_memory_directory,
-        test_doctor_fails_a_block_that_lags_the_shipped_entries,
-        test_init_and_pull_write_the_ignore_block_and_keep_project_lines,
-        test_doctor_fails_a_search_block_that_lags_the_shipped_entries,
-        test_init_and_pull_write_the_search_block_and_keep_project_lines,
-        test_pull_keeps_this_proofs_planted_tokens,
-        test_doctor_reports_an_untracked_ignored_delivered_row,
-        test_doctor_allows_a_tracked_ignored_row_and_a_local_ignored_row,
-        test_init_renders_lane_agents_with_local_rows,
-        test_pull_that_changes_an_agent_input_renders_and_a_noop_pull_writes_nothing,
-        test_doctor_accepts_a_rendered_lane_agent_with_no_lock_row,
-    ])
+    return run_cases(every_test(globals()))
 
 
 if __name__ == "__main__":

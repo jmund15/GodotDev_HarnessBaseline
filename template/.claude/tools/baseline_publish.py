@@ -2,7 +2,7 @@
 """Run the baseline publication transaction's eight steps (§6 of the sync-baseline-v2 design).
 
     python3 .claude/tools/baseline_sync.py publish (--from-commit SHA | --from-worktree PATH)
-        [--rows FILE] [--accept-hit ID]... [--over-upstream RELPATH]... [--dry-run] [--no-ci]
+        [--rows FILE] [--accept-hit ID]... [--over-upstream RELPATH]... [--dry-run]
     python3 .claude/tools/baseline_sync.py publish --resume ID [--accept-hit ID]... [--open-only]
 
 One journal (`.claude/.cache/baseline-publish/<id>.json`) records every step's result,
@@ -15,7 +15,6 @@ reaches the published tree.
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import contextlib
 import hashlib
 import json
@@ -40,7 +39,6 @@ import baseline_identity  # noqa: E402
 import autolearn_outcomes  # noqa: E402
 import _git_run  # noqa: E402  (baseline_sync put hooks/ on the path)
 from _proof_runner import catalog  # noqa: E402
-import machine_slots  # noqa: E402
 
 STEP_NAMES = (
     "collect", "classify", "materialize", "scrub",
@@ -172,7 +170,7 @@ def _rows_sha(rows: list[str]) -> str:
 
 
 def _new_journal(source: dict, rows: list[str], row_meta: dict[str, dict],
-                  dry_run: bool, no_ci: bool, full_battery: bool, baseline_before: str,
+                  dry_run: bool, baseline_before: str,
                   journal_id: str, supersedes: str | None) -> dict:
     return {
         "id": journal_id,
@@ -181,8 +179,6 @@ def _new_journal(source: dict, rows: list[str], row_meta: dict[str, dict],
         "baseline_sha_before": baseline_before,
         "baseline_sha_after": None,
         "dry_run": dry_run,
-        "no_ci": no_ci,
-        "full_battery": full_battery,
         "supersedes": supersedes,
         "owner_confirmed_at": None,
         "ci_wait_s": 0,
@@ -353,7 +349,7 @@ def _proofs_left_behind(root: Path, lock: dict, source: dict, records: list[dict
     baseline holds at a copy other than the source commit's and the rows leave out; a proof the baseline lacks
     runs in no consumer lane, and one the source commit lacks has nothing to ship. A proof whose row is not
     `tracked` (a fork or a local copy) cannot travel without overwriting the baseline's copy, so it is left to the
-    battery (the PR's CI, or step 5 under `--full-battery`), which runs the baseline's copy against the shipped rows."""
+    PR's CI, which runs the baseline's copy against the shipped rows."""
     shipped = {r["relpath"] for r in records if r["kind"] == "lock" and r["op"] != "D"}
     if not shipped:
         return []
@@ -648,9 +644,9 @@ def _battery_counts_match(worktree: Path) -> None:
         )
 
 
-def _run_python_args(worktree: Path, args: list[str], label: str, env: dict[str, str] | None = None) -> str:
+def _run_python_args(worktree: Path, args: list[str], label: str) -> str:
     result = subprocess.run(
-        [sys.executable, *args], cwd=str(worktree), env=None if env is None else {**os.environ, **env},
+        [sys.executable, *args], cwd=str(worktree),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, stdin=subprocess.DEVNULL,
     )
     out = _lf(result.stdout + result.stderr).decode("utf-8", errors="replace").strip()
@@ -663,100 +659,26 @@ def _is_workflow_row(relpath: str) -> bool:
     return relpath.startswith(".github/workflows/")
 
 
-def _battery_mode(records: list[dict], full_battery: bool) -> tuple[str, str]:
-    """The PR's CI runs the template battery and the root proofs on Linux, and the land's main check runs the
-    same proofs on Windows, so a local run repeats both on the session's path; only the flag asks for it."""
-    return ("full", "flag") if full_battery else ("ci", "the PR's CI runs the battery and root proofs")
-
-
-def _validate(worktree: Path, records: list[dict], full_battery: bool) -> str:
-    """Run every check without stopping at a red: manifest, audit and the battery count; with
-    `--full-battery`, the root proofs and the whole template battery too. All reds go into one
-    PublishError. Each check takes a machine lane; the battery is a coordinator whose proofs take
-    their own lanes in the same pool."""
-    mode, reason = _battery_mode(records, full_battery)
-    reds: list[str] = []
-    outputs: list[str] = []
-    harness_script = worktree / "template" / ".claude" / "scripts" / "harness_tests.py"
-    has_battery = harness_script.is_file()
-
-    def run_check(args: list[str], label: str) -> str:
-        env = machine_slots.proof_environment(dict(os.environ, HARNESS_SLOT_BUDGET="1"))
-        return _run_python_args(worktree, args, label, env)
-
-    def counts_check() -> str:
-        _battery_counts_match(worktree)
-        return ""
-
-    # (label, callable, is_battery) in the order reds and outputs are reported.
-    tasks: list[tuple[str, object, bool]] = [
-        ("gen_manifest.py --check", lambda: run_check(["tools/gen_manifest.py", "--check"], "gen_manifest.py --check"), False),
-        ("audit_baseline.py --strict",
-         lambda: run_check(["tools/audit_baseline.py", "--strict"], "audit_baseline.py --strict"), False),
-    ]
-    tests_root = worktree / "tests"
-    if tests_root.is_dir() and mode == "full":
-        for test_path in sorted(tests_root.glob("test_*.py")):
-            rel, name = str(test_path.relative_to(worktree)), f"tests/{test_path.name}"
-            tasks.append((name, lambda rel=rel, name=name: run_check([rel], name), False))
-    battery_label = ""
-    if has_battery:
-        tasks.append(("battery counts", counts_check, False))
-    if has_battery and mode == "full":
-        args, battery_label, battery_cwd = ["template/.claude/scripts/harness_tests.py"], "harness_tests.py", worktree
-        battery_env = machine_slots.proof_environment(os.environ)
-        battery_env["HARNESS_REUSE_PASSES"] = "1"
-        tasks.append((battery_label, lambda: _run_python_args(battery_cwd, args, battery_label, battery_env), True))
-
-    # Longest known first, so the pool's start order puts the long tasks ahead of the short ones.
-    head = (battery_label, "tests/test_bootstrap.py", "tests/test_audit_baseline.py", "audit_baseline.py --strict")
-    submit_order = sorted(range(len(tasks)), key=lambda i: head.index(tasks[i][0]) if tasks[i][0] in head else len(head))
-    spans: dict[int, tuple[float, float]] = {}
-    results: dict[int, tuple[str, str]] = {}
-
-    def run_task(index: int) -> None:
-        start = time.monotonic()
+def _validate(worktree: Path) -> str:
+    """Run the manifest check, the strict audit and the battery count without stopping at a red. The PR's CI runs
+    the template battery and the root proofs, and the land's main check runs the same proofs, so none runs here.
+    All reds go into one PublishError."""
+    checks = [("gen_manifest.py --check", ["tools/gen_manifest.py", "--check"]),
+              ("audit_baseline.py --strict", ["tools/audit_baseline.py", "--strict"])]
+    reds, outputs = [], []
+    for label, args in checks:
         try:
-            with contextlib.nullcontext() if tasks[index][2] else machine_slots.guard(notice=True):
-                results[index] = (tasks[index][1](), "")
-        except machine_slots.SlotStoreError as exc:
-            results[index] = ("", "machine slots unavailable: %s" % exc)
+            outputs.append(_run_python_args(worktree, args, label))
         except Exception as exc:
-            results[index] = ("", str(exc))
-        spans[index] = (start, time.monotonic())
-
-    windows_start = time.monotonic()
-    workers = 1 if machine_slots.inherited() else max(1, machine_slots.capacity(machine_slots.slot_dir()) + 1)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        for future in [pool.submit(run_task, i) for i in submit_order]:
-            future.result()
-    windows_elapsed = time.monotonic() - windows_start
-
-    battery_elapsed = 0.0
-    battery_output = "no harness runner"
-    battery_failed = False
-    check_spans = [spans[i] for i, task in enumerate(tasks) if not task[2]]
-    checks_elapsed = max(e for _, e in check_spans) - min(s for s, _ in check_spans) if check_spans else 0.0
-    task_times: list[str] = []
-    for index, (label, _, is_battery) in enumerate(tasks):
-        output, red = results[index]
-        task_times.append(f"{label}={spans[index][1] - spans[index][0]:.3f}s")
-        if red:
-            reds.append(red)
-        if is_battery:
-            battery_elapsed = spans[index][1] - spans[index][0]
-            battery_failed = bool(red)
-            battery_output = red or output
-        elif output:
-            outputs.append(output)
-    selected = [line.strip() for line in battery_output.splitlines()
-                if battery_failed and line.startswith(("OK ", "FAIL ", "CANNOT-RUN "))]
-    proofs = ", ".join(selected) or ("full battery" if mode == "full" else "the PR's CI")
-    header = (f"mode={mode}; reason={reason}; proofs={proofs}; checks={checks_elapsed:.3f}s; "
-              f"battery={battery_elapsed:.3f}s; windows={windows_elapsed:.3f}s; {'; '.join(task_times)}")
+            reds.append(str(exc))
+    if (worktree / "template" / ".claude" / "scripts" / "harness_tests.py").is_file():
+        try:
+            _battery_counts_match(worktree)
+        except Exception as exc:
+            reds.append(str(exc))
     if reds:
-        raise PublishError(f"{header}; {len(reds)} red(s):\n" + "\n".join(f"RED {r}" for r in reds))
-    return header + "; " + "; ".join(o for o in outputs if o)
+        raise PublishError(f"{len(reds)} red(s):\n" + "\n".join(f"RED {red}" for red in reds))
+    return "proofs=the PR's CI; " + "; ".join(output for output in outputs if output)
 
 
 # ---------------------------------------------------------------------------
@@ -981,11 +903,6 @@ def _write_pr_body(path: Path, journal_id: str, source: dict, rows: list[str],
     return dropped
 
 
-def _pinned_has_ci_workflow(baseline_cache: Path, pinned_sha: str) -> bool:
-    workflow = ".github/workflows/baseline.yml"
-    return _git_shows(baseline_cache, pinned_sha, [workflow])[workflow] is not None
-
-
 # GitHub registers a pull request's workflow run a few seconds after `pr create`; until then
 # `gh pr checks` exits 1 with "no checks reported". Step 6 polls until checks exist, and gives up
 # when no check registers, or no answer is readable, for this long.
@@ -1031,19 +948,33 @@ def _wait_for_checks(worktree: Path, pr_url: str) -> tuple[bool, str]:
         time.sleep(CHECKS_POLL_S)
 
 
-def _ci_run_url(worktree: Path, pr_url: str) -> str | None:
-    """The workflow run behind the PR's checks, green or red: `gh pr checks --json` gives each check's job
-    link (`.../actions/runs/<run>/job/<job>`); the run URL is that link without its job segment."""
+def _ci_lanes(worktree: Path, pr_url: str) -> tuple[str | None, list[str] | None]:
+    """The workflow run behind the PR's checks, green or red, and each check not green yet as `<name>: <STATE>` (None
+    when the answer is unreadable). `gh pr checks --json` gives each check's job link (`.../actions/runs/<run>/job/<job>`);
+    the run URL is that link without its job segment."""
     listed = _gh(worktree, ["pr", "checks", pr_url, "--json", "name,state,link"])
     try:  # gh exits non-zero on a red or pending check and still prints the JSON
-        checks = json.loads(_lf(listed.stdout).decode("utf-8", errors="replace") or "[]")
+        checks = json.loads(_lf(listed.stdout).decode("utf-8", errors="replace") or "null")
     except json.JSONDecodeError:
+        checks = None
+    if not isinstance(checks, list):
+        return None, None
+    links = [str(check.get("link") or "") for check in checks]
+    run = next((link.split("/job/", 1)[0] for link in links if "/actions/runs/" in link), None)
+    return run, [f"{check.get('name')}: {check.get('state')}" for check in checks
+                 if check.get("state") not in ("SUCCESS", "SKIPPED", "NEUTRAL")]
+
+
+def _unproven_line(journal: dict) -> str | None:
+    """What a merged publication's CI has not shown green, or None: the merge waits on the required check alone, so a
+    merged publication can still be red in a lane."""
+    if not journal.get("baseline_sha_after") or "ci_lanes_open" not in journal:
         return None
-    for check in checks:
-        link = str(check.get("link") or "")
-        if "/actions/runs/" in link:
-            return link.split("/job/", 1)[0]
-    return None
+    lanes = journal["ci_lanes_open"]
+    if lanes == []:
+        return None
+    shown = "its CI lanes could not be read" if lanes is None else "not green at the merge: " + ", ".join(lanes)
+    return f"MERGED, NOT YET PROVEN: {shown}; read them: gh pr checks {journal.get('pr_url')}"
 
 
 def _consumer_label_for(root: Path) -> str:
@@ -1131,7 +1062,7 @@ def _landing_refusal(source: dict) -> str | None:
 
 
 def _publish(worktree: Path, journal: dict, journal_path: Path, root: Path,
-             no_ci: bool, branch: str, journal_id: str, profile: dict) -> str:
+             branch: str, journal_id: str, profile: dict) -> str:
     pr_url = _open_pr(worktree, journal, journal_path, root, branch, journal_id, profile)
     head = journal["worktree"]["head"]
     refusal = _landing_refusal(journal["source"])
@@ -1148,14 +1079,13 @@ def _publish(worktree: Path, journal: dict, journal_path: Path, root: Path,
         journal["baseline_sha_after"] = merge_commit
         return f"pr {pr_url} already merged as {merge_commit}"
 
-    if not no_ci:
-        start = time.monotonic()
-        green, detail = _wait_for_checks(worktree, pr_url)
-        journal["ci_wait_s"] = round(journal.get("ci_wait_s", 0) + (time.monotonic() - start), 3)
-        journal["ci_run_url"] = _ci_run_url(worktree, pr_url)
-        _write_json_atomic(journal_path, journal)
-        if not green:
-            raise PublishError("gh pr checks failed" + ((": " + detail) if detail else ""))
+    start = time.monotonic()
+    green, detail = _wait_for_checks(worktree, pr_url)
+    journal["ci_wait_s"] = round(journal.get("ci_wait_s", 0) + (time.monotonic() - start), 3)
+    journal["ci_run_url"], journal["ci_lanes_open"] = _ci_lanes(worktree, pr_url)
+    _write_json_atomic(journal_path, journal)
+    if not green:
+        raise PublishError("gh pr checks failed" + ((": " + detail) if detail else ""))
 
     _git(worktree, ["fetch", "origin", "main"])
     current_main = _git_text(worktree, ["rev-parse", "origin/main"])
@@ -1175,10 +1105,7 @@ def _publish(worktree: Path, journal: dict, journal_path: Path, root: Path,
     if not merge_commit:
         raise PublishError("gh pr view did not report a merge commit after merging")
     journal["baseline_sha_after"] = merge_commit
-    evidence = f"pushed {head}; pr {pr_url}; merged {merge_commit}"
-    if no_ci:
-        evidence += "; ci: skipped (no workflow at pinned sha)"
-    return evidence
+    return f"pushed {head}; pr {pr_url}; merged {merge_commit}"
 
 
 # ---------------------------------------------------------------------------
@@ -1452,7 +1379,7 @@ def _current_source_commit(source: dict) -> str:
 def _steps_from_index(journal: dict, journal_path: Path, root: Path, lock: dict,
                        source: dict, records: list[dict], worktree: Path, branch: str,
                        baseline_cache: Path, baseline_before: str, accept_hits: list[str],
-                       no_ci: bool, full_battery: bool, dry_run: bool, start: int,
+                       dry_run: bool, start: int,
                        open_only: bool = False) -> None:
     # One profile for the published diff, the commit message and the PR body: the same identity facts
     # govern what a consumer pulls and what its history records.
@@ -1476,7 +1403,7 @@ def _steps_from_index(journal: dict, journal_path: Path, root: Path, lock: dict,
             worktree, records, lock, accept_hits, profile
         ))
     if start <= 4:
-        _step(journal, journal_path, 4, lambda: _validate(worktree, records, full_battery))
+        _step(journal, journal_path, 4, lambda: _validate(worktree))
 
     if dry_run:
         return
@@ -1489,7 +1416,7 @@ def _steps_from_index(journal: dict, journal_path: Path, root: Path, lock: dict,
         return
 
     _step(journal, journal_path, 5, lambda: _publish(
-        worktree, journal, journal_path, root, no_ci, branch, journal["id"], profile
+        worktree, journal, journal_path, root, branch, journal["id"], profile
     ))
     after = journal["baseline_sha_after"]
     _git(baseline_cache, ["fetch", "origin", "main"])
@@ -1502,9 +1429,9 @@ def _steps_from_index(journal: dict, journal_path: Path, root: Path, lock: dict,
 
 
 def _resume(root: Path, resume_id: str, accept_hits: list[str], dry_run: bool = False,
-            full_battery: bool = False, open_only: bool = False) -> dict:
+            open_only: bool = False) -> dict:
     try:
-        sync.require_v2_lock(sync.load_lock(root))
+        sync.load_lock(root)
     except sync.BaselineError as exc:
         raise PublishError(str(exc)) from exc
     journal_path = _journal_path(root, resume_id)
@@ -1513,17 +1440,6 @@ def _resume(root: Path, resume_id: str, accept_hits: list[str], dry_run: bool = 
         raise PublishError(f"unreadable publication journal {resume_id}")
     if journal.get("abandoned_at"):
         raise PublishError(f"publication {resume_id} was abandoned; run a fresh publish")
-    upgraded = bool(full_battery and not journal.get("full_battery"))
-    if upgraded and (_journal_complete(journal) or journal["steps"][5].get("status") == "green"):
-        raise PublishError(f"{resume_id} is already published; --full-battery upgrades only an "
-                           "unpublished journal -- run a fresh `publish --full-battery`")
-    if upgraded:
-        journal["full_battery"] = True
-        for index in range(4, len(journal["steps"])):
-            step = journal["steps"][index]
-            _archive_attempt(step)
-            step.update(status="pending", started_at=None, finished_at=None, evidence="")
-        _write_json_atomic(journal_path, journal)
     if _journal_complete(journal):
         print("complete")
         return journal
@@ -1552,7 +1468,7 @@ def _resume(root: Path, resume_id: str, accept_hits: list[str], dry_run: bool = 
     dry_green = all(step.get("status") == "green" for step in journal["steps"][:5])
     if dry_run and not was_dry_run:
         raise PublishError(f"--dry-run resumes only a dry-run journal; {resume_id} is not one")
-    if was_dry_run and not dry_green and not dry_run and not upgraded:
+    if was_dry_run and not dry_green and not dry_run:
         raise PublishError(
             f"dry-run journal {resume_id} is not green through step 5; run "
             f"`publish --resume {resume_id} --dry-run` and confirm its evidence first")
@@ -1600,8 +1516,7 @@ def _resume(root: Path, resume_id: str, accept_hits: list[str], dry_run: bool = 
 
     _steps_from_index(journal, journal_path, root, lock, source, records, worktree, branch,
                        baseline_cache, baseline_before, accept_hits,
-                       bool(journal.get("no_ci")), bool(journal.get("full_battery")),
-                       bool(dry_run), start, open_only)
+                                              bool(dry_run), start, open_only)
     return journal
 
 
@@ -1714,10 +1629,10 @@ def _delete_journal(journal_path: Path) -> None:
 
 
 def run(root, source: dict | None, rows: list[str] | None, accept_hits: list[str],
-        dry_run, no_ci, resume_id, full_battery=False, open_only=False, over_upstream=None):
+        dry_run, resume_id, open_only=False, over_upstream=None):
     root = Path(root).resolve()
     try:
-        sync.require_v2_lock(sync.load_lock(root))
+        sync.load_lock(root)
     except sync.BaselineError as exc:
         raise PublishError(str(exc)) from exc
     # Design §8: refuse a missing/malformed `project_subsystems` adaptation contract before
@@ -1728,14 +1643,11 @@ def run(root, source: dict | None, rows: list[str] | None, accept_hits: list[str
     except sync.BaselineError as exc:
         raise PublishError(str(exc)) from exc
     if resume_id:
-        return _resume(root, resume_id, accept_hits, bool(dry_run), bool(full_battery), bool(open_only))
+        return _resume(root, resume_id, accept_hits, bool(dry_run), bool(open_only))
     if source is None:
         raise PublishError("a source commit or worktree is required")
     lock = sync.load_lock(root)
     baseline_cache, baseline_before = _pin(root, lock)
-
-    if no_ci and _pinned_has_ci_workflow(baseline_cache, baseline_before):
-        raise PublishError("--no-ci requires no baseline workflow at the pinned commit")
 
     # Validation may absorb the pinned commit into the worktree, moving its HEAD, so the source resolves after it.
     if source["kind"] == "worktree":
@@ -1747,7 +1659,7 @@ def run(root, source: dict | None, rows: list[str] | None, accept_hits: list[str
 
     journal_id = _make_journal_id(root, source["commit"])
     journal_path = _journal_path(root, journal_id)
-    journal = _new_journal(source, [], {}, bool(dry_run), bool(no_ci), bool(full_battery), baseline_before,
+    journal = _new_journal(source, [], {}, bool(dry_run), baseline_before,
                             journal_id, None)
     _write_json_atomic(journal_path, journal)
 
@@ -1810,7 +1722,7 @@ def run(root, source: dict | None, rows: list[str] | None, accept_hits: list[str
     _write_json_atomic(journal_path, journal)
 
     _steps_from_index(journal, journal_path, root, lock, source, records, worktree, branch,
-                       baseline_cache, baseline_before, accept_hits, bool(no_ci), bool(full_battery),
+                       baseline_cache, baseline_before, accept_hits,
                        bool(dry_run), 2)
     return journal
 
@@ -1826,8 +1738,6 @@ def main(argv=None) -> int:
     parser.add_argument("--rows")
     parser.add_argument("--accept-hit", action="append", default=[])
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--no-ci", action="store_true")
-    parser.add_argument("--full-battery", action="store_true")
     parser.add_argument("--resume")
     parser.add_argument("--abandon", metavar="ID", help="end a publication that will not be resumed and remove its worktree")
     parser.add_argument("--sweep", action="store_true",
@@ -1851,8 +1761,8 @@ def main(argv=None) -> int:
             return 1
         return 0
     if args.resume:
-        if args.from_commit or args.from_worktree or args.rows or args.no_ci or args.over_upstream:
-            parser.error("--resume takes its source, rows, --no-ci and --over-upstream from the journal and the lock")
+        if args.from_commit or args.from_worktree or args.rows or args.over_upstream:
+            parser.error("--resume takes its source, rows and --over-upstream from the journal and the lock")
         if args.open_only and args.dry_run:
             parser.error("--open-only and --dry-run are mutually exclusive")
     elif args.open_only:
@@ -1877,12 +1787,15 @@ def main(argv=None) -> int:
         if len(set(selected)) != len(selected):
             parser.error("rows file must be a JSON list of unique relpath strings")
     try:
-        journal = run(root, source, selected, args.accept_hit, args.dry_run, args.no_ci,
-                      args.resume, args.full_battery, args.open_only, args.over_upstream)
+        journal = run(root, source, selected, args.accept_hit, args.dry_run,
+                      args.resume, args.open_only, args.over_upstream)
     except PublishError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(journal, indent=2, ensure_ascii=False))
+    unproven = _unproven_line(journal)
+    if unproven:
+        print(unproven, file=sys.stderr)
     return 0
 
 

@@ -2,9 +2,7 @@
 """Re-runnable proof for hooks/pre_read_dispatch.py — the PreToolUse read/search chain.
 
 Sub-hooks run in the interpreter: indexed_reference_guard (main advice, delegate block) and
-semantic_search_scope_guard (block, or a rewrite through updatedInput) and
-file_size_preblock (the head of a very large file through updatedInput) and
-video_read_hint (advisory).
+file_size_preblock (the head of a very large file through updatedInput).
 Each case below feeds a real PreToolUse payload by subprocess and asserts on the emitted channel: exit 2 +
 stderr for a block, hookSpecificOutput for a rewrite or fault note, nothing for a clean call. An exit code
 outside {0, 2} is a CRASH, never an allow.
@@ -27,18 +25,19 @@ CLAUDE = os.path.abspath(os.path.join(HERE, ".."))
 ROOT = os.path.abspath(os.path.join(CLAUDE, ".."))
 DISPATCH = os.path.join(CLAUDE, "hooks", "pre_read_dispatch.py")
 SETTINGS = _settings_probe.settings_path(CLAUDE)
-SEARCH_TOOL = "mcp__plugin_semantic-search_semantic-search__search"
 
 sys.path.insert(0, os.path.join(CLAUDE, "hooks"))
 import _optional_hooks  # noqa: E402
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+import _hook_entry  # noqa: E402
 
-SUBHOOKS = ("indexed_reference_guard", "semantic_search_scope_guard", "video_read_hint", "file_size_preblock")
+SUBHOOKS = ("indexed_reference_guard", "file_size_preblock")
 
 
 def run(payload, env, raw=None):
     text = raw if raw is not None else json.dumps(payload)
-    r = subprocess.run([sys.executable, DISPATCH], input=text, capture_output=True, text=True,
-                       timeout=120, env=env, encoding="utf-8", errors="replace")
+    r = subprocess.run([sys.executable, DISPATCH], input=text, capture_output=True, text=True, env=env, encoding="utf-8", errors="replace")
     return r.returncode, (r.stdout or "").strip(), (r.stderr or "")
 
 
@@ -65,8 +64,7 @@ def registration_cases():
         matcher = group.get("matcher", "")
         if "Read" not in matcher.split("|"):
             continue
-        commands.extend(h.get("command", "") for h in group.get("hooks", []))
-        yield ("the Read matcher also covers the semantic-search tool", SEARCH_TOOL in matcher.split("|"))
+        commands.extend(_hook_entry.line(h) for h in group.get("hooks", []))
     yield ("settings.json registers pre_read_dispatch.py on the Read matcher",
            any("pre_read_dispatch.py" in c for c in commands))
     yield ("no consolidated sub-hook keeps its own Read registration",
@@ -129,15 +127,6 @@ def main():
                                 agent_id="agent-9", agent_type="workflow-subagent"), env)
         crash_free("a bounded Read passes for a subagent too", rc, out, err, rc == 0)
 
-    # --- video_read_hint: a video or GIF Read names the contact-sheet skill, advisory only ---------------
-    if _optional_hooks.present("video_read_hint"):
-        rc, out, err = run(call("Read", {"file_path": os.path.join(tmp, "clip.mp4")}), env)
-        crash_free("a Read of a video advises the video_frames skill and proceeds", rc, out, err,
-                   rc == 0 and err == "" and "video_frames" in context_of(out))
-        rc, out, err = run(call("Read", {"file_path": small}), env)
-        crash_free("a Read of a text file carries no video advice", rc, out, err,
-                   rc == 0 and "video_frames" not in context_of(out))
-
     # --- file_size_preblock: a very large unbounded Read is rewritten to its head, for a subagent too ----------
     if member("file_size_preblock"):
         import file_size_preblock as fsp
@@ -155,21 +144,6 @@ def main():
         crash_free("a bounded Read of the same file passes untouched", rc, out, err,
                    rc == 0 and out in ("", "{}"))
 
-    # --- semantic_search_scope_guard: correct or block, not subagent-exempt ------------
-    sub_root = os.path.join(ROOT, ".claude")
-    rc, out, err = run(call(SEARCH_TOOL, {"query": "x", "searchDir": sub_root}), env)
-    fixed = (json.loads(out or "{}").get("hookSpecificOutput") or {}).get("updatedInput") or {}
-    crash_free("a subdirectory searchDir is corrected through the dispatcher, keeping the query",
-               rc, out, err, rc == 0 and fixed.get("restrictToDir") == ".claude" and fixed.get("query") == "x")
-    outside = os.path.dirname(ROOT)
-    rc, out, err = run(call(SEARCH_TOOL, {"query": "x", "searchDir": outside},
-                            agent_id="agent-9", agent_type="workflow-subagent"), env)
-    crash_free("a subagent is NOT exempt from the scope block", rc, out, err, rc == 2 and "searchDir" in err)
-    rc, out, err = run(call(SEARCH_TOOL, {"query": "x", "searchDir": ROOT,
-                                          "restrictToDir": ".claude/auto-memory"}), env)
-    crash_free("a root searchDir with a repo-relative restrictToDir passes", rc, out, err,
-               rc == 0 and err == "")
-
     # A present optional member's broken import is reported on the model channel and the call proceeds.
     for name in SUBHOOKS:
         if not member(name):
@@ -183,13 +157,11 @@ def main():
             'sys.meta_path.insert(0, Broken())\n'
             f'runpy.run_path({DISPATCH!r}, run_name="__main__")\n')
         data = call('Read', {'file_path': small}, session='fault-' + name)
-        if name == 'video_read_hint':
-            data = call('Read', {'file_path': os.path.join(tmp, 'clip.mp4')}, session='fault-' + name)
         if name == 'indexed_reference_guard':
             data = call('Read', {'file_path': os.path.join(CLAUDE, 'commands', 'agents', 'plan_check_agents.md')},
                         session='fault-' + name)
         proc = subprocess.run([sys.executable, '-c', script], input=json.dumps(data),
-                              capture_output=True, text=True, encoding='utf-8', env=env, timeout=120)
+                              capture_output=True, text=True, encoding='utf-8', env=env)
         crash_free(name + ' import fault reports on model channel',
                    proc.returncode, proc.stdout, proc.stderr,
                    proc.returncode == 0 and name in context_of(proc.stdout)

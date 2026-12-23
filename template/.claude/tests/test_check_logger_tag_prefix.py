@@ -37,7 +37,7 @@ def written(content, path="Scripts/Probe.cs", tool="Write"):
 
 def run_standalone(payload, env):
     r = subprocess.run([sys.executable, HOOK], input=json.dumps(payload),
-                        capture_output=True, text=True, timeout=60, env=env,
+                        capture_output=True, text=True, env=env,
                         encoding="utf-8", errors="replace")
     return r.returncode, (r.stdout or "").strip(), (r.stderr or "")
 
@@ -117,7 +117,7 @@ def main():
     cases.append(("empty dict payload does not crash process()", empty_ok))
 
     r = subprocess.run([sys.executable, HOOK], input="not json at all",
-                        capture_output=True, text=True, timeout=60, env=env,
+                        capture_output=True, text=True, env=env,
                         encoding="utf-8", errors="replace")
     crashed = r.returncode not in (0, 2) or "Traceback" in (r.stderr or "")
     cases.append(("malformed stdin does not crash the standalone channel (else CRASH)",

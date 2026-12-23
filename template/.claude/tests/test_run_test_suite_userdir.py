@@ -9,7 +9,8 @@ Per-run isolation (`-ResultsRoot`): the same statements are evaluated with a res
 and TRX are named by the sanitized label, the pipe suffix and APPDATA leaf are `<worktreeId>-<tag>` (tag =
 `Get-RunTag -Label`), and every inline value is ONE argv token; a token may be wrapped in one pair of quotes so a
 spaced path stays one argument, but carries no quote inside (an embedded quote reached Godot literally and crashed
-it). `Write-FailureLines` reads the run's own TRX, and `Write-PhaseMs` prints the `PHASE_MS name=<phase> ms=<n>`
+it). The one exception is the pair around the --log-file path: GdUnit4 joins that value into Godot's command line, where
+an unquoted path is cut at its first space. `Write-FailureLines` reads the run's own TRX, and `Write-PhaseMs` prints the `PHASE_MS name=<phase> ms=<n>`
 line A8 consumes.
 Usage: test_run_test_suite_userdir.py [--script <path>]   (default: the checked-out wrapper)
 """
@@ -369,14 +370,15 @@ def failure_lines(script):
 
 def log_token(args, log):
     """Whether `args` hold a GdUnit4.Parameters token whose --log-file is `log`; engine flags may follow it."""
-    want = "GdUnit4.Parameters=--log-file " + log.replace("\\", "/")
+    want = 'GdUnit4.Parameters=--log-file "%s"' % log.replace("\\", "/")
     return any(t == want or t.startswith(want + " ") for t in args)
 
 
 def no_embedded_quote(tokens):
-    """One outer quote pair is the argv wrapper; a quote left inside is embedded."""
+    """One outer quote pair is the argv wrapper and one pair holds the whole --log-file path; any other is embedded."""
     for t in tokens:
         inner = t[1:-1] if len(t) >= 2 and t[0] == '"' and t[-1] == '"' else t
+        inner = re.sub(r'(?<=^GdUnit4\.Parameters=--log-file )"([^"]+)"(?= |$)', r"\1", inner)
         if '"' in inner:
             return False
     return True

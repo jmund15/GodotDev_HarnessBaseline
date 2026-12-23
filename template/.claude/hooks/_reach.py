@@ -10,7 +10,7 @@ A reference declares in its frontmatter the decision it serves and the precursor
 
 `declared` indexes those declarations; `units_for` returns the units a precursor's key calls for and the window does
 not yet hold; `emit` joins whole units into what one hook value has room for and writes each emitted unit's delivery
-record (`_hook_state.mark_doc_in_context`); `observe` logs, at a committing call, which declared units were in context.
+record (`_hook_state.mark_doc_in_context`).
 Every key kind injects and none denies. This slice builds the `companion:` kind (a gated skill's load: a Skill call, a
 whole `SKILL.md` Read, and the re-injection at SessionStart(compact)), the `path:` kind (a Read of a file matching a
 declared glob), the `read:` kind (a Read of an artifact the harness writes, `read_artifact_kinds`) and the `event:` kind
@@ -28,8 +28,7 @@ body whole (the declaration is routing data, so the frontmatter is not delivered
 to `HOOK_TEXT_CAP` characters (`amend_delivery.py`), so a
 unit that does not fit what the cap leaves is never cut and writes no record: `emit` records it as pending for the
 agent when a whole value could hold it, and `drain` (run by `hooks/reach_carry.py` at the agent's next hook events)
-delivers pending units first, one value per event, each whole and once per window, marked late (`observe` logs it as
-in context and late). A fault here is returned as data beside the member's context (`fault_text`, `emit` and `drain`'s
+delivers pending units first, one value per event, each whole and once per window. A fault here is returned as data beside the member's context (`fault_text`, `emit` and `drain`'s
 third value): `_hook_parts.join_contexts` tells the window once, where it fits, and the call goes ahead.
 """
 import hashlib
@@ -41,8 +40,6 @@ from collections import namedtuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _hook_state  # noqa: E402
-import _keyed_cache  # noqa: E402
-import _reach_unit  # noqa: E402
 from _claude_scope import path_glob  # noqa: E402
 from _hook_parts import CONTEXT_SEP, HOOK_TEXT_CAP, NL  # noqa: E402
 
@@ -53,21 +50,13 @@ KINDS = ("companion", "artifact", "path", "read", "event")
 # Where references live under a root's `.claude/`: the skills' own files (a skill's `reference/`) and the shared
 # `reference/` directory. A skill's `SKILL.md` is the body a load delivers, never a reference unit.
 SEARCH_DIRS = ("skills", "reference")
-# The gated skill whose load precedes each committing call of a family (the observer reads `companion:` units of these).
-FAMILY_COMPANIONS = {
-    "launch": ("orchestration",),
-    "worktree-retire": ("orchestration",),
-    "harness-edit": ("instruction_quality",),
-}
 # Written beside the deliverables of a Workflow run, at the PostToolUse of its launch (`task_brief_facts`) and again by
 # `tools/dispatch_result.py` for the ones it lands; both through `mark_workflow_results`. It names the deliverables:
 # the sanitized job labels, each landing as `<label>.md` (`read_artifact_kinds`).
 WORKFLOW_RESULT_MARKER = "workflow.results.json"
 _UNSAFE_LABEL = re.compile(r"[^A-Za-z0-9._-]")  # the filename rule `workflows/dispatch.js` `spillPath` applies to a label
-LOG_NAME = "reach_log.jsonl"
 CACHE_NAME = "reach_declared_cache.json"
 CACHE_ROOTS = 8  # checkouts whose declarations the cache keeps (the session project, its worktrees and a sibling)
-LOG_KEEP_LINES = 5000
 
 _FRONTMATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 _KEY_ITEM = re.compile(r"^\s+-\s*([A-Za-z_]+)\s*:\s*(.+?)\s*$")
@@ -144,21 +133,40 @@ def _cache_key(root):
     return os.path.normcase(os.path.abspath(str(root)))
 
 
+def _cache_file():
+    return os.path.join(_hook_state.state_dir(), CACHE_NAME)
+
+
 def _cached(root, signature):
     """The declarations `declared` stored for `root` under `signature`, or None on any miss, fault or mismatch."""
-    payload = _keyed_cache.get(CACHE_NAME, _cache_key(root), signature)
     try:
-        return None if payload is None else [
-            Decl(path, decision, tuple(tuple(key) for key in keys), size, cls, sections)
-            for path, decision, keys, size, cls, sections in payload]
-    except (ValueError, TypeError):
+        entry = _hook_state.read_json_salvage(_cache_file()).get(_cache_key(root))
+        if not isinstance(entry, dict) or entry.get("signature") != signature:
+            return None
+        return [Decl(path, decision, tuple(tuple(key) for key in keys), size, cls, sections)
+                for path, decision, keys, size, cls, sections in entry["payload"]]
+    except (OSError, ValueError, AttributeError, TypeError, KeyError):
         return None
 
 
 def _store(root, signature, found):
     """Remember `found` for `root` beside the `CACHE_ROOTS - 1` most recently stored other checkouts. A fault loses only
     the speed-up: the next call reads the tree again."""
-    _keyed_cache.put(CACHE_NAME, _cache_key(root), signature, [list(decl) for decl in found], CACHE_ROOTS)
+    key = _cache_key(root)
+
+    def update(state):
+        for junk in [k for k, v in state.items() if not isinstance(v, dict)]:
+            del state[junk]
+        state.pop(key, None)
+        state[key] = {"signature": signature, "payload": [list(decl) for decl in found]}
+        for stale in list(state)[:-CACHE_ROOTS]:
+            del state[stale]
+
+    try:
+        os.makedirs(_hook_state.state_dir(), exist_ok=True)
+        _hook_state.update_json_locked(_cache_file(), update)
+    except (OSError, ValueError, TypeError):
+        pass
 
 
 def declared(root):
@@ -196,7 +204,7 @@ def _unit(root, decl):
     digest = _hook_state.doc_digest(os.path.join(str(root), decl.path))
     if text is None or digest is None:
         return None
-    return Unit(decl.path, decl.decision, "%s\n\n%s" % (_reach_unit.head(decl.decision, decl.path), body_of(text)), digest)
+    return Unit(decl.path, decl.decision, "[reference] %s: %s\n\n%s" % (decl.decision, decl.path, body_of(text)), digest)
 
 
 def _literal_prefix(pattern):
@@ -399,8 +407,7 @@ def task_record_active(session_id, root):
 
 def fit(lengths, room):
     """The indices of the units of `lengths` that go into one value of `room` characters: first fit in order, with the
-    separator between units, a unit that does not fit skipped and a later, smaller one that fits kept. The emitter and
-    the census (`values_needed`) pack with this one rule."""
+    separator between units, a unit that does not fit skipped and a later, smaller one that fits kept."""
     kept, used = [], 0
     for index, length in enumerate(lengths):
         need = length + (len(CONTEXT_SEP) if kept else 0)
@@ -410,17 +417,6 @@ def fit(lengths, room):
     return kept
 
 
-def values_needed(lengths, cap=HOOK_TEXT_CAP):
-    """How many values of `cap` characters carry units of `lengths`, as the carry delivers them (`fit` per value, the
-    remainder drained into the next). A unit wider than `cap` fits no value and is not counted: it is over the cap."""
-    left, values = [n for n in lengths if n <= cap], 0
-    while left:
-        taken = set(fit(left, cap))
-        left = [n for index, n in enumerate(left) if index not in taken]
-        values += 1
-    return values
-
-
 def _split(units, room):
     """`(kept, rest)`: the units of `units` that `fit` `room` characters joined by the separator, and the ones that did not."""
     taken = set(fit([len(unit.text) for unit in units], room))
@@ -428,12 +424,11 @@ def _split(units, room):
             [unit for index, unit in enumerate(units) if index not in taken])
 
 
-def _claim(session_id, agent_id, units, late=False):
-    """The units of `units` whose delivery record this call wrote (`_hook_state.claim_docs`, for `late` also their
-    carried mark). A unit a concurrent event of the agent claimed first is not returned, so it is delivered once."""
+def _claim(session_id, agent_id, units):
+    """The units of `units` whose delivery record this call wrote (`_hook_state.claim_docs`). A unit a concurrent event of the agent claimed first is not returned, so it is delivered once."""
     if not units:
         return []
-    won = set(_hook_state.claim_docs(session_id, agent_id, [(unit.path, unit.digest) for unit in units], late))
+    won = set(_hook_state.claim_docs(session_id, agent_id, [(unit.path, unit.digest) for unit in units]))
     return [unit for unit in units if unit.path in won]
 
 
@@ -471,7 +466,7 @@ def emit(session_id, agent_id, units, root, merged_size):
 
 def drain(session_id, agent_id, merged_size):
     """`(text, kept, fault)`: the agent's pending units that fit one value behind `merged_size` characters, whole, in the
-    order they were carried, each recorded as delivered late by one atomic claim. A pending unit whose reference is gone
+    order they were carried, each recorded as delivered by one atomic claim. A pending unit whose reference is gone
     or whose current bytes the window already holds is dropped, so a unit is never delivered twice; the ones that did not
     fit stay pending for the next event, one wider than a whole value is dropped as `emit` drops it, and when that
     put-back cannot be written `fault` names them (else ""). `fault` also carries, once, the lines an earlier value had no
@@ -499,7 +494,7 @@ def drain(session_id, agent_id, merged_size):
                 roots[unit.path] = entry["root"]
         kept, rest = _split(due, HOOK_TEXT_CAP - merged_size)
         fault = defer(session_id, agent_id, rest, roots)
-        claimed = _claim(session_id, agent_id, kept, late=True)
+        claimed = _claim(session_id, agent_id, kept)
     except Exception:
         _hook_state.add_pending(session_id, agent_id, taken)
         if told:
@@ -532,48 +527,3 @@ def _call_root(family, payload):
             return governing
     found = _checkout_root.call_root(payload)
     return str(found) if found is not None else session_root(payload)
-
-
-def _launch_keys(payload):
-    """The `artifact:` keys of the fields the files a launch names carry (`_reach_artifact.launch_artifacts`)."""
-    import _reach_artifact
-    found = set()
-    for path, text in _reach_artifact.launch_artifacts(payload):
-        found |= _reach_artifact.fields(path, text)
-    if "rows" in found:  # only a rows artifact can fire the lean field, so no other launch reads the posture
-        found = _reach_artifact.due_fields(found, _reach_artifact.session_is_lean(str(payload.get("session_id") or "")))
-    return [("artifact", field) for field in sorted(found)]
-
-
-def observe(family, payload):
-    """Append `{session, window, agent, call, family, keys, units: [{path, in_context, keys, late?}]}` to the reach log
-    and return the row; `late` is set on a unit a later event carried (`drain`), which counts as delivered. `keys` are the
-    `companion:` keys of the family's gated skill (`FAMILY_COMPANIONS`) and, for a launch, the `artifact:` keys of the files
-    it names, kept to those some declared unit holds; `units` every declared unit under them with whether this window holds
-    its current bytes and which of the row's keys it declares. A call whose keys declare no unit is returned, never logged:
-    it has nothing to deliver and nothing to count. Prints nothing and never denies."""
-    session_id = str(payload.get("session_id") or "")
-    agent_id = str(payload.get("agent_id") or "")
-    root = _call_root(family, payload)
-    keys = [("companion", skill) for skill in FAMILY_COMPANIONS[family]]
-    if family == "launch":
-        keys += _launch_keys(payload)
-    decls = [decl for decl in declared(root) if not set(keys).isdisjoint(decl.keys)]
-    keys = [key for key in keys if any(key in decl.keys for decl in decls)]
-    records = _hook_state.doc_records(session_id)
-    row = {
-        "session": session_id,
-        "window": _hook_state.compaction_window(session_id),
-        "agent": agent_id,
-        "call": {"tool": payload.get("tool_name"), "id": payload.get("tool_use_id")},
-        "family": family,
-        "keys": [list(key) for key in keys],
-        "units": [dict({"path": decl.path, "in_context": _hook_state.doc_held(records, decl.path, agent_id, root),
-                        "keys": [list(key) for key in keys if key in decl.keys]},
-                       **({"late": True} if _hook_state.doc_was_carried(records, decl.path, agent_id) else {}))
-                  for decl in decls],
-    }
-    if row["units"]:
-        _hook_state.append_jsonl_rotating(os.path.join(_hook_state.state_dir(), LOG_NAME), [row],
-                                          keep_lines=LOG_KEEP_LINES)
-    return row

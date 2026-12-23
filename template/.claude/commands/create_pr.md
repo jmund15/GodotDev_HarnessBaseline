@@ -1,6 +1,6 @@
 ---
 disable-model-invocation: true
-allowed-tools: Bash(gh pr create:*), Bash(gh pr list:*), Bash(gh pr edit:*), Bash(gh pr view:*), Bash(gh label:*), Bash(git log:*), Bash(git diff:*), Bash(git status:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(rm:*), Glob, Grep, Read, Write
+allowed-tools: Bash(gh pr create:*), Bash(gh pr list:*), Bash(gh pr edit:*), Bash(gh pr view:*), Bash(gh label:*), Bash(git log:*), Bash(git diff:*), Bash(git status:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(rm:*), Glob, Grep, Read, Write, SlashCommand
 description: Create or update the branch's PR with enforced conventions - labels, body template, fidelity rules
 ---
 
@@ -43,6 +43,8 @@ gh pr list --head <current-branch> --state open --json number,title,body
 ## Step 2: Classify & Label
 
 If the project ships a PR classification procedure (the coding layer supplies one among the command agents), classify and label per that procedure (Domain, Type, Label Colors, and `gh label` commands). Otherwise classify by conventional-commit type alone (`feat`/`fix`/`refactor`/`chore`/`docs`) and apply matching labels if the repo defines them. Use `git diff main..HEAD --name-only` to determine changed files.
+
+A change a person must judge carries the project's play list (from its test-checklist command, where it has one) as a `Play list:` line in the body's Test plan, and each new player-visible surface names how to reach it.
 
 ---
 
@@ -139,7 +141,5 @@ Print a summary:
 
 - **Read-only for code** — this command never modifies source files
 - **Prerequisite: pushed** — do not commit or push; that's `/commit_push`'s job
-- **Ask before creating OR editing** — show the user the title and body before running `gh pr create` / `gh pr edit`
-- **UPDATE mode preserves original body** — never rewrite original Summary / Key design decisions; surgical fixes for stale-by-new-commits claims only, called out in the Review-pass section
-- **UPDATE section length is proportional to work added** — see Step 3-Update Rule 2. Detail belongs in commit messages, not duplicated into the PR body
+- **No confirmation prompt** — invoking `/create_pr` authorizes `gh pr create` / `gh pr edit`; show the applied title and body in the Step 4 summary
 - **Labels at creation time** — don't defer them to merge time

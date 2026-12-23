@@ -7,6 +7,7 @@ The proof plants the trimmed capture in its own temp folder, so it reads no fixt
 """
 import copy
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -149,15 +150,17 @@ class FinalUsageTests(unittest.TestCase):
     def test_all_base_boundaries_and_mixed_or_invalid_boundaries(self):
         self.add_remainder()
         boundaries = mr.usage_events((self.fix /'haiku55.compactions.jsonl').read_text())
-        for values, basis in [([99999, 100000], 'base'),
+        for turn, (values, basis) in enumerate([([99999, 100000], 'base'),
                               ([99999, 200643], 'mixed/unknown-base-estimate'),
-                              ([None, 200643], 'mixed/unknown-base-estimate')]:
+                              ([None, 200643], 'mixed/unknown-base-estimate')], 1):
             with self.subTest(values=values):
                 rows = copy.deepcopy(boundaries)
                 for row, value in zip(rows, values):
                     row['compact_metadata']['pre_tokens'] = value
                 self.stream.write_text((self.fix /'haiku55.progress.jsonl').read_text() +
                                        ''.join(json.dumps(row) + '\n' for row in rows))
+                # A same-size rewrite can keep the file time, and the price cache reads both as `unchanged`.
+                os.utime(self.stream, (turn, turn))
                 self.assertEqual(self.view()['costCompactionBasis'], basis)
 
     def test_boundary_only_stream_still_supplies_compaction_tier(self):
@@ -186,11 +189,12 @@ class FinalUsageTests(unittest.TestCase):
         self.record['outputTokens'] += 1
         self.assertIn('negative remainder', self.view()['costPricingProblem'])
 
-    def writer_run(self, registry_cli=None):
-        """Run the record writer on the planted capture. `registry_cli` names the model_registry.py whose folder the writer imports from."""
+    def write_record(self):
+        """Run the record writer on the planted capture."""
         import os
-        import subprocess
-        import sidecar_launch
+        import contextlib
+        import io
+        import run_record
         self.add_remainder()
         result = json.loads((self.fix /'haiku55.result.json').read_text())
         result['session_id'] = self.sid
@@ -203,57 +207,22 @@ class FinalUsageTests(unittest.TestCase):
         (self.root / 'raw.json').write_text(self.stream.read_text() + json.dumps(result) + '\n')
         registry = self.root / 'registry.json'
         registry.write_text(json.dumps(self.data))
-        script = self.root / 'writer.sh'
-        script.write_text('''set -euo pipefail
-source "$COMMON"
-SC_RECORD="$FIXTURE/cell.record.json"
-SC_LEDGER="$FIXTURE/ledger.jsonl"
-SC_WORKDIR="$FIXTURE"
-SC_MODEL="$MODEL"
-SC_TRANSPORT="anthropic-secondary"
-SC_COST_MODEL="plan-quota"
-SC_RECORD_PARSER="claude"
-SC_REGISTRY_CLI="$REGISTRY"
-SC_PROGRESS="$FIXTURE/cell.progress.jsonl"
-SC_PROMPT_FILE="$FIXTURE/brief.md"
-sc_write_record "$(< "$FIXTURE/raw.json")" 0
-''', newline='\n')
-        env = dict(os.environ, COMMON=(ROOT / '.claude/scripts/lib/sidecar_common.sh').as_posix(),
-                   FIXTURE=self.root.as_posix(), MODEL=MODEL,
-                   REGISTRY=(registry_cli or ROOT / '.claude/tools/model_registry.py').as_posix(),
-                   HARNESS_MODEL_REGISTRY=str(registry))
-        return subprocess.Popen([sidecar_launch.git_bash(), str(script)], env=env,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        with patch.dict(os.environ, HARNESS_MODEL_REGISTRY=str(registry)), contextlib.redirect_stderr(io.StringIO()):
+            run_record.write({'rec': str(self.root / 'cell.record.json'), 'model': MODEL, 'rc': '0',
+                              'transport': 'anthropic-secondary', 'costmodel': 'plan-quota', 'effort': '', 'hb': '',
+                              'hs': '', 'stall': '', 'maxout': '', 'ledger': str(self.root / 'ledger.jsonl'),
+                              'ledger_default': str(self.root / 'default.jsonl'),
+                              'progress': str(self.root / 'cell.progress.jsonl'),
+                              'prompt': str(self.root / 'brief.md')}, (self.root / 'raw.json').read_text())
 
     def test_record_writer_uses_final_transcript_and_keeps_compaction_fields(self):
-        proc = self.writer_run()
-        _, err = proc.communicate(timeout=60)
-        self.assertEqual(proc.returncode, 0, err)
+        self.write_record()
         rec = json.loads(self.path.read_text())
         self.assertEqual(rec['costUsageBasis'], 'transcript-final')
         self.assertEqual(rec['costCompactionBasis'], 'tier')
         self.assertEqual(rec['compactions'], 2)
-        self.assertTrue(rec['compactionRail'])
         self.assertAlmostEqual(rec['costUSD'], self.view()['costUSD'], places=6)
         self.assertFalse(mr.is_spend(rec['costModel'], rec['costBasis']))
-
-    def test_record_writer_waits_out_a_half_saved_registry(self):
-        import shutil
-        tools = self.root / 'tools'
-        shutil.copytree(ROOT / '.claude/tools', tools, ignore=shutil.ignore_patterns('__pycache__'))
-        live = tools / 'model_registry.py'
-        # The first import finds the module half-saved; every later one finds it whole.
-        live.write_text("""import pathlib
-_seen = pathlib.Path(__file__).with_name('half_saved_seen')
-if not _seen.exists():
-    _seen.write_text('x')
-    raise SyntaxError('half-saved')
-""" + live.read_text(encoding='utf-8'), encoding='utf-8')
-        proc = self.writer_run(registry_cli=live)
-        _, err = proc.communicate(timeout=60)
-        self.assertEqual(proc.returncode, 0, err)
-        self.assertIn('SyntaxError', err)
-        self.assertEqual(json.loads(self.path.read_text())['costUsageBasis'], 'transcript-final')
 
     def test_ledger_reader_uses_the_same_final_request_path(self):
         import orchestration_metrics as metrics

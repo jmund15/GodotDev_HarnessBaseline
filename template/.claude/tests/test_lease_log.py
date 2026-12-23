@@ -19,12 +19,12 @@ def at(minute, second=0):
     return T % (minute, second)
 
 
-def run_rows(lid, start, *, ck=0.0, lane=0.0, rt=0.0, held=None, end=None, ended='released', lock='ck-a', slots=(),
+def run_rows(lid, start, *, ck=0.0, rt=0.0, held=None, end=None, ended='released', lock='ck-a', slots=(),
              runtime='one', label=None, kind='run'):
     """A runtime-file lease: a take row at `held` (none when it never held) and an end row at `end` (none when absent)."""
     base = {'v': 1, 'id': lid, 'pool': 'runtime', 'kind': kind, 'pid': 100, 'label': label or lid, 'checkout': 'C:/' + lock,
             'checkoutLock': lock, 'start': start, 'ask': {'checkout': lock is not None, 'runtime': runtime, 'of': 6},
-            'wait': {'checkout': ck, 'lane': lane, 'runtime': rt}, 'got': {'slots': list(slots)}}
+            'wait': {'checkout': ck, 'runtime': rt}, 'got': {'slots': list(slots)}}
     rows = []
     if held:
         rows.append(dict(base, event='take', at=held))
@@ -125,11 +125,6 @@ class Attribute(unittest.TestCase):
         got = {w['id'] for w in self.attribute(runtime=runtime, since=at(20), min_wait=5)}
         self.assertEqual(got, {'late'})
 
-    def test_a_brokered_lane_wait_is_listed_once_from_the_lane_file(self):
-        runtime = run_rows('run', at(0), lane=60, rt=0, held=at(1), end=at(2), slots=[0])
-        got = {(w['id'], w['stage']) for w in self.attribute(runtime=runtime)}
-        self.assertNotIn(('run', 'lane'), got, 'the broker that waited writes the lane wait; the run repeats it')
-
 
 class Render(unittest.TestCase):
     def test_leases_of_one_holder_print_as_one_line_covering_their_union(self):
@@ -154,7 +149,7 @@ class Cli(unittest.TestCase):
                     + run_rows('waiter', at(2), rt=180, held=at(5), end=at(6), slots=[0], lock='ck-x'))
             Path(runtime).write_text(''.join(json.dumps(r) + '\n' for r in rows) + 'not json\n', encoding='utf-8')
             out = subprocess.run([sys.executable, str(TOOLS / 'lease_log.py'), 'waits', '--runtime', runtime, '--lanes', lanes,
-                                  '--since', at(0), '--until', at(59)], capture_output=True, text=True, timeout=60)
+                                  '--since', at(0), '--until', at(59)], capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stderr)
         lines = out.stdout.splitlines()
         wait = next(i for i, l in enumerate(lines) if l.startswith('WAIT ') and 'waiter' in l)

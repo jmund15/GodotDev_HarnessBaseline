@@ -12,7 +12,7 @@ Group the fill-set and drive each item at the depth its sizing states ([`drive_s
 
 - **Dispatch and slices** follow [`drive_execution.md`](../../skills/_brainstorm_shared/drive_execution.md) §Slices; depth governs process artifacts, not who executes (`execution_depth.md` §Boundary).
 - **Gates** follow `change_control` §Gate cadence, provenance-blind across the batch.
-- **Per-item close-out** is [`drive_close.md`](../../skills/_brainstorm_shared/drive_close.md) §Close step 6, the adapter write-back: run COMPLETE with the commit ref, in the session the item lands.
+- **Per-item close-out** is [`drive_close.md`](../../skills/_brainstorm_shared/drive_close.md) §Close step 5, the adapter write-back: run COMPLETE with the commit ref, in the session the item lands.
 
 **Re-scope valve.** Trigger: the diff left the item's declared scope, which is a re-triage trigger under [`execution_depth.md`](../../skills/_brainstorm_shared/execution_depth.md) §Re-triage. Action: update the item's `scope:` value in `Worklog.md` (ADD-style edit), leave it `[ ]`, and report the re-scope. Budget mode continues at the re-triaged depth only if the remaining user-supplied scope budget covers the new value; otherwise the item stays re-scoped-but-undriven. Named-items mode continues at the re-triaged depth unless the new scope value is 4 → flag and route per the scope-4 rule.
 

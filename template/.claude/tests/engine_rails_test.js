@@ -11,11 +11,10 @@ const HOST_TRANSPORT = { name: 'host', ids: ['opus', 'sonnet', 'haiku', 'fable']
 const HOST_CHECKER = { model: 'sonnet', effort: 'medium' }
 const withHost = (args) => engineRun.withKinds(Object.prototype.hasOwnProperty.call(args || {}, '__transport') ? args : { ...args, checker: (args && args.checker) || HOST_CHECKER, __transport: HOST_TRANSPORT })
 
-const RAILS = { fable: 'minimal', 'claude-fable-5-1': 'minimal', opus: 'condensed', sonnet: 'detailed' }
+const RAILS = { fable: 'condensed', 'claude-fable-5-1': 'condensed', opus: 'condensed', sonnet: 'detailed' }
 const JOB = { label: 'j', promptPath: 'p.md', model: 'fable', effort: 'medium', kind: 'reviewer' }
 const ENGINES = {
   'dispatch.js': (extra) => ({ jobs: [{ ...JOB }], ...extra }),
-  'dispatch_chains.js': (extra) => ({ chains: [{ name: 'c', jobs: [{ ...JOB }] }], ...extra }),
 }
 
 async function prompts(file, args, logs) {
@@ -47,8 +46,8 @@ async function prompts(file, args, logs) {
   for (const [file, build] of Object.entries(ENGINES)) {
     const withRails = await prompts(file, build({ __rails: RAILS }))
     const first = withRails.seen[0] || ''
-    check(file + ': a fable job with __rails reads the `## minimal` guard section',
-      first.includes('`## minimal`'), withRails.result && withRails.result.error || first.slice(-300))
+    check(file + ': a fable job with __rails reads the `## condensed` guard section',
+      first.includes('`## condensed`'), withRails.result && withRails.result.error || first.slice(-300))
     const bare = await prompts(file, build({}))
     const firstBare = bare.seen[0] || ''
     check(file + ': without __rails a job reads `## detailed`',
@@ -58,7 +57,7 @@ async function prompts(file, args, logs) {
   }
   // Inline delivery: the hook supplies `__railsText` for the pairs a call uses; each engine pastes it
   // after the brief under a standing-rules header, and keeps the pointer only as the fallback.
-  const INLINE_KEY = { 'dispatch.js': 'review/minimal', 'dispatch_chains.js': 'review/minimal' }
+  const INLINE_KEY = { 'dispatch.js': 'review/condensed' }
   for (const [file, build] of Object.entries(ENGINES)) {
     const logs = []
     const inline = await prompts(file, build({ __rails: RAILS, __railsText: { [INLINE_KEY[file]]: 'RAILS-BODY-XYZ' } }), logs)
@@ -89,14 +88,11 @@ async function prompts(file, args, logs) {
   }
   const noneNotes = await prompts('dispatch.js', { jobs: [{ ...JOB, railTier: 'none' }], __rails: RAILS, __driverNotes: { fable: 'NOTE-XYZ' } })
   check('dispatch.js: railTier none sends no driver notes either', !(noneNotes.seen[0] || '').includes('NOTE-XYZ'))
-  const chainsBare = await prompts('dispatch_chains.js', ENGINES['dispatch_chains.js']({}))
-  check('dispatch_chains.js: the fallback pointer names common.md', (chainsBare.seen[0] || '').includes('guards/common.md'),
-    (chainsBare.seen[0] || '').slice(-300))
   // A per-job railTier override wins over the registry map: the rail-tier battery varies the tier
   // with the model held fixed, through the production prompt.
-  const withOverride = await prompts('dispatch.js', { jobs: [{ ...JOB, railTier: 'condensed' }], __rails: RAILS })
+  const withOverride = await prompts('dispatch.js', { jobs: [{ ...JOB, railTier: 'detailed' }], __rails: RAILS })
   check('dispatch.js: a job railTier overrides __rails',
-    (withOverride.seen[0] || '').includes('`## condensed`') && !(withOverride.seen[0] || '').includes('`## minimal`'),
+    (withOverride.seen[0] || '').includes('`## detailed`') && !(withOverride.seen[0] || '').includes('`## condensed`'),
     withOverride.result && withOverride.result.error || (withOverride.seen[0] || '').slice(-300))
   const noRails = await prompts('dispatch.js', { jobs: [{ ...JOB, railTier: 'none' }], __rails: RAILS })
   check('dispatch.js: railTier none sends no DELEGATE RAILS block',
@@ -106,17 +102,15 @@ async function prompts(file, args, logs) {
   check('dispatch.js: an unknown railTier is rejected before dispatch',
     badTier.seen.length === 0 && !!(badTier.result && badTier.result.error), JSON.stringify(badTier.result).slice(0, 200))
   // The choices block is for a writing job; a read-only job (a reviewer, no write tool) does not get it.
-  const chainJob = (kind) => ({ chains: [{ name: 'c', jobs: [{ ...JOB, kind }] }] })
-  const writing = await prompts('dispatch_chains.js', chainJob('author'))
-  check('dispatch_chains.js: a writing job gets the CHOICES block', (writing.seen[0] || '').includes('=== CHOICES'),
+  const writing = await prompts('dispatch.js', { jobs: [{ ...JOB, kind: 'author' }] })
+  check('dispatch.js: a writing job gets the CHOICES block', (writing.seen[0] || '').includes('=== CHOICES'),
     writing.result && writing.result.error || (writing.seen[0] || '').slice(-300))
-  const reading = await prompts('dispatch_chains.js', chainJob('reviewer'))
-  check('dispatch_chains.js: a read-only job gets no CHOICES block', !(reading.seen[0] || '').includes('=== CHOICES'),
+  const reading = await prompts('dispatch.js', { jobs: [{ ...JOB, kind: 'reviewer' }] })
+  check('dispatch.js: a read-only job gets no CHOICES block', !(reading.seen[0] || '').includes('=== CHOICES'),
     reading.result && reading.result.error || (reading.seen[0] || '').slice(-300))
   // hooks/amend_delivery.py LINE_RE keys delivery on this line; a poll instruction is the retired mechanism.
   const authorJob = { ...JOB, kind: 'author' }
-  for (const [file, args] of [['dispatch.js', { jobs: [authorJob] }],
-                              ['dispatch_chains.js', { chains: [{ name: 'c', jobs: [authorJob] }] }]]) {
+  for (const [file, args] of [['dispatch.js', { jobs: [authorJob] }]]) {
     const amended = (await prompts(file, args)).seen[0] || ''
     check(file + ': an author job carries the amendment key line, and no instruction to poll its amend file',
       /Amendments: the harness delivers \S*p\.md\.amend\.md to you when your parent writes or changes it/.test(amended)
@@ -124,8 +118,7 @@ async function prompts(file, args, logs) {
       amended.slice(-300))
   }
   // Every job with a brief is amended through the same file (orchestration §4), so a reviewer job carries the line too.
-  for (const [file, args] of [['dispatch.js', { jobs: [{ ...JOB }] }],
-                              ['dispatch_chains.js', { chains: [{ name: 'c', jobs: [{ ...JOB }] }] }]]) {
+  for (const [file, args] of [['dispatch.js', { jobs: [{ ...JOB }] }]]) {
     const reviewerAmended = (await prompts(file, args)).seen[0] || ''
     check(file + ': a reviewer job carries the amendment key line',
       /Amendments: the harness delivers \S*p\.md\.amend\.md to you when your parent writes or changes it/.test(reviewerAmended),

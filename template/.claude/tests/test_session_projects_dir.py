@@ -19,7 +19,6 @@ TOOLS = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__))
 PROBES = {
     "model_registry.session_projects_dir": "import model_registry as m; print(m.session_projects_dir())",
     "reap.PROJECTS_ROOT": "import reap; print(reap.PROJECTS_ROOT)",
-    "extract_subagent_tools.PROJECTS_ROOT": "import extract_subagent_tools as e; print(e.PROJECTS_ROOT)",
     "orchestration_metrics._projects_root": "import orchestration_metrics as o; print(o._projects_root())",
     "transcript_usage.scan": (
         "import transcript_usage as t\n"
@@ -38,7 +37,7 @@ def norm(p):
 
 def resolved(code, env):
     got = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, %r)\n%s" % (TOOLS, code)],
-                         env=env, capture_output=True, text=True, timeout=60)
+                         env=env, capture_output=True, text=True)
     lines = got.stdout.strip().splitlines()
     return (lines[-1] if lines else ""), got.stderr[-300:]
 

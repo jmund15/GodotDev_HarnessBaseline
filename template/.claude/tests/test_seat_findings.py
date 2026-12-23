@@ -92,9 +92,9 @@ check("dispatch.js names the same findings suffix when it routes a dead seat to 
 b = brief("spawned")
 env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_")}
 run = subprocess.run([sys.executable, str(TOOLS / "seat_findings.py"), "add", str(b)], input=json.dumps(FINDING),
-                     capture_output=True, text=True, env=env, timeout=60)
+                     capture_output=True, text=True, env=env)
 bad = subprocess.run([sys.executable, str(TOOLS / "seat_findings.py"), "add", str(b), "--json", "{"],
-                     capture_output=True, text=True, env=env, timeout=60)
+                     capture_output=True, text=True, env=env)
 check("the registered command records a row from stdin (exit 0) and refuses a bad one (exit 2)",
       run.returncode == 0 and bad.returncode == 2 and len(seat_findings.recover(b)["findings"]) == 1,
       (run.returncode, run.stderr, bad.returncode, bad.stderr))

@@ -85,14 +85,12 @@ def run_cli(home, cwd_dir, *args, spawn=False):
     env.pop("CLAUDE_CONFIG_DIR", None)  # a real second-account dir would override the planted home
     if spawn:
         r = subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, env=env,
-                           cwd=cwd_dir, encoding="utf-8", errors="replace", timeout=120)
+                           cwd=cwd_dir, encoding="utf-8", errors="replace")
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     paths = {
         "_PROJECT_DIR": home,
         "ARCHIVE": os.path.join(home, ".claude", "orchestration_metrics.jsonl"),
         "CANDIDATES_FILE": os.path.join(home, ".claude", "orchestration_candidates.json"),
-        "PENDING_VERDICTS": os.path.join(home, ".claude", "orchestration_verdicts.json"),
-        "LEGACY_PENDING_VERDICTS": os.path.join(home, ".claude", "scratch", "orchestration_verdicts.json"),
         "SIDECAR_LEDGER": os.path.join(home, ".claude", "sidecar_ledger.jsonl"),
         "AI_WORKER_LEDGER": os.path.join(home, ".claude", "ai_worker_calls.jsonl"),
     }

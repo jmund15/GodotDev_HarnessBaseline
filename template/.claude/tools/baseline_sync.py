@@ -37,11 +37,6 @@ for _d in (_TOOLS_DIR, _HOOKS_DIR):
     if str(_d) not in sys.path:
         sys.path.insert(0, str(_d))
 try:
-    import _pull_proof  # noqa: E402
-except ImportError:
-    # The same temp checkout lacks the pull proof record: a pull there runs its proof with no record.
-    _pull_proof = None
-try:
     from _hook_state import replace_path  # noqa: E402
 except ImportError:
     # A pull proof's temp checkout carries `tools/` without `hooks/`: the engine still runs there, and
@@ -55,7 +50,7 @@ import cli_usage  # noqa: E402
 import lock_merge  # noqa: E402  the lock's one serializer; the merge driver writes the same bytes
 from baseline_rows import entry_status as _entry_status, row_status  # noqa: E402,F401
 
-OPS = ("check", "diff", "pull", "update-lock", "migrate", "upgrade",
+OPS = ("check", "diff", "pull", "update-lock",
        "classify", "judge", "triage", "forget", "gc", "fork", "track",
        "ignore", "candidates", "paths", "closure", "init", "compose", "sub", "doctor", "never-ship")
 RETIRED_OPS = {
@@ -91,12 +86,6 @@ V2_STATUSES = ("tracked", "local", "forked", "composed")
 VERDICTS = ("push", "keep-local", "fork")
 LOCK_MUTEX_RELPATH = ".claude/.cache/baseline-lock.mutex"
 CACHE_MUTEX_RELPATH = ".claude/.cache/baseline-repo.mutex"
-WATCH_LOCAL_RELPATHS = {
-    ".claude/skills/game_vision/SKILL.md",
-    ".claude/worklog-titles.md",
-    ".claude/commands/checklists/known_failure_modes.md",
-    ".claude/auto-memory/MEMORY.md",
-}
 WATCH_COMPOSED_INPUTS = {
     ".claude/settings.json": [".claude/settings.base.json", ".claude/settings.project.json"],
     ".claude/reference/memory_domains.md": [
@@ -528,7 +517,6 @@ class BaselineSource:
     sha: str
     batch: _BatchReader
     _exec: frozenset[str] | None = None
-    _touches: dict[str, dict[str, list[str]]] = field(default_factory=dict, repr=False, compare=False)
 
     def read(self, relpath: str) -> bytes | None:
         return self.batch.read(relpath)
@@ -549,13 +537,10 @@ class BaselineSource:
                                    if mode == "100755")
         return self._exec
 
-    def touches(self, *, at_pin: bool = True) -> dict[str, list[str]]:
-        """Path-changing commits, newest first: the pin's first-parent line (the reconcile points a
-        row's carried copy is found on), or every ref (`at_pin=False`, a legacy hash's search)."""
-        key = self.sha if at_pin else ""
-        if key not in self._touches:
-            self._touches[key] = _template_touches(self.path, first_parent=self.sha if at_pin else None)
-        return self._touches[key]
+    def touches(self) -> dict[str, list[str]]:
+        """Path-changing commits on the pin's first-parent line, newest first: the reconcile points a row's carried
+        copy is found on."""
+        return _template_touches(self.path, self.sha)
 
     def is_ancestor(self, older: str, newer: str) -> bool:
         """Whether `older` is an ancestor of `newer` in this object store."""
@@ -571,37 +556,9 @@ class BaselineSource:
         return self.path / value
 
 
-def resolve_layers(lock: dict, layers_arg: str | None) -> list[str]:
-    """Resolve --layers, the lock profile, or all supported layers."""
-    if layers_arg:
-        parts = [x.strip() for x in layers_arg.split(",")]
-    else:
-        profile = lock.get("profile")
-        parts = [x.strip() for x in profile.split(",")] if profile else list(FULL_LAYERS)
-    bad = [x for x in parts if x not in FULL_LAYERS]
-    if bad:
-        sys.exit("error: invalid layer value(s): %s — expected pure,coding,godot" % ", ".join(bad))
-    seen, out = set(), []
-    for item in parts:
-        if item and item not in seen:
-            seen.add(item)
-            out.append(item)
-    if not out:
-        sys.exit("error: --layers resolved to an empty set — expected pure,coding,godot")
-    return out
-
-
-def in_profile(entry: dict, layers: list[str], *, legacy_v1: bool = False) -> bool:
+def in_profile(entry: dict, layers: list[str]) -> bool:
     layer = entry.get("layer")
-    if not layer or layer in layers:
-        return True
-    if layer == "project":
-        # A v2 local-row marker, never a wildcard, on either read path.
-        return False
-    # A v1 lock's other layer names (e.g. "universal", "jmodot") predate the
-    # v2 FULL_LAYERS vocabulary; only the v1-lock read path treats one of
-    # those as a wildcard. Any other non-profile v2 layer stays excluded.
-    return legacy_v1 and layer not in FULL_LAYERS
+    return not layer or layer in layers
 
 
 def _declares_harness(path: Path) -> bool:
@@ -670,6 +627,11 @@ def load_lock(root: Path) -> dict:
         lock = json.loads(_lf(read_path_bytes(lock_path)).decode("utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         sys.exit(f"error: could not read {LOCK_RELPATH}: {exc}")
+    if lock.get("schema") != 2:
+        raise BaselineError(f"{LOCK_RELPATH} is not schema 2: commit your work, then rebuild it with "
+                            "`init --force --baseline-dir <baseline checkout> --repo <url> "
+                            "--sub PLACEHOLDER=VALUE --layers <adopted>`, then pull. Before `compose`, move your own "
+                            "settings.json entries into .claude/settings.project.json")
     subs = lock.get("substitutions")
     if isinstance(subs, dict) and "{{PROJECT_ROOT}}" in subs:
         # Forward substitution renders the running checkout's root, so its tools open their own paths;
@@ -758,24 +720,14 @@ def lock_mutex(root: Path):
     return _file_mutex(root / LOCK_MUTEX_RELPATH, "baseline lock", 30.0)
 
 
-def require_v2_lock(lock: dict) -> None:
-    """Refuse nonmigration writes before creating outputs, caches or journals."""
-    if lock.get("schema") != 2:
-        raise BaselineError("v1 lock is read-only; run migrate first")
-
-
-def mutate_lock(root: Path, mutator, *, allow_v1: bool = False,
-                source: BaselineSource | Path | None = None):
+def mutate_lock(root: Path, mutator, *, source: BaselineSource | Path | None = None):
     """Apply a mutation to a fresh lock snapshot under the lock mutex. With `source`, the snapshot
-    is migrated first, so the save writes the S2 shape rather than a legacy one."""
-    if not allow_v1:
-        require_v2_lock(load_lock(root))
+    is settled first (`settle_lock`)."""
+    load_lock(root)  # an unreadable or old lock refuses before the mutex file is created
     with lock_mutex(root):
         lock = load_lock(root)
-        if not allow_v1:
-            require_v2_lock(lock)
         if source is not None:
-            migrate_lock(lock, source, root)
+            settle_lock(lock, source, root)
         result = mutator(lock)
         if result is not NO_CHANGE:
             save_lock(root, lock)
@@ -936,9 +888,9 @@ def render_local(relpath: str, text: str, subs: dict) -> str:
     if isinstance(text, BinaryText) or relpath in PLACEHOLDER_OK:
         return text
     values = tuple(_sub_values(subs.get("{{PROJECT_ROOT}}")))
-    pattern = _path_pattern(values)
-    if pattern is None:
+    if not any(value and value in text for value in values):
         return text
+    pattern = _path_pattern(values)
     # Roots map straight to this root: a literal placeholder already in the text never ran its forward
     # substitution, so it stays visible and compares unequal to the upstream rendering.
     return pattern.sub(lambda _match: values[0], text)
@@ -954,7 +906,7 @@ def local_text(root: Path, relpath: str, subs: dict) -> str | None:
 ADAPTATION_JSON_RELPATH = ".claude/skills/project_subsystems/adaptation.json"
 
 
-def check_adaptation_contract(root: Path, *, missing_ok: bool = False) -> None:
+def check_adaptation_contract(root: Path) -> None:
     """Design §8: `classify`, `compose` and `publish` exit 1 -- naming the file, or the
     file and key -- when the consumer lock exists and the `project_subsystems` adaptation
     contract is missing or malformed:
@@ -974,8 +926,6 @@ def check_adaptation_contract(root: Path, *, missing_ok: bool = False) -> None:
         return
 
     adaptation_text = local_text_raw(root, ADAPTATION_JSON_RELPATH)
-    if adaptation_text is None and missing_ok:
-        adaptation_text = "{}"
     if adaptation_text is None:
         raise BaselineError(f"adaptation contract: {ADAPTATION_JSON_RELPATH} is missing")
     try:
@@ -997,8 +947,6 @@ def check_adaptation_contract(root: Path, *, missing_ok: bool = False) -> None:
 
     skill_relpath = baseline_identity.DEFAULT_SUBSYSTEMS_PATH
     skill_text = local_text_raw(root, skill_relpath)
-    if skill_text is None and missing_ok:
-        return
     if skill_text is None:
         raise BaselineError(f"adaptation contract: {skill_relpath} is missing")
     if not baseline_identity.parse_subsystems_yaml(skill_text):
@@ -1031,7 +979,6 @@ CANDIDATE_EXCLUDE_NAMES = (
 PLACEHOLDER_OK = {
     ".claude/commands/sync_baseline.md",
     ".claude/tools/baseline_sync.py",
-    ".claude/tools/extract_subagent_tools.py",
     ".claude/tests/test_baseline_identity.py",
     ".claude/tests/test_baseline_sync_doctor.py",
     ".claude/worklog-titles.md",
@@ -1052,7 +999,7 @@ def residual_placeholders(root: Path, lock: dict) -> list[tuple[str, list[str]]]
     keys = list(lock.get("substitutions", {}))
     hits = []
     for relpath, entry in lock["files"].items():
-        if entry.get("status") not in ("tracked", "watch") or relpath in PLACEHOLDER_OK:
+        if entry.get("status") != "tracked" or relpath in PLACEHOLDER_OK:
             continue
         text = local_text_raw(root, relpath)
         if text is None or isinstance(text, BinaryText):
@@ -1084,7 +1031,7 @@ def _missing_error(relpath: str) -> BaselineError:
 def cmd_diff(root: Path, lock: dict, baseline: BaselineSource, relpath: str,
              layers: list[str]) -> None:
     entry = lock["files"].get(relpath)
-    if entry is not None and not in_profile(entry, layers, legacy_v1=lock.get("schema") != 2):
+    if entry is not None and not in_profile(entry, layers):
         print(f"skip (outside profile): {relpath}")
         return
     up = upstream_text(baseline, relpath, lock["substitutions"])
@@ -1138,7 +1085,7 @@ def _proof_subjects(root: Path, lock: dict) -> dict[str, dict[str, str]]:
     if not tools:
         return subjects
     catalog = _proof_catalog()
-    reached = catalog.Catalog.open(catalog.View.worktree(root)).bindings(tools, include_excluded=True)
+    reached = catalog.Catalog.open(catalog.View.worktree(root)).bindings(tools)
     named = _bound_proofs(root, tools)
     for tool in tools:
         for proof in dict.fromkeys(named[tool] + reached[tool]):
@@ -1492,12 +1439,9 @@ def _prune_judged(entry: dict, relpath: str) -> None:
 
 
 def _row_base(lock: dict, entry: dict) -> str | None:
-    """The upstream commit a row's local copy last reconciled with: its own `base`, else the pin.
-    An explicit `base: null` is a recorded unknown (a legacy `hash` naming no baseline commit),
-    never a guess the pin stands in for."""
-    if "base" in entry:
-        return entry["base"]
-    return lock.get("synced_commit")
+    """The upstream commit a row's local copy last reconciled with: its own `base`, else the pin. A null `base` is a
+    fork whose base nobody recorded, never a guess the pin stands in for."""
+    return entry.get("base", lock.get("synced_commit"))
 
 
 def _reconcile_base(source: BaselineSource | Path, lock: dict, relpath: str, entry: dict,
@@ -1532,20 +1476,16 @@ def _reconcile_text(root: Path, source: BaselineSource | Path, lock: dict, relpa
     return text
 
 
-_PIN_BASE = object()
-_TOUCHES_CACHE: dict[tuple[str, str | None], dict[str, list[str]]] = {}
+_TOUCHES_CACHE: dict[tuple[str, str], dict[str, list[str]]] = {}
 
 
-def _template_touches(source: BaselineSource | Path, *, first_parent: str | None = None) -> dict[str, list[str]]:
-    """Path-changing commits, newest first. One history walk for all rows at the selected pin;
-    legacy hash migration (no pin argument) still searches every ref."""
-    repo = str(source.path if isinstance(source, BaselineSource) else source)
-    key = (repo, first_parent)
+def _template_touches(repo: Path, pin: str) -> dict[str, list[str]]:
+    """Path-changing commits on `pin`'s first-parent line, newest first: one history walk for all rows."""
+    key = (str(repo), pin)
     cached = _TOUCHES_CACHE.get(key)
     if cached is None:
-        revisions = ["--first-parent", "--diff-merges=first-parent", first_parent] if first_parent else ["--all"]
-        log = _git(Path(repo), ["log", *revisions, "--format=%H", "--name-only", "--", "template/"],
-                   check=False)
+        log = _git(Path(repo), ["log", "--first-parent", "--diff-merges=first-parent", pin, "--format=%H", "--no-renames",
+                                "--name-only", "--", "template/"], check=False)
         cached = {}
         commit = None
         for line in log.stdout.decode("utf-8", errors="replace").splitlines():
@@ -1557,30 +1497,6 @@ def _template_touches(source: BaselineSource | Path, *, first_parent: str | None
                 cached.setdefault(line[len("template/"):], []).append(commit)
         _TOUCHES_CACHE[key] = cached
     return cached
-
-
-def _legacy_base(source: BaselineSource | Path, relpath: str, recorded: str,
-                 subs: dict) -> str | None | object:
-    """The newest baseline commit whose rendered copy of `relpath` hashes to `recorded`; `_PIN_BASE`
-    when the pin's own copy does (the default base already records it); None when no commit does."""
-    upstream = upstream_text(source, relpath, subs)
-    if upstream is not None and sha(upstream.encode("utf-8")) == recorded:
-        return _PIN_BASE
-    repo = source.path if isinstance(source, BaselineSource) else Path(source)
-    reader = getattr(source, "read_at", None)
-    commits = (source.touches(at_pin=False) if isinstance(source, BaselineSource)
-               else _template_touches(repo))
-    for commit in commits.get(relpath, ()):
-        if reader is not None:
-            data = reader(commit, relpath)
-        else:
-            result = _git(repo, ["show", f"{commit}:template/{relpath}"], check=False)
-            data = _lf(result.stdout) if result.returncode == 0 else None
-        if data is None:
-            continue
-        if sha(rendered_upstream(relpath, data, subs).encode("utf-8")) == recorded:
-            return commit
-    return None
 
 
 def _drop_never_ship_rows(lock: dict) -> None:
@@ -1608,8 +1524,8 @@ def _validate_never_ship_prefix(prefix: str) -> str:
 
 def v2_never_ship(root: Path, prefixes: list[str], source: BaselineSource) -> int:
     """Set the lock's `never_ship` prefixes (replacing them) and drop the `local` rows they now own.
-    Saves through `mutate_lock` with the baseline source, like every other writer, so the save also
-    migrates the lock. The one writer of that policy: a hand edit of the lock is not a supported route (X2 D2)."""
+    Saves through `mutate_lock` with the baseline source, like every other writer. The one writer of
+    that policy: a hand edit of the lock is not a supported route (X2 D2)."""
     if not prefixes:
         raise UsageError("never-ship requires at least one directory prefix under .claude/")
     policy = sorted({_validate_never_ship_prefix(prefix) for prefix in prefixes})
@@ -1640,34 +1556,14 @@ def _drop_settled_push(root: Path, source: BaselineSource | Path, lock: dict,
         entry.pop("judged", None)
 
 
-def migrate_lock(lock: dict, source: BaselineSource | Path, root: Path | None = None) -> None:
-    """Bring a loaded schema-2 lock row to the S2 shape before any state is computed or saved.
-
-    A legacy `hash` becomes the `base` commit whose rendered upstream text it names, or
-    `base: null` when no commit does (state `base-unknown`): a row that never recorded a hash had
-    no derivable reconcile point either. A settled `push` verdict is retired, so an old lock reads
-    and saves without a hand rewrite. A schema-1 lock is read-only: `upgrade` migrates it."""
-    if lock.get("schema") != 2:
-        return
+def settle_lock(lock: dict, source: BaselineSource | Path, root: Path | None = None) -> None:
+    """Drop what a loaded lock no longer decides, before any state is computed or saved: a `local` row its `never_ship`
+    prefix already answers for, and a `push` verdict upstream already holds."""
     _drop_never_ship_rows(lock)
-    files = lock.get("files") or {}
-    legacy = any(isinstance(entry, dict) and "hash" in entry for entry in files.values())
-    subs = lock.get("substitutions", {})
-    for relpath, entry in files.items():
-        if not isinstance(entry, dict):
-            continue
-        if "hash" in entry:
-            recorded = entry.pop("hash")
-            status = _entry_status(entry)
-            if status not in ("local", "watch", "absent", "composed") and "base" not in entry:
-                derived = None if recorded is None else _legacy_base(source, relpath, recorded, subs)
-                if derived is not _PIN_BASE:
-                    entry["base"] = derived
-        elif (legacy and _entry_status(entry) not in ("local", "watch", "absent", "composed")
-              and "base" not in entry):
-            entry["base"] = None
-        if root is not None:
-            _drop_settled_push(root, source, lock, relpath, entry)
+    if root is not None:
+        for relpath, entry in (lock.get("files") or {}).items():
+            if isinstance(entry, dict):
+                _drop_settled_push(root, source, lock, relpath, entry)
 
 
 def _upstream_text_at(source: BaselineSource | Path, relpath: str, commit: str | None,
@@ -1692,13 +1588,11 @@ def _v2_state(root: Path, source: BaselineSource | Path, lock: dict, relpath: st
     """The row's sync state. `by_profile` (check and pull) also reads a row the manifest moved outside the lock's
     profile as `removed-upstream`, the state a pull retires."""
     status = _entry_status(entry)
-    if status in ("local", "watch"):
+    if status == "local":
         return status
     if by_profile and _leaves_profile(source, lock, relpath, entry):
         return "removed-upstream"
     if status == "forked":
-        if lock.get("schema") != 2:
-            return "forked"
         upstream = _upstream_sha(source, relpath, lock.get("substitutions", {}))
         if upstream is None:
             return "removed-upstream"
@@ -1729,10 +1623,6 @@ def _v2_state(root: Path, source: BaselineSource | Path, lock: dict, relpath: st
     local = local_text(root, relpath, subs)
     if upstream is not None and local is not None and local == upstream:
         return "in-sync"
-    if _row_base(lock, entry) is None:
-        # No reconcile point could be derived (a legacy `hash` naming no commit, or none at all):
-        # local and upstream cannot be separated, so report the unknown, never a guessed state.
-        return "base-unknown"
     base_text = _reconcile_text(root, source, lock, relpath, entry, local, upstream)
     if upstream is None:
         # No upstream at the row's base either: the baseline never shipped this row, so nothing was removed.
@@ -1778,7 +1668,7 @@ def move_pin(lock: dict, source: BaselineSource | Path, new_pin: str, taken: set
     files = lock.get("files") or {}
     if old and old != new_pin:
         repo = source.path if isinstance(source, BaselineSource) else Path(source)
-        diff = _git(repo, ["diff", "--name-only", old, new_pin, "--", "template/"], check=False)
+        diff = _git(repo, ["diff", "--no-renames", "--name-only", old, new_pin, "--", "template/"], check=False)
         if diff.returncode != 0:
             raise BaselineError(f"cannot diff {old}..{new_pin} in the baseline; refusing to move the pin")
         changed = {line[len("template/"):] for line in
@@ -1911,9 +1801,8 @@ def _check_results(root: Path, lock: dict, source: BaselineSource,
                    layers: list[str]) -> tuple[dict[str, str], int]:
     results: dict[str, str] = {}
     outside = 0
-    legacy_v1 = lock.get("schema") != 2
     for relpath, entry in sorted(lock.get("files", {}).items()):
-        if not in_profile(entry, layers, legacy_v1=legacy_v1):
+        if not in_profile(entry, layers):
             outside += 1
             continue
         results[relpath] = _v2_state(root, source, lock, relpath, entry, by_profile=True)
@@ -1960,9 +1849,8 @@ def _strict_findings(root: Path, source: BaselineSource, lock: dict,
             continue
         if state in {
             "new-upstream", "forked-upstream-moved", "forked-base-unknown",
-            "composed-drift", "watch", "removed-upstream", "missing-local",
+            "composed-drift", "removed-upstream", "missing-local",
             "local-modified", "diverged", "unpublished", "local-shadows-upstream",
-            "base-unknown",
         }:
             findings.append((relpath, state))
         elif relpath in held:
@@ -2032,14 +1920,6 @@ def v2_check(root: Path, lock: dict, source: BaselineSource, as_json: bool,
     findings = list(findings) + [(rel, "layer-drift") for rel, _lock, _manifest in drift]
     findings += [(rel, "unimported-layer-file") for rel in unimported]
     findings += [(line, "layer-closure") for line in closure]
-    if not _pull_proof:
-        unresolved_pull = []
-    else:
-        state, rows = _pull_proof.record_state(root)
-        # Unknown rows stay named: the record itself is the open row.
-        unresolved_pull = ([_pull_proof.RECORD] if state == _pull_proof.UNREADABLE
-                           else _pull_proof.open_paths(root, rows))
-    findings += [(rel, "unresolved-pull") for rel in unresolved_pull]
     if as_json:
         payload = {
             "baseline_commit": baseline_commit(source),
@@ -2051,8 +1931,6 @@ def v2_check(root: Path, lock: dict, source: BaselineSource, as_json: bool,
             payload["unimported_layer_files"] = unimported
         if closure:
             payload["layer_closure"] = closure
-        if unresolved_pull:
-            payload["unresolved_pull"] = unresolved_pull
         if drift:
             payload["layer_drift"] = [{"path": rel, "lock": was, "manifest": now} for rel, was, now in drift]
         print(json.dumps(payload, indent=2, ensure_ascii=False))
@@ -2060,7 +1938,7 @@ def v2_check(root: Path, lock: dict, source: BaselineSource, as_json: bool,
         buckets: dict[str, list[str]] = {}
         for relpath, state in results.items():
             buckets.setdefault(state, []).append(relpath)
-        quiet = {"in-sync", "watch", "forked", "local", "offered"}
+        quiet = {"in-sync", "forked", "local", "offered"}
         for state in sorted(buckets, key=lambda value: (value in quiet, value)):
             paths = buckets[state]
             if state in quiet:
@@ -2081,11 +1959,6 @@ def v2_check(root: Path, lock: dict, source: BaselineSource, as_json: bool,
             print("layer-closure (a tracked row cites a file its consumers lack; publish refuses it):")
             for line in closure:
                 print("  " + line)
-        if unresolved_pull:
-            print("unresolved-pull (an earlier pull wrote these paths; their proof is red or pending and they are uncommitted):")
-            for relpath in unresolved_pull:
-                print("  " + relpath)
-            print("  rerun: python3 .claude/tools/baseline_sync.py pull (it proves these again and releases their commit)")
         for relpath, was, now in drift:
             print(f"layer-drift: {relpath} (lock {was}, manifest {now})")
         for relpath, state in findings:
@@ -2312,7 +2185,6 @@ def _commit_shas(root: Path, commit: str, relpaths: list[str]) -> dict[str, str 
 
 _DEPENDENCY_MEANING = {
     "local": "it never ships, so consumers lack it",
-    "watch": "it never ships, so consumers lack it",
     "local-modified": "it differs from the baseline copy, so consumers get older bytes",
     "unpublished": "the baseline lacks it, so consumers lack it",
     "no-row": "it has no lock row, so no consumer receives it; classify it tracked with a layer first",
@@ -2320,6 +2192,16 @@ _DEPENDENCY_MEANING = {
 
 
 _ADDED_CITATION_MEANING = "this change adds the citation and consumers have older bytes"
+
+
+# What one closure, judge or carry call reads once for all its rows: each row's sha by commit, and the scan's tree.
+_CALL_READS: dict = {}
+
+
+def _row_shas(root: Path, commit: str | None, files: dict) -> dict[str, str | None]:
+    if ("shas", commit) not in _CALL_READS:
+        _CALL_READS["shas", commit] = _commit_shas(root, commit, list(files)) if commit else _content_shas(root, list(files))
+    return _CALL_READS["shas", commit]
 
 
 def _dependency_states(root: Path, relpath: str, data: bytes | None, lock: dict,
@@ -2331,19 +2213,20 @@ def _dependency_states(root: Path, relpath: str, data: bytes | None, lock: dict,
     the baseline ships (a seed): a forked or shipped-local dependency reaches every consumer as the
     baseline's copy. A `local-modified` dependency (the baseline ships it, consumers hold older bytes)
     refuses only when the baseline copy of `relpath` does not already cite it: consumers already run
-    that pairing, so only a citation this change adds is new. `local`, `watch` and `unpublished`
+    that pairing, so only a citation this change adds is new. `local` and `unpublished`
     dependencies (consumers lack the file) refuse whatever the baseline copy cites, and a row new to
     the baseline has no old citations."""
     files = lock.get("files", {})
     text = data.decode("utf-8", errors="replace") if data is not None else None
-    layers = None
+    tree = None
     shipped: dict[str, dict] = {}
     if source is not None:
         shipped = _manifest_items_v2(source)
-        layers = layer_closure.consumer_layers(lock, {"files": list(shipped.values())})
-        layers.setdefault(relpath, (files.get(relpath) or {}).get("layer") or "pure")
+        if "tree" not in _CALL_READS:
+            _CALL_READS["tree"] = layer_closure.Tree(root, layer_closure.consumer_layers(lock, {"files": list(shipped.values())}))
+        tree = _CALL_READS["tree"]
     try:
-        found = layer_closure.row_dependencies(root, relpath, layers, text)
+        found = layer_closure.row_dependencies(root, relpath, text, tree)
     except (OSError, ValueError) as exc:
         raise BaselineError(f"dependency check failed for {relpath}: {exc}")
     deps = [dep for dep in found if dep in files]
@@ -2357,7 +2240,7 @@ def _dependency_states(root: Path, relpath: str, data: bytes | None, lock: dict,
         if old_bytes is not None:
             try:
                 old_deps = set(layer_closure.row_dependencies(
-                    root, relpath, layers, old_bytes.decode("utf-8", errors="replace")))
+                    root, relpath, old_bytes.decode("utf-8", errors="replace"), tree))
             except (OSError, ValueError) as exc:
                 raise BaselineError(f"dependency check failed for {relpath}: {exc}")
     states = {}
@@ -2369,8 +2252,7 @@ def _dependency_states(root: Path, relpath: str, data: bytes | None, lock: dict,
         if state in ("in-sync", "forked") or (state == "local" and dep in shipped):
             continue
         judged = entry.get("judged") or {}
-        current = (_commit_shas(root, commit, [dep]) if commit else _content_shas(root, [dep])).get(dep)
-        if judged.get("verdict") == "push" and judged.get("sha") == current:
+        if judged.get("verdict") == "push" and judged.get("sha") == _row_shas(root, commit, files).get(dep):
             continue
         if state == "local-modified" and old_deps is not None and dep in old_deps:
             continue
@@ -2393,23 +2275,45 @@ def _refuse_unshipped_dependencies(root: Path, relpath: str, data: bytes | None,
         raise BaselineError(f"{relpath} depends on rows consumers would not receive:\n" + "\n".join(lines))
 
 
-def _since_baseline_copy(root: Path, source: BaselineSource, lock: dict, relpath: str,
-                         outside: set[str]) -> list[tuple[str, str]]:
-    """`(short sha, subject)` of each commit that changed `relpath` since the local copy last equalled the baseline's,
-    outside the commits in `outside`. Empty for a row the baseline lacks."""
+def _touching_commits(root: Path, log_args: list[str]) -> dict[str, list[tuple[str, str]]]:
+    """`{path: [(commit, subject)]}` in the order `git log <log_args>` prints. One pass for every path: a `git log`
+    or a `cat-file` per row and commit costs a process each."""
+    touched: dict[str, list[tuple[str, str]]] = {}
+    commit = ("", "")
+    for line in _git_text(root, ["-c", "core.quotePath=false", "log", "--no-renames", "--name-only",
+                                 "--format=%x00%H %s", *log_args]).split("\n"):
+        if line.startswith("\0"):
+            sha_, _, subject = line[1:].partition(" ")
+            commit = (sha_, subject)
+        elif line:
+            touched.setdefault(line, []).append(commit)
+    return touched
+
+
+def _since_baseline_copy(root: Path, history: _BatchReader, source: BaselineSource, lock: dict, relpath: str,
+                         line: str, carried: list[tuple[str, str]]) -> list[tuple[str, str]] | None:
+    """`(short sha, subject)` of each commit reachable from `line` that changed `relpath` since its copy last equalled the
+    baseline's. Empty when it still does, when one of the `carried` commits past `line` held that copy (the baseline
+    took it from there, so it has the older ones), or when the baseline lacks the row. None when no commit held it, so
+    the row's history says nothing about what changed since."""
     upstream = upstream_text(source, relpath, lock.get("substitutions", {}))
     if upstream is None:
         return []
     want = content_sha(relpath, upstream.encode("utf-8"))
-    listed = _git_text(root, ["log", "-n", "200", "--format=%H %s", "--", relpath]).splitlines()
-    commits = [(line.split(" ", 1)[0], line.split(" ", 1)[1] if " " in line else "") for line in listed]
-    blobs = _cat_file_many(root, [f"{sha_}:{relpath}" for sha_, _ in commits]) or [None] * len(commits)
+
+    def holds(commit: str) -> bool:
+        blob = history.blob(f"{commit}:{relpath}")
+        return blob is not None and content_sha(relpath, blob) == want
+
+    if any(holds(commit) for commit in (line, *(commit for commit, _ in carried))):
+        return []
     since = []
-    for (sha_, subject), blob in zip(commits, blobs):
-        if blob is not None and content_sha(relpath, blob) == want:
-            break
-        since.append((sha_, subject))
-    return [(sha_[:7], subject) for sha_, subject in since if sha_ not in outside]
+    for entry in _git_text(root, ["log", "--format=%H %s", line, "--", relpath]).splitlines():
+        commit, _, subject = entry.partition(" ")
+        if holds(commit):
+            return since
+        since.append((commit[:7], subject))
+    return None
 
 
 def v2_closure(root: Path, relpaths: list[str], carry: str | None, baseline_dir: str | None = None) -> int:
@@ -2426,6 +2330,8 @@ def v2_closure(root: Path, relpaths: list[str], carry: str | None, baseline_dir:
     source, source_error = _try_source(root, baseline_dir)
     if source is None:
         raise BaselineError(f"closure needs the baseline: {source_error}")
+    history = _BatchReader(root, "HEAD")
+    _CALL_READS.clear()
     try:
         named = set(relpaths)
         pulled: dict[str, tuple[str, str]] = {}
@@ -2440,13 +2346,8 @@ def v2_closure(root: Path, relpaths: list[str], carry: str | None, baseline_dir:
                     pulled[dep] = (state, row)
                     if files[dep].get("layer") != "project":  # a project row never ships, so what it cites reaches no consumer
                         queue.append(dep)
-        outside: set[str] = set()
-        if carry:
-            base, head = carry.split("..", 1)
-            outside = set(_git_text(root, ["rev-list", f"{base}..{head}"]).split())
         judged_push = [rel for rel, entry in files.items() if (entry.get("judged") or {}).get("verdict") == "push"]
-        current = _content_shas(root, judged_push)
-        backlog = [rel for rel in judged_push if (files[rel].get("judged") or {}).get("sha") == current.get(rel)
+        backlog = [rel for rel in judged_push if (files[rel].get("judged") or {}).get("sha") == _row_shas(root, None, files).get(rel)
                    and rel not in named and rel not in pulled]
         print(f"closure: {len(named)} named row(s), {len(pulled)} dependency(ies) pulled in, "
               f"{len(backlog)} other push-judged row(s) unshipped")
@@ -2469,22 +2370,29 @@ def v2_closure(root: Path, relpaths: list[str], carry: str | None, baseline_dir:
                     and render_local(rel, row_text(rel, local.read_bytes()), subs) != upstream):
                 print(f"proof: {rel} differs from the baseline's copy; publish refuses the rows without it")
         shipped_proofs = {rel for rel in shipping if _is_shipped_proof(rel)}
-        for rel, entry in files.items():
-            if (rel in shipping or entry.get("status", "tracked") != "tracked"
-                    or (entry.get("judged") or {}).get("verdict") == "keep-local"):
-                continue
-            if _v2_state(root, source, lock, rel, entry) not in ("local-modified", "unpublished"):
-                continue
-            bound = {Path(os.path.relpath(path, root)).as_posix()
-                     for path in _harness_tests().select_for(str(root), [rel])} & shipped_proofs
+        staying = [rel for rel, entry in files.items()
+                   if rel not in shipping and entry.get("status", "tracked") == "tracked"
+                   and (entry.get("judged") or {}).get("verdict") != "keep-local"
+                   and _v2_state(root, source, lock, rel, entry) in ("local-modified", "unpublished")]
+        for rel, paths in _harness_tests().select_each(str(root), staying).items():
+            bound = {Path(os.path.relpath(path, root)).as_posix() for path in paths} & shipped_proofs
             if bound:
                 print(f"subject: {rel} is bound to shipped proof(s) {', '.join(sorted(bound))} and does not ship; "
                       f"the shipped proof runs against the baseline's older copy")
+        line = carry.split("..", 1)[0] if carry else "HEAD"
+        carried = _touching_commits(root, ["-m", carry]) if carry else {}
+        unheld = []
         for rel in [*relpaths, *pulled]:
-            since = _since_baseline_copy(root, source, lock, rel, outside)
-            if since:
+            since = _since_baseline_copy(root, history, source, lock, rel, line, carried.get(rel, []))
+            if since is None:
+                unheld.append(rel)
+            elif since:
                 print(f"since baseline copy: {rel} " + "; ".join(f"{sha_} {subject}" for sha_, subject in since))
+        if unheld:
+            print(f"no local commit held the baseline's copy of {len(unheld)} row(s), so `diff <row>` shows what "
+                  f"they change: {', '.join(unheld)}")
     finally:
+        history.close()
         source.close()
     return 0
 
@@ -2850,17 +2758,15 @@ def _push_preflight(root: Path, relpath: str, entry: dict, data: bytes | None, p
     return sorted({hit.id for hit in hits})
 
 
-def _carry_walk(root: Path, base: str, head: str, relpath: str,
+def _carry_walk(history: _BatchReader, commits: list[tuple[str, str]], relpath: str,
                 start_shas: set[str]) -> tuple[str | None, bytes | str | None, bytes | None]:
     """(final sha, first carried commit's blob before it, final blob), or (None, reason, None)
-    where the reason is the `not carried` text. Walks first-parent commits oldest first; the first change
-    must start from one of `start_shas`."""
-    commits = _git_text(root, ["rev-list", "--reverse", "--first-parent", f"{base}..{head}"]).split()
+    where the reason is the `not carried` text. Walks `commits`, the range's first-parent commits that touched the
+    row, oldest first; the first change must start from one of `start_shas`."""
     cursor, first_before, final = None, None, None
     changed = False
-    for commit in commits:
-        pair = _cat_file_many(root, [f"{commit}^:{relpath}", f"{commit}:{relpath}"]) or [None, None]
-        before, after = pair
+    for commit, _subject in commits:
+        before, after = history.blob(f"{commit}^:{relpath}"), history.blob(f"{commit}:{relpath}")
         if before is None and after is not None:
             return None, "added by the range", None
         if before is not None and after is None:
@@ -2898,6 +2804,9 @@ def v2_carry(root: Path, relpaths: list[str], carry: str, baseline_dir: str | No
         if _git(root, ["rev-parse", "--verify", "-q", rev + "^{commit}"], check=False).returncode != 0:
             raise BaselineError(f"--carry names a revision git cannot read: {rev}")
     source, source_error = _try_source(root, baseline_dir)
+    history = _BatchReader(root, head)
+    _CALL_READS.clear()
+    touched = _touching_commits(root, ["--reverse", "--first-parent", "-m", f"{base}..{head}"])
     snapshots: dict[str, dict] = {}
     report: list[str] = []
     finals: dict[str, bytes | None] = {}
@@ -2922,7 +2831,7 @@ def v2_carry(root: Path, relpaths: list[str], carry: str, baseline_dir: str | No
             base_text = _upstream_text_at(source, relpath, _row_base(lock, files[relpath]), subs)
             base_sha = sha(base_text.encode("utf-8")) if base_text is not None else None
             starts = {value for value in (old.get("sha"), base_sha) if value}
-            final_sha, first_before, final = _carry_walk(root, base, head, relpath, starts)
+            final_sha, first_before, final = _carry_walk(history, touched.get(relpath, []), relpath, starts)
             if final_sha is None:
                 report.append(f"not carried: {relpath} ({first_before})")
                 continue
@@ -2965,18 +2874,21 @@ def v2_carry(root: Path, relpaths: list[str], carry: str, baseline_dir: str | No
         _print_closure_delta(root, snapshots.get("before"), snapshots.get("after"), source, source_error)
         _print_dependent_notes(root, finals, snapshots.get("after"), source)
     finally:
+        history.close()
         if source is not None:
             source.close()
     return 0
 
 
-def _committed_deletion(root: Path, commit: str | None, relpath: str, source, lock: dict) -> str | None:
-    """The commit that deleted `relpath` from this project, when upstream still carries it: a push of that
-    row publishes the deletion. None for a file never committed, or one upstream lacks."""
-    if source is None or _upstream_sha(source, relpath, lock.get("substitutions", {})) is None:
-        return None
-    found = _git(root, ["log", "-1", "--diff-filter=D", "--format=%H", commit or "HEAD", "--", relpath], check=False)
-    return _lf(found.stdout).decode(errors="replace").strip() or None if found.returncode == 0 else None
+def _committed_deletions(root: Path, commit: str | None, relpaths: list[str], source, lock: dict) -> dict[str, str]:
+    """`{path: the commit that last deleted it}` for each of `relpaths` this project deleted and upstream still
+    carries: a push of that row publishes the deletion. A file never committed, or one upstream lacks, is absent."""
+    subs = lock.get("substitutions", {})
+    carried = [rel for rel in relpaths if source is not None and _upstream_sha(source, rel, subs) is not None]
+    if not carried:
+        return {}
+    touched = _touching_commits(root, ["--diff-filter=D", commit or "HEAD", "--", *carried])
+    return {rel: touched[rel][0][0] for rel in carried if rel in touched}
 
 
 def v2_judge(root: Path, relpaths: list[str], verdict: str, borderline: bool,
@@ -2988,6 +2900,7 @@ def v2_judge(root: Path, relpaths: list[str], verdict: str, borderline: bool,
     if borderline and confirm:
         raise UsageError("--borderline and --confirm are mutually exclusive")
     _ROW_BYTES.clear()  # a row's bytes hold for one call; the next call reads the tree it then finds
+    _CALL_READS.clear()
     _SHIPPED_RUNS.clear()
     _validate_relpaths(relpaths)
     source, source_error = _try_source(root, baseline_dir)
@@ -2999,13 +2912,13 @@ def v2_judge(root: Path, relpaths: list[str], verdict: str, borderline: bool,
         decisions = {}
         current = {rel: None if data is None else content_sha(rel, data) if commit else sha(data)
                    for rel, data in _row_bytes(root, commit, relpaths).items()}
-        deletions = []
+        deletions = _committed_deletions(root, commit, [rel for rel in relpaths if current[rel] is None],
+                                         source, lock) if verdict == "push" else {}
         for relpath in relpaths:
             if relpath not in files:
                 raise BaselineError(f"not a row: {relpath}")
             current_sha = current[relpath]
-            if current_sha is None and verdict == "push" and _committed_deletion(root, commit, relpath, source, lock):
-                deletions.append(relpath)
+            if relpath in deletions:
                 continue
             if current_sha is None:
                 raise BaselineError(f"could not read content for {relpath}")
@@ -3065,8 +2978,7 @@ def v2_judge(root: Path, relpaths: list[str], verdict: str, borderline: bool,
                 # The judgment is the row's reconcile point: it now reads at the pin.
                 entry.pop("base", None)
             changed.append(relpath)
-        for relpath in deletions:
-            deleted = _committed_deletion(root, commit, relpath, source, lock)
+        for relpath, deleted in deletions.items():
             if files[relpath].get("judged") == {"verdict": "push", "deleted": deleted}:
                 continue
             files[relpath]["judged"] = {"verdict": "push", "deleted": deleted}
@@ -3118,20 +3030,21 @@ def v2_triage(root: Path, lock: dict, source: BaselineSource, batch: int, as_jso
     rows = []
     profile = baseline_identity.build_profile_for_repo(root, baseline_dir=baseline_dir, source=source) if selected else None
     subs = lock.get("substitutions", {})
+    contents = _content_bytes_many(root, [relpath for relpath, _entry in selected])
     for relpath, entry in selected:
-        judged = entry.get("judged") or {}
-        since = _since_verdict(root, relpath, judged.get("sha"), _content_bytes(root, relpath))
+        judged, data = entry.get("judged") or {}, contents[relpath]
+        since = _since_verdict(root, relpath, judged.get("sha"), data)
         rows.append({
             "relpath": relpath,
             "status": _entry_status(entry),
             "layer": entry.get("layer"),
-            "sha": current[relpath] if relpath in current else _content_sha(root, relpath),
+            "sha": sha(data) if data is not None else None,
             "prior_verdict": judged.get("verdict"),
             "diff": _diff_text(root, source, lock, relpath),
             "since_verdict": since[0],
             "since_verdict_reason": since[1],
             "identity": [{"id": hit.id, "line": hit.line, "kind": hit.token_kind, "excerpt": hit.excerpt}
-                         for hit in _identity_hits(root, relpath, profile, substitutions=subs)],
+                         for hit in (_identity_hits(root, relpath, profile, data, subs) if data is not None else ())],
             "subjects": [{"tool": tool, "status": status} for tool, status in held.get(relpath, ())],
         })
     if as_json:
@@ -3236,7 +3149,7 @@ def _gc_rows(root: Path, lock: dict) -> tuple[list[tuple[str, str]], dict[str, i
         status = _entry_status(entry) if isinstance(entry, dict) else ""
         if status == "local" and entry.get("absent"):
             tag = "keep-declined"
-        elif status in ("local", "forked", "watch"):
+        elif status in ("local", "forked"):
             tag = "drop"
         elif status == "tracked":
             tag = "keep-tracked"
@@ -3540,7 +3453,7 @@ def plan_pull(root: Path, source: BaselineSource, lock: dict, relpaths: list[str
             continue
         needs_force = state in {
             "local-modified", "diverged", "forked", "forked-upstream-moved",
-            "forked-base-unknown", "local", "watch",
+            "forked-base-unknown", "local",
         }
         if needs_force and not force:
             hint = "; a bare `pull` merges both sides" if state in MERGEABLE_STATES else ""
@@ -3677,7 +3590,7 @@ def v2_pull(root: Path, source: BaselineSource, relpaths: list[str], layers: lis
         relpath for relpath in result.changed
         if relpath not in result.retired and relpath not in result.kept_local
         and relpath not in result.kept_seeds]
-    # A deleted file's importers and runners are proofs of the deletion, so a retired path is proved like a written one.
+    # A deleted file's importers and runners are proofs of the deletion, so a retired path is proved like a copy.
     gone = [] if result is NO_CHANGE else [relpath for relpath in result.changed if relpath in result.retired]
     if plan.unsettled:
         for relpath, reason, copy_path in plan.unsettled:
@@ -3709,104 +3622,57 @@ def v2_pull(root: Path, source: BaselineSource, relpaths: list[str], layers: lis
         return 1
     render_lane_agents(root)
     write_harness_ignore_block(root)
-    # A path whose proof is still pending or red is proved again, so a rerun of this pull releases its commit.
-    unresolved, earlier = [], []
-    if _pull_proof:
-        state, rows = _pull_proof.record_state(root)
-        if state == _pull_proof.UNREADABLE:
-            # The lost rows held only paths a pull wrote, and a path committed since left the journal anyway,
-            # so every lock row still uncommitted is proved again: none commits unproven.
-            aside = _pull_proof.quarantine(root)
-            unresolved = _uncommitted_lock_paths(root)
-            print(f"journal: unreadable; kept as {aside}; proving {len(unresolved)} uncommitted lock path(s)")
-            rows = {}
-        elif state == _pull_proof.VALID:
-            unresolved = _pull_proof.unresolved(root, rows)
-        earlier = [relpath for relpath in _pull_proof.open_paths(root, rows) if relpath not in written]
-    if earlier:
-        print(f"journal: an earlier pull left {len(earlier)} path(s) uncommitted with a red or pending proof, "
-              f"proved again now: {', '.join(earlier)}")
-    proved = _prove_pulled(root, list(dict.fromkeys([*written, *gone, *unresolved])), source.sha)
+    merged = [] if result is NO_CHANGE else [relpath for relpath in result.merged if relpath in written]
+    proved = _prove_pulled(root, merged, [relpath for relpath in [*written, *gone] if relpath not in set(merged)])
     hits = local_attr_hits(root, written)
     _report_local_attr_hits(hits)
     return 1 if proved or hits else 0
 
 
-def _uncommitted_lock_paths(root: Path) -> list[str]:
-    """Lock-row paths git reports changed or untracked: every path a pull could have written and not yet
-    committed. When git cannot answer, every lock row present on disk."""
-    rows = sorted(load_lock(root).get("files") or {})
-    try:
-        out = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "-z", "--untracked-files=all"],
-                             capture_output=True, text=True, encoding="utf-8", timeout=60, check=True, stdin=subprocess.DEVNULL).stdout
-    except (OSError, subprocess.SubprocessError):
-        return [relpath for relpath in rows if (root / relpath).exists()]
-    dirty = {entry[3:] for entry in out.split("\0") if len(entry) > 3}
-    return [relpath for relpath in rows if relpath in dirty]
-
-
-def _proof_results(paths: list[str], returncode: int, output: str) -> dict[str, str]:
-    """Each pulled path's result from the runner's own output: green when the run passed, unbound when no
-    proof binds any of them, else red for each path the runner names as blocked (`unstamped <path>: blocked
-    by ...`). A red run that names no path marks every path red, since the cause is unknown."""
-    if returncode == 0:
-        return {relpath: "green" for relpath in paths}
-    if "no proof is bound to" in output:
-        return {relpath: "unbound" for relpath in paths}
-    named = set(re.findall(r"unstamped (.+?): blocked by", output))
-    if not named:
-        return {relpath: "red" for relpath in paths}
-    return {relpath: "red" if relpath in named else "green" for relpath in paths}
-
-
-def _run_for(runner: Path, root: Path, paths: list[str]) -> subprocess.CompletedProcess:
-    """`harness_tests.py --for` over `paths` in one run, each output line printed as it arrives and all of them
-    returned in `stdout`. The paths go in an `@file` the runner's parser expands: a command line has a length limit,
-    and split runs would run a proof bound to paths in two of them twice. `-u` keeps the runner from holding lines in
-    its pipe buffer."""
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8", newline="\n") as fh:
-        fh.write("\n".join(paths) + "\n")
-    command = [sys.executable, "-u", str(runner), "--for", "@" + fh.name]
+def _run_printed(command: list[str], root: Path) -> subprocess.CompletedProcess:
+    """`command` in `root`, each output line printed as it arrives and all of them returned in `stdout`."""
     lines = []
-    try:
-        with subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                              errors="replace",
-                              stdin=subprocess.DEVNULL) as child:
-            try:
-                for line in child.stdout:
-                    lines.append(line)
-                    print(line, end="", flush=True)
-            except BaseException:
-                child.kill()  # an interrupted pull must not leave the run going, nor wait an hour for it
-                raise
-    finally:
-        os.unlink(fh.name)
+    with subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          errors="replace", stdin=subprocess.DEVNULL) as child:
+        try:
+            for line in child.stdout:
+                lines.append(line)
+                print(line, end="", flush=True)
+        except BaseException:
+            child.kill()  # an interrupted pull must not leave the run going, nor wait for it
+            raise
     return subprocess.CompletedProcess(command, child.returncode, "".join(lines))
 
 
-def _prove_pulled(root: Path, paths: list[str], pin: str | None = None) -> int:
-    """Run the proofs bound to the paths a pull wrote or retired; name each red one and the command that reruns it.
-    A retired path is absent, and the runner binds it to the proofs that import or run it. The pulled files stay
-    written, and the proof record (`hooks/_pull_proof.py`) keeps each path's result and the baseline `pin` it came
-    from, which `check` and the session close read. Returns 1 on any red, else 0."""
+def _prove_pulled(root: Path, merged: list[str], copies: list[str]) -> int:
+    """Run what a pull left unproved, in one run: every proof bound to a `merged` row, which is text no one has run,
+    and this project's own proofs bound to the base `copies` it wrote or retired (`harness_tests.py --own-for`), since
+    the base proved the rest before it shipped. Names each red one and the command that reruns it; the pulled files
+    stay written. Returns 0 on green, else 1."""
     runner = root / ".claude" / "scripts" / "harness_tests.py"
-    if not paths or not runner.is_file():
+    if not (merged or copies) or not runner.is_file():
         return 0
-    if _pull_proof:
-        _pull_proof.write(root, {relpath: "pending" for relpath in paths}, pin)
-    print(f"proofs: running for {len(paths)} pulled path(s)", flush=True)
-    result = _run_for(runner, root, paths)
-    if _pull_proof:
-        _pull_proof.write(root, _proof_results(paths, result.returncode, result.stdout), pin)
+    print(f"proofs: {len(merged)} merged row(s), and this project's own over {len(copies)} base copies", flush=True)
+    with tempfile.TemporaryDirectory(prefix="pull_proofs_") as folder:
+        # `-u` keeps the runner from holding lines in its pipe buffer. The runner's parser expands an `@file`: a command
+        # line has a length limit, and split runs would run a proof bound to paths in two of them twice.
+        command = [sys.executable, "-u", str(runner)]
+        for flag, paths in (("--for", merged), ("--own-for", copies)):
+            if paths:
+                listed = Path(folder) / (flag.strip("-") + ".txt")
+                listed.write_text("\n".join(paths) + "\n", encoding="utf-8")
+                command += [flag, "@" + str(listed)]
+        result = _run_printed(command, root)
     if result.returncode == 0:
-        print(f"proofs: green for {len(paths)} pulled path(s)")
+        print("proofs: green")
         return 0
     blocked = [name for chunk in re.findall(r"blocked by ([^\r\n]+)", result.stdout) for name in chunk.split(", ")]
-    # The runner's own header per red proof: `FAIL <seconds>s <path>`.
-    failed = [re.split(r"[\\/]", path)[-1] for path in re.findall(r"^FAIL \d+(?:\.\d+)?s (.+?)\s*$", result.stdout, re.M)]
-    names = ", ".join(sorted(set(blocked + failed))) or "see output above"
-    print(f"red proof(s) after pull (exit {result.returncode}): {names}")
-    print("rerun: python3 .claude/tools/baseline_sync.py pull (it proves these again and releases their commit)")
+    names = sorted(set(blocked))
+    if names:
+        print(f"rerun: python3 .claude/scripts/harness_tests.py --for {' '.join(names)}")
+        print(f"red proof(s) after pull (exit {result.returncode}): {', '.join(names)}")
+    else:
+        print(f"proofs not green (exit {result.returncode}): the output above says why")
     return 1
 
 
@@ -4007,189 +3873,6 @@ def v2_update_lock(root: Path, source: BaselineSource, relpaths: list[str], laye
     return 0
 
 
-def _migrated_layer(manifest_layers: dict[str, str], relpath: str, status: str) -> str | None:
-    if relpath in manifest_layers:
-        return manifest_layers[relpath]
-    return "project" if status == "local" else None
-
-
-def _migrated_decision(root: Path, relpath: str, verdict: str,
-                       current: dict[str, str | None]) -> dict | None:
-    sha_value = current[relpath] if relpath in current else _content_sha(root, relpath)
-    return _decision(root, relpath, verdict, sha_value=sha_value) if sha_value is not None else None
-
-
-def _migrate_row(root: Path, source_row: dict, relpath: str,
-                 manifest_layers: dict[str, str], current: dict[str, str | None]) -> dict:
-    old_status = source_row.get("status", "tracked")
-    local_exists = (root / relpath).is_file()
-    if old_status == "tracked" and relpath == ".claude/reference/memory_domains.md":
-        layer = _migrated_layer(manifest_layers, relpath, "composed")
-        row: dict = {"layer": layer}
-        row.update({"status": "composed", "inputs": WATCH_COMPOSED_INPUTS[relpath]})
-        return row
-    if old_status == "watch" and relpath == ".claude/CLAUDE.md":
-        layer = _migrated_layer(manifest_layers, relpath, "local")
-        row = {"layer": layer}
-        row.update({"status": "local", "judged": _migrated_decision(root, relpath, "keep-local", current) if local_exists else None})
-        return row
-    if old_status == "watch" and relpath in WATCH_COMPOSED_INPUTS:
-        inputs = WATCH_COMPOSED_INPUTS[relpath]
-        if all((root / item).is_file() for item in inputs):
-            final_status = "composed"
-            layer = _migrated_layer(manifest_layers, relpath, final_status)
-            row = {"layer": layer}
-            row.update({"status": "composed", "inputs": inputs})
-        else:
-            final_status = "forked"
-            layer = _migrated_layer(manifest_layers, relpath, final_status)
-            row = {"layer": layer}
-            row.update({"status": "forked", "base": None, "judged": None})
-        return row
-    if old_status == "watch":
-        if relpath in WATCH_LOCAL_RELPATHS or not local_exists:
-            final_status = "local"
-            layer = _migrated_layer(manifest_layers, relpath, final_status)
-            row = {"layer": layer}
-            row.update({"status": "local", "judged": _migrated_decision(root, relpath, "keep-local", current) if local_exists else None})
-        else:
-            final_status = "forked"
-            layer = _migrated_layer(manifest_layers, relpath, final_status)
-            row = {"layer": layer}
-            row.update({"status": "forked", "base": None, "judged": None})
-        return row
-    layer = _migrated_layer(manifest_layers, relpath, old_status)
-    row = {"layer": layer}
-    if old_status == "local":
-        row.update({"status": "local", "judged": _migrated_decision(root, relpath, "keep-local", current) if local_exists else None})
-        return row
-    if old_status == "forked":
-        row.update({"status": "forked", "base": None, "judged": None})
-        return row
-    if old_status == "composed":
-        row.update({"status": "composed", "inputs": source_row.get("inputs", [])})
-        return row
-    row.update({"status": "tracked"})
-    return row
-
-
-_CORE_REGION = re.compile(
-    r"<!-- ===== BASELINE:core BEGIN.*?BASELINE:core END ===== -->\n?", re.DOTALL)
-
-
-def _migrate_core_region(root: Path, layers: list[str]) -> str | None:
-    """A schema-1 `CLAUDE.md` carried shared doctrine inline between BASELINE:core markers; schema 2
-    carries it in the layer files. Replace the region with their imports; `None` when absent."""
-    path = root / ".claude" / "CLAUDE.md"
-    try:
-        text = path.read_text(encoding="utf-8") if path.is_file() else ""
-    except UnicodeDecodeError as exc:
-        raise BaselineError(f"CLAUDE.md is not UTF-8 ({exc}); convert it before migrating") from exc
-    match = _CORE_REGION.search(text)
-    if match is None:
-        return None
-    imports = "".join(f"@{LAYER_FILE_BY_LAYER[layer]}\n" for layer in FULL_LAYERS if layer in layers)
-    _write_lf(path, text[:match.start()] + imports + text[match.end():])
-    return f"CLAUDE.md: BASELINE:core region ({match.group(0).count(chr(10))} lines) replaced by imports"
-
-
-def _base_owned_hook_files(source: BaselineSource, base_text: str, subs: dict) -> set[str]:
-    """Hook files base runs: those `base_text` (settings.base.json and the layer overlays) registers, plus manifest hooks a registered
-    dispatcher names in its source. A shipped hook base neither registers nor runs is opt-in."""
-    registered = set(baseline_compose._HOOK_COMMAND_PATH_PATTERN.findall(base_text))
-    dispatcher_text = "\n".join(upstream_text(source, ".claude/hooks/" + name, subs) or "" for name in registered)
-    named = {Path(relpath).name for relpath in _manifest_items_v2(source)
-             if relpath.startswith(".claude/hooks/")
-             and re.search(rf"\b{re.escape(Path(relpath).stem)}\b", dispatcher_text)}
-    return registered | named
-
-
-def _migrate_monolithic_settings(root: Path, source: BaselineSource, lock: dict, files: dict,
-                                 layers: list[str]) -> list[str]:
-    """A schema-1 `settings.json` is one hand-kept file. Write `settings.project.json` with only what
-    the shared input (settings.base.json plus the adopted layers' overlays) does not already provide
-    and drop the settings.json row: `pull` delivers the shared input and records both rows through
-    `_seed_rows`, and `compose` rebuilds settings.json."""
-    composed, base_input, project_input = SETTINGS_RELPATH, *WATCH_COMPOSED_INPUTS[SETTINGS_RELPATH]
-    subs = lock.get("substitutions", {})
-    full_text = local_text_raw(root, composed)
-    base_text = upstream_text(source, base_input, subs)
-    if full_text is None or base_text is None:
-        return []
-    overlay_texts = [text for text in (upstream_text(source, f".claude/settings.{layer}.json", subs)
-                                       for layer in layers) if text is not None]
-    if (root / project_input).exists():
-        status = files.get(composed, {}).get("status")
-        if status == "composed":
-            return []
-        return [f"settings.json: NOT split, {project_input} already exists; settings.json stays {status} for triage"]
-    try:
-        base = baseline_compose.merge_shared_settings(
-            json.loads(base_text), [json.loads(text) for text in overlay_texts])
-        full = json.loads(full_text)
-    except json.JSONDecodeError as exc:
-        raise BaselineError(f"settings split: {composed} or an upstream settings input is unparseable JSON ({exc})") from exc
-    project = baseline_compose.derive_project_settings(
-        base, full, _base_owned_hook_files(source, "\n".join([base_text, *overlay_texts]), subs))
-    _write_lf(root / project_input, json.dumps(project, indent=2, ensure_ascii=False) + "\n")
-    files.pop(composed, None)
-    adopted = baseline_compose.base_only_entries(base, full)
-    return (["settings.json: split into settings.base.json (pulled) + settings.project.json (derived)"]
-            + ([f"settings.json: {len(adopted)} entries adopted from settings.base.json:"] if adopted else [])
-            + [f"  {line}" for line in adopted])
-
-
-MIGRATE_REWRITES = (".claude/CLAUDE.md", ".claude/settings.json", ".claude/settings.project.json")
-
-
-def _refuse_uncommitted(root: Path, relpaths) -> None:
-    dirty = [rel for rel in relpaths if (root / rel).exists() and not _git_clean_path(root, rel)]
-    if dirty:
-        raise BaselineError("uncommitted changes in " + ", ".join(dirty) + ": commit or discard them first")
-
-
-def v2_migrate(root: Path, source: BaselineSource, layers: list[str], abbreviations: list[str]) -> int:
-    current = load_lock(root)
-    if current.get("schema") == 2:
-        print("no change (already v2)")
-        return 0
-    _refuse_uncommitted(root, MIGRATE_REWRITES)
-    manifest_layers = _manifest_layers_v2(source, root)
-    notes: list[str | None] = []
-
-    def apply(lock: dict):
-        if lock.get("schema") == 2:
-            return NO_CHANGE
-        notes.clear()
-        files = {}
-        current = _content_shas(root, list(lock.get("files", {})))
-        for relpath, source_row in lock.get("files", {}).items():
-            files[relpath] = _migrate_row(root, source_row, relpath, manifest_layers, current)
-        core = ".claude/CLAUDE.core.md"
-        # An absent core file stays unrowed so `pull` delivers it as a new path.
-        if core not in files and _content_sha(root, core) is not None:
-            files[core] = {"status": "tracked", "layer": manifest_layers.get(core)}
-        if ".claude/settings.json" in files:
-            notes.extend(_migrate_monolithic_settings(root, source, lock, files, layers))
-        notes.append(_migrate_core_region(root, layers))
-        lock["schema"] = 2
-        lock["profile"] = ",".join(layers)
-        lock["identity"] = {"abbreviations": list(abbreviations)}
-        lock["files"] = files
-        return files
-
-    result = mutate_lock(root, apply, allow_v1=True)
-    if not abbreviations:
-        print("warning: identity.abbreviations defaulted to []")
-    if result is NO_CHANGE:
-        print("no change (already v2)")
-    else:
-        print(f"migrated: {len(result)} row(s)")
-        for note in filter(None, notes):
-            print(note)
-    return 0
-
-
 def v2_paths(lock: dict, status_filter: str | None, verdict_filter: str | None,
               as_json: bool, unshipped: bool = False, root: Path | None = None) -> int:
     """`unshipped` lists the push-judged rows whose current content is the judged content, so a push verdict
@@ -4314,9 +3997,6 @@ def v2_compose_template(root: Path, check: bool) -> int:
 
 
 def v2_compose(root: Path, lock: dict, layers: list[str], check: bool) -> int:
-    if not check:
-        require_v2_lock(lock)
-        require_v2_lock(load_lock(root))
     check_adaptation_contract(root)
     retired = retired_key_lines(root)
     for line in retired:
@@ -4416,12 +4096,9 @@ def v2_init(root: Path, baseline_dir: str, repo: str, ref: str,
             substitutions: dict[str, str], layers: list[str], source: BaselineSource,
             force: bool) -> int:
     lock_path = root / LOCK_RELPATH
-    if lock_path.exists():
-        existing = load_lock(root)
-        if existing.get("schema") != 2:
-            raise BaselineError("v1 lock is read-only; run migrate first")
-        if not force:
-            raise BaselineError(f"{LOCK_RELPATH} already exists; use --force")
+    if lock_path.exists() and not force:
+        load_lock(root)
+        raise BaselineError(f"{LOCK_RELPATH} already exists; use --force")
     manifest_raw = _source_root_bytes(source, MANIFEST_NAME)
     if manifest_raw is None:
         raise BaselineError("baseline manifest is missing")
@@ -4453,12 +4130,9 @@ def v2_init(root: Path, baseline_dir: str, repo: str, ref: str,
         "files": files,
     }
     with lock_mutex(root):
-        if lock_path.exists():
-            existing = load_lock(root)
-            if existing.get("schema") != 2:
-                raise BaselineError("v1 lock is read-only; run migrate first")
-            if not force:
-                raise BaselineError(f"{LOCK_RELPATH} already exists; use --force")
+        if lock_path.exists() and not force:
+            load_lock(root)
+            raise BaselineError(f"{LOCK_RELPATH} already exists; use --force")
         save_lock(root, lock)
     print(f"lock written: {len(files)} row(s)")
     render_lane_agents(root)
@@ -4658,7 +4332,7 @@ def _doctor_worklog(root: Path, lock: dict) -> dict:
     if ABS_PATH_RE.match(named):
         target = Path(named).expanduser()
     elif vault:
-        target = Path(vault) / named
+        target = adaptation.expanded_vault(vault) / named
     else:
         return _doctor_row("worklog", "fail", f"{named} is vault-relative and the lock has no VAULT_ROOT",
                            "baseline_sync.py sub --sub {{VAULT_ROOT}}=<vault path>")
@@ -4777,7 +4451,6 @@ AUTHOR_WORKTREES_RELPATH = ".claude/.cache/baseline-worktrees"
 def cmd_author_start(root: Path) -> int:
     """§5/§7 `author start`: create or reuse this session's baseline author worktree."""
     lock = load_lock(root)
-    require_v2_lock(lock)
     session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     if len(session) < 8:
         print("error: CLAUDE_CODE_SESSION_ID is unset or shorter than 8 characters",
@@ -4823,8 +4496,8 @@ def _validate_cli_usage(args) -> list[str] | None:
                          "every row together")
     if args.op == "diff" and len(args.relpaths) != 1:
         raise UsageError("diff requires exactly one relpath")
-    if args.op in ("classify", "judge", "forget", "gc", "fork", "track", "paths", "triage", "migrate", "ignore"):
-        if args.op not in ("gc", "paths", "triage", "migrate") and not args.relpaths:
+    if args.op in ("classify", "judge", "forget", "gc", "fork", "track", "paths", "triage", "ignore"):
+        if args.op not in ("gc", "paths", "triage") and not args.relpaths:
             raise UsageError(f"{args.op} requires at least one relpath")
     if args.op == "classify" and not args.status:
         raise UsageError("classify requires --status")
@@ -4887,40 +4560,11 @@ def _validate_cli_usage(args) -> list[str] | None:
             raise UsageError("unknown verdict")
         if args.unshipped and args.verdict not in (None, "push"):
             raise UsageError("--unshipped lists push-judged rows only; drop --verdict or pass --verdict push")
-    if args.op == "migrate" and args.relpaths:
-        raise UsageError("migrate takes no relpaths")
     return [value for value in (args.inputs.split(",") if args.inputs else []) if value]
 
 def _force_lf_stream(stream) -> None:
     if hasattr(stream, "reconfigure"):
         stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")
-
-
-def v2_upgrade(project: str, baseline_dir: str | None, layers_arg: str | None,
-               abbreviations: list[str]) -> int:
-    """Bring a schema-1 consumer to schema 2 in one run from a baseline checkout's engine: migrate,
-    pull (a manifest `sync: offer` path, such as another project's memory, stays offered), compose,
-    then report `check --strict`.
-    Rows that need a verdict are reported, never forced; `/sync_baseline` triage clears them."""
-    root = Path(project).resolve()
-    if not (root / ".claude").is_dir():
-        raise UsageError(f"--project has no .claude/ directory: {root}")
-    lock = load_lock(root)
-    if lock.get("schema") == 2:
-        raise BaselineError("already schema 2: use /sync_baseline")
-    _refuse_uncommitted(root, MIGRATE_REWRITES + (LOCK_RELPATH,))
-    # compose enforces the adaptation contract after migrate and pull have written; a file the
-    # project already has must pass it before the first write, or a failure strands the upgrade.
-    check_adaptation_contract(root, missing_ok=True)
-    layers = resolve_layers_v2({}, layers_arg)
-    source = ensure_baseline(lock, root, baseline_dir)
-    try:
-        v2_migrate(root, source, layers, abbreviations)
-        v2_pull(root, source, [], layers, force=False)
-        v2_compose(root, load_lock(root), layers, check=False)
-        return v2_check(root, load_lock(root), source, as_json=False, layers=layers, strict=True)
-    finally:
-        source.close()
 
 
 def build_parser():
@@ -4957,8 +4601,6 @@ def build_parser():
     ap.add_argument("--ref", default="main")
     ap.add_argument("--sub", action="append", default=[], metavar="PLACEHOLDER=VALUE")
     ap.add_argument("--unset", action="append", default=[], metavar="PLACEHOLDER")
-    ap.add_argument("--abbrev", action="append", default=[])
-    ap.add_argument("--project")
     return ap
 
 
@@ -4979,9 +4621,10 @@ def main(argv=None) -> int:
             rest = ["--root", str(project_root())] + rest
         return baseline_publish.main(rest)
     if raw_argv[:1] == ["author"]:
-        if raw_argv[1:2] != ["start"]:
-            print("error: author requires a subcommand: start", file=sys.stderr)
-            return 2
+        if raw_argv[1:] != ["start"]:
+            print("usage: baseline_sync.py author start\n\nMakes this session's worktree of the shared repo and prints "
+                  "its path.", file=sys.stderr)
+            return 0 if {"--help", "-h"} & set(raw_argv) else 2
         try:
             return cmd_author_start(project_root())
         except BaselineError as exc:
@@ -5000,18 +4643,14 @@ def main(argv=None) -> int:
         args = ap.parse_intermixed_args(argv)
         op = args.op
         inputs = _validate_cli_usage(args)
-        if args.op == "upgrade":
-            if not args.project or args.relpaths:
-                raise UsageError("upgrade takes --project <path> and no relpaths")
-            return v2_upgrade(args.project, args.baseline_dir, args.layers, args.abbrev)
         root = project_root()
         if args.op == "compose" and args.template:
             return v2_compose_template(root, args.check)
         if args.op == "doctor":
             return cmd_doctor(root, load_lock(root), args.json)
         if args.op == "init":
-            if (root / LOCK_RELPATH).exists():
-                require_v2_lock(load_lock(root))
+            if (root / LOCK_RELPATH).exists() and not args.force:
+                load_lock(root)
             if not args.baseline_dir or not args.repo or not args.sub:
                 raise UsageError("init requires --baseline-dir, --repo and at least one --sub")
             try:
@@ -5036,13 +4675,6 @@ def main(argv=None) -> int:
                 source.close()
 
         lock = load_lock(root)
-        writes = args.op in {
-            "pull", "update-lock", "classify", "judge", "forget", "fork", "track", "ignore",
-        } or (args.op == "gc" and args.apply) or (
-            args.op == "compose" and not args.check
-        ) or (args.op == "sub" and bool(args.sub or args.unset))
-        if writes:
-            require_v2_lock(lock)
         layers = resolve_layers_v2(lock, args.layers)
         if args.op == "paths":
             return v2_paths(lock, args.status, args.verdict, args.json, args.unshipped, root)
@@ -5075,14 +4707,12 @@ def main(argv=None) -> int:
         source = None
         try:
             source = ensure_baseline(lock, root, args.baseline_dir)
-            # An old lock migrates before any reader sees it: its legacy `hash` rows derive their
-            # `base`, or record `base: null` (state `base-unknown`) when none can be derived.
-            migrate_lock(lock, source, root)
+            settle_lock(lock, source, root)
             if args.op == "check":
                 return v2_check(root, lock, source, args.json, layers, args.strict)
             if args.op == "diff":
                 entry = lock.get("files", {}).get(args.relpaths[0])
-                if entry is not None and not in_profile(entry, layers, legacy_v1=lock.get("schema") != 2):
+                if entry is not None and not in_profile(entry, layers):
                     print(f"skip (outside profile): {args.relpaths[0]}")
                     return 1
                 cmd_diff(root, lock, source, args.relpaths[0], layers)
@@ -5091,8 +4721,6 @@ def main(argv=None) -> int:
                 return v2_pull(root, source, args.relpaths, layers, args.force)
             if args.op == "never-ship":
                 return v2_never_ship(root, args.relpaths, source)
-            if args.op == "migrate":
-                return v2_migrate(root, source, resolve_layers_v2({}, args.layers), args.abbrev)
             if args.op == "triage":
                 return v2_triage(root, lock, source, args.batch, args.json, args.baseline_dir)
             if args.op == "fork":

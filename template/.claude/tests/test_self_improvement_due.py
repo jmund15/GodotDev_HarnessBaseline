@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Re-runnable proof for tools/self_improvement_due.py: the SessionStart line that says `/autolearn` is due.
 
-Builds a fixture `.claude`-shaped tree with planted `review-by` and evidence markers, runs the tool as a
+Builds a fixture `.claude`-shaped tree with planted `review-by` markers, runs the tool as a
 subprocess and asserts on stdout and the exit code. The tool reads no archive, stamp or candidates file, so an
 empty root is the control case.
 
     python3 .claude/tests/test_self_improvement_due.py
 """
 import datetime
-import importlib.util
 import json
 import os
 import re
@@ -50,9 +49,9 @@ def empty_root_cases():
         check("an empty root prints no line and exits 0", proc.returncode == 0 and proc.stdout.strip() == "",
               repr(proc.stdout))
         proc = run(base)
-        check("report mode exits 0 and reads reviews and evidence as live",
+        check("report mode exits 0 and reads reviews as live",
               proc.returncode == 0 and re.search(r"^reviews:\s+live", proc.stdout, re.M)
-              and re.search(r"^evidence:\s+live", proc.stdout, re.M), proc.stdout)
+              and "evidence" not in proc.stdout, proc.stdout)
         check("no report row names a retired command or stamp", "eval_dashboard" not in proc.stdout
               and "candidates" not in proc.stdout, proc.stdout)
         bad = subprocess.run([sys.executable, TOOL, "--stamp"], capture_output=True, text=True)
@@ -83,58 +82,11 @@ def review_cases():
               proc.stdout)
 
 
-def evidence_cases():
-    """Evidence markers add a due reason naming /autolearn; a raising scan is due with its error."""
-    marker = "<!-- basis: thin; reverses-if: the planted observation; review-when: %s -->\n"
-    with tempfile.TemporaryDirectory() as base:
-        escapes = os.path.join(base, "escape.jsonl")
-        write_text(escapes, json.dumps({"id": "e1", "ts": "2026-06-01T00:00:00Z", "paths": ["Jmodot"]}) + "\n")
-        env = dict(os.environ, HARNESS_ESCAPE_LOG=escapes)
-        rule = os.path.join(base, "commands", "rule.md")
-
-        def line():
-            return run(base, "--line", env=env).stdout.strip()
-
-        write_text(rule, "Step.\n\n" + marker % "escape path:Jmodot since:2026-01-01 >= 2")
-        check("a live marker leaves the line empty", line() == "", repr(line()))
-        write_text(rule, "Step.\n\n" + marker % "escape path:Jmodot since:2026-01-01 >= 1")
-        got = line()
-        check("one fired marker makes the line name it and /autolearn",
-              "1 evidence markers fired, 0 malformed (run /autolearn)" in got, repr(got))
-        write_text(rule, "Step.\n\n" + marker % "escape path:Jmodot >= 1")
-        got = line()
-        check("one malformed marker makes the line name it",
-              "0 evidence markers fired, 1 malformed (run /autolearn)" in got, repr(got))
-        os.remove(rule)
-        check("no marker leaves the line empty", line() == "", repr(line()))
-
-        spec = importlib.util.spec_from_file_location("self_improvement_due_evidence_probe", TOOL)
-        tool = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(tool)
-        import rule_retirement
-        real = rule_retirement.evidence_due
-
-        def boom(root):
-            raise RuntimeError("planted")
-
-        rule_retirement.evidence_due = boom
-        try:
-            due, reason = tool.markers_due(base)
-            got = tool.due_line(base, datetime.date.today())
-        finally:
-            rule_retirement.evidence_due = real
-        check("a raising scan is due with its error", due and "evidence scan failed" in reason
-              and "RuntimeError" in reason, reason)
-        check("the due line carries the failed scan and names /autolearn",
-              "evidence scan failed" in got and "(run /autolearn)" in got, got)
-
-
 def main():
     if not os.path.exists(TOOL):
         raise SystemExit("RED: %s does not exist" % TOOL)
     empty_root_cases()
     review_cases()
-    evidence_cases()
 
     print()
     if FAILURES:

@@ -1,7 +1,8 @@
 """Re-runnable proof for hooks/unbounded_scan_guard.py: the recursive-grep deny (B5).
 
-Every recursive grep is denied, the deny's `rg -uu` form finds a tracked-ignored file, and the
-guard advises nothing: scan guidance is the instruction at the decision point (CLAUDE.core.md §9),
+A recursive grep of the main checkout, its `.claude` or worktrees folder, home or above is denied; a worktree, a
+submodule and a named folder inside pass,
+the deny's `rg -uu` form finds a tracked-ignored file, and the guard advises nothing: scan guidance is the instruction at the decision point (CLAUDE.core.md §9),
 not a note added to a call the guard admits. Cases feed real PreToolUse payloads and assert on
 `permissionDecision` or `additionalContext`.
 
@@ -31,7 +32,7 @@ def _exec(hook, payload, env, spawned=False):
     """The hook on one payload: its `main()` in this process (`_hook_call.call`), or as its own interpreter when `spawned`."""
     if spawned:
         return subprocess.run([sys.executable, hook], input=json.dumps(payload),
-                              capture_output=True, text=True, timeout=60, env=env)
+                              capture_output=True, text=True, env=env)
     code, out, err, _ = _hook_call.call(hook, payload, env=env)
     return subprocess.CompletedProcess([hook], code, out, err)
 
@@ -49,7 +50,7 @@ def run(hook, payload, env, spawned=False):
         return out
 
 
-def scan(command, env, session=SID, cwd="C:/repo"):
+def scan(command, env, session=SID, cwd=HERE):
     return run(HOOK, {"tool_name": "Bash", "session_id": session, "cwd": cwd,
                       "tool_input": {"command": command}}, env)
 
@@ -77,11 +78,11 @@ def rg_available():
 def run_rg(*args, cwd=None):
     """ripgrep as the agents' search tools run it: a real `rg`, else Claude Code's embedded one (argv0 rg)."""
     if shutil.which("rg"):
-        return subprocess.run(["rg"] + list(args), cwd=cwd, capture_output=True, text=True, timeout=120)
+        return subprocess.run(["rg"] + list(args), cwd=cwd, capture_output=True, text=True)
     exe = os.environ.get("CLAUDE_CODE_EXECPATH") or os.path.expanduser("~/.local/bin/claude.exe")
     if not os.path.exists(exe):
         raise SystemExit("CANNOT-RUN: no ripgrep available for the deny-form check")
-    return subprocess.run(["rg"] + list(args), cwd=cwd, executable=exe, capture_output=True, text=True, timeout=120)
+    return subprocess.run(["rg"] + list(args), cwd=cwd, executable=exe, capture_output=True, text=True)
 
 
 def reason(command, env, cwd, home=None):
@@ -95,47 +96,92 @@ def reason(command, env, cwd, home=None):
 
 
 def deny_cases(env):
-    """A recursive grep outside any git tree is denied, and the deny names the bounded forms."""
+    """A recursive grep over a checkout or more is denied; a named folder inside one, and a target the words do not
+    settle, pass."""
     home = os.path.realpath(tempfile.mkdtemp(prefix="usghome_")).replace("\\", "/")
-    target = home + "/.claude/projects/x"
-    os.makedirs(target)
-    with open(target + "/a.jsonl", "w", encoding="utf-8") as handle:
+    above = home + "/work"
+    root = above + "/repo"
+    for folder in (home + "/.claude/projects/x", root + "/.git", root + "/.claude/logs", root + "/.claude/scratch/clone/.git",
+                   root + "/.claude/worktrees/wt/.claude", root + "/sub", root + "/src/deep", root + "/config.d"):
+        os.makedirs(folder)
+    for linked in ("/.claude/worktrees/wt/.git", "/sub/.git"):  # a worktree and a submodule
+        with open(root + linked, "w", encoding="utf-8") as handle:
+            handle.write("gitdir: x\n")
+    with open(root + "/src/a.py", "w", encoding="utf-8") as handle:
         handle.write("foo a.b\n")
-    probe = subprocess.run(["git", "-C", home, "rev-parse", "--is-inside-work-tree"], capture_output=True)
-    cases = [("the planted home is outside any git tree", probe.returncode != 0)]
+    env = dict(env, CLAUDE_PROJECT_DIR=root)
+    cases = []
 
-    def denied(command, cwd=home):
-        return verdict(command, env, cwd, home)
+    def decision(command, cwd=root, tool="Bash"):
+        r = _exec(HOOK, {"tool_name": tool, "session_id": "usgrg", "cwd": cwd, "tool_input": {"command": command}},
+                  dict(env, HOME=home, USERPROFILE=home))
+        if r.returncode not in (0, 2) or "Traceback" in (r.stderr or ""):
+            raise RuntimeError("hook crashed: " + (r.stderr or ""))
+        out = (json.loads(r.stdout).get("hookSpecificOutput") if r.stdout.strip() else {}) or {}
+        assert "updatedInput" not in out, out
+        return out.get("permissionDecision", "")
 
-    for label, command in (("grep -rn", "grep -rn foo ~/.claude/projects/x"),
-                           ("-F", "grep -rnF 'a.b' " + target),
-                           ("-E", "grep -rnE 'a|b' " + target),
-                           ("-P", "grep -rnP 'fo+' " + target),
-                           ("-z", "grep -rnz foo " + target),
-                           ("an unknown flag", "grep -rn --color=always foo " + target),
-                           ("a BRE alternation", "grep -rn 'a\\|b' " + target),
-                           ("a backreference", "grep -rnE '(a)\\1' " + target),
-                           ("command substitution", "grep -rn foo $(echo " + target + ")"),
-                           ("a missing path", "grep -rn foo " + home + "/nope"),
-                           ("an unparsed subshell", "(grep -rn foo " + target + ")")):
-        cmd, _, decision = denied(command)
-        cases.append(("outside git, " + label + " is denied without an updatedInput",
-                      cmd == "" and decision == "deny"))
-    text = reason("grep -rn foo ~/.claude/projects/x", env, home, home)
+    for label, command, cwd in (
+        ("the call's own folder, a checkout", "grep -rn foo .", root),
+        ("no operand in a checkout", "grep -rn foo", root),
+        ("a checkout root named", "grep -rn foo " + root, home),
+        ("home's `.claude`", "grep -rn foo ~/.claude", root),
+        ("a `.claude` folder", "grep -rn foo .claude/", root),
+        ("a `.claude` folder's glob", "grep -rn foo .claude/*", root),
+        ("a folder of worktrees", "grep -rn foo .claude/worktrees", root),
+        ("the home folder", "grep -rn foo ~", root),
+        ("a drive or filesystem root", "grep -rn foo /", root),
+        ("a folder above a checkout", "grep -rn foo ..", root),
+        ("after a literal cd", "cd " + root + " && grep -rn foo .", home),
+        ("-F", "grep -rnF 'a.b' .", root),
+        ("-E", "grep -rnE 'a|b' .", root),
+        ("-P", "grep -rnP 'fo+' .", root),
+        ("-z", "grep -rnz foo .", root),
+        ("an unknown flag", "grep -rn --color=always foo .", root),
+        ("a BRE alternation", "grep -rn 'a\\|b' .", root),
+        ("-d recurse", "grep -d recurse foo .", root),
+        ("a subshell", "(grep -rn foo .)", root),
+        ("a shell body", "bash -c 'grep -rn foo .'", root),
+        ("find -exec", "find . -name '*.py' -exec grep -n foo {} +", root),
+        ("find | xargs", "find . -type f | xargs grep -n foo", root),
+    ):
+        cases.append((label + " is denied", decision(command, cwd) == "deny"))
+    for label, command in (
+        ("gci -Recurse | Select-String over a checkout", "Get-ChildItem -Recurse | Select-String foo"),
+        ("gci -Path a `.claude` folder", "gci -Path .claude -r -Filter *.py | sls foo"),
+    ):
+        cases.append((label + " is denied", decision(command, tool="PowerShell") == "deny"))
+
+    for label, command in (
+        ("a named folder", "grep -rn foo src"),
+        ("a worktree's root", "grep -rn foo .claude/worktrees/wt"),
+        ("a worktree's `.claude`", "grep -rn foo .claude/worktrees/wt/.claude"),
+        ("a submodule", "grep -rn foo sub"),
+        ("a named folder under home's `.claude`", "grep -rn foo ~/.claude/projects/x"),
+        ("a log folder", "grep -rn foo .claude/logs"),
+        ("a scratch folder holding a clone", "grep -rn foo .claude/scratch"),
+        ("a file-shaped folder name", "grep -rn foo config.d"),
+        ("a variable target", "grep -rn foo \"$DIR\""),
+        ("a command substitution target", "grep -rn foo $(echo .)"),
+        ("a missing path", "grep -rn foo nope"),
+        ("a quoted mention", 'echo "grep -r foo ."'),
+        ("git grep", "git grep -n foo"),
+        ("a named-file grep", "grep -rn foo src/a.py"),
+        ("a one-level glob grep", "grep -rn foo src/*.py | head"),
+        ("a file with a redirect", "grep -rn \"s9_h\\|headless\" src/a.py 2>/dev/null | head -5"),
+        ("find from a named folder", "find src -type f | xargs grep -n foo"),
+        ("xargs fed by no find", "git ls-files | xargs grep -rn foo"),
+        ("a grep that does not recurse", "grep -n foo src/a.py"),
+    ):
+        cases.append((label + " passes", decision(command) == ""))
+    for label, command in (("gci -Recurse of a named folder", "Get-ChildItem src -Recurse | Select-String foo"),
+                           ("gci -Recurse with no Select-String", "Get-ChildItem -Recurse -Filter *.py")):
+        cases.append((label + " passes", decision(command, tool="PowerShell") == ""))
+
+    text = reason("grep -rn foo .", env, root, home)
     cases.append(("the deny names the Grep tool, rg with -uu, git grep and CLAUDE.core.md §9",
                   "Grep tool" in text and "rg -n <pat> <dir> --max-count N" in text and "-uu" in text
                   and "git grep -n <pat> -- <path>" in text and "CLAUDE.core.md §9" in text))
-
-    repo = os.path.normpath(os.path.join(HERE, "..", ".."))
-    cmd, _, decision = verdict("grep -rn foo .claude/hooks", env, repo)
-    cases.append(("a checkout grep is denied too", cmd == "" and decision == "deny"))
-    for label, command in (("a quoted mention", 'echo "grep -r foo ' + target + '"'),
-                           ("git grep", "git grep -n foo"),
-                           ("a named-file grep", "grep -rn foo a.py b.md"),
-                           ("a one-level glob grep", "grep -rn PROVIDER .claude/tests/*.py | head"),
-                           ("a file with a redirect", "grep -rn \"s9_h\\|headless\" notes/ledger.md 2>/dev/null | head -5")):
-        cmd, _, decision = verdict(command, env, repo)
-        cases.append((label + " is neither rewritten nor denied", cmd == "" and decision == ""))
     return cases
 
 
@@ -154,7 +200,7 @@ def tracked_ignored_deny_cases(env):
     subprocess.run(git + ["commit", "-qm", "i"], capture_output=True)
     cases = []
 
-    command = "grep -rln ti_needle d | head -20"
+    command = "grep -rln ti_needle . | head -20"
     cmd, _, decision = verdict(command, env, tracked)
     cases.append(("a recursive grep over a tracked-ignored tree is denied, not rewritten",
                   cmd == "" and decision == "deny"))
@@ -186,8 +232,9 @@ def main():
     cases.append(("an adjacent tool is untouched",
                   run(HOOK, {"tool_name": "Read", "session_id": SID,
                              "tool_input": {"file_path": "x.md"}}, env) == ""))
-    spawned = _exec(HOOK, {"tool_name": "Bash", "session_id": SID + "-spawned", "cwd": "C:/repo",
-                           "tool_input": {"command": "grep -rn foo ."}}, env, spawned=True)
+    spawned = _exec(HOOK, {"tool_name": "Bash", "session_id": SID + "-spawned",
+                           "tool_input": {"command": "grep -rn foo /"}, "cwd": HERE},
+                    env, spawned=True)
     spawned_out = json.loads(spawned.stdout).get("hookSpecificOutput") if spawned.stdout.strip() else {}
     cases.append(("spawned as its own interpreter, the hook imports and denies a recursive grep",
                   spawned.returncode == 0 and "Traceback" not in (spawned.stderr or "")

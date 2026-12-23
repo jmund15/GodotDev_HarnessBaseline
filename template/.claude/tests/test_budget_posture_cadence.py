@@ -126,7 +126,7 @@ def sampler_cases(cases, home):
         proc.stdin.write(json.dumps({"session_id": "bpsrace%d" % i, "prompt": "go"}))
         proc.stdin.close()
     for proc in racers:
-        proc.wait(timeout=60)
+        proc.wait()
     cases.append(("two concurrent runs on one capture append one sample per window",
                   len(read_samples(samples)) == 6))
 
@@ -172,7 +172,7 @@ def hook_run(env, payload):
 
 def cli_run(env, argv):
     """The `--band` CLI, whose argv branch lives in the module's `__main__`: (exit code, stdout)."""
-    r = subprocess.run([sys.executable, HOOK] + argv, capture_output=True, text=True, env=env, timeout=60)
+    r = subprocess.run([sys.executable, HOOK] + argv, capture_output=True, text=True, env=env)
     return r.returncode, r.stdout or ""
 
 
@@ -214,7 +214,7 @@ def main():
          "print('Traceback (most recent call last):')"),
     ):
         try:
-            checked_run([sys.executable, "-c", source], capture_output=True, text=True, timeout=60)
+            checked_run([sys.executable, "-c", source], capture_output=True, text=True)
             rejected = False
         except RuntimeError:
             rejected = True
@@ -276,14 +276,9 @@ def main():
     cases.append(("99% used with 22 hours left reads Hot",
                   "7d Hot: 99% used, resets in 22h" in out))
     cli_rc, cli_out = cli_run(env, ["--band", "--pressure", "--five-hour", "--session", "bpc00006"])
-    parts = cli_out.strip().split("\t")
-    try:
-        ratio = float(parts[4])
-    except (IndexError, ValueError):
-        ratio = None
-    cases.append(("band CLI keeps four fields and appends weekly run-out for the native guard",
-                  cli_rc == 0 and len(parts) == 5 and parts[0] == "Hot"
-                  and ratio is not None and 0.065 <= ratio <= 0.070))
+    parts = cli_out.rstrip("\n").split("\t")
+    cases.append(("band CLI prints the four fields: band, 7d pressure and the 5h pair",
+                  cli_rc == 0 and len(parts) == 4 and parts[0] == "Hot"))
 
     with open(os.path.join(tmp, "cc-cachestat-bpc00007.json"), "w", encoding="utf-8") as fh:
         json.dump({"rate_limits": {"captured_at": now,
@@ -307,7 +302,7 @@ def main():
                   default_samples_size(home) == default_before))
 
     spawned = subprocess.run([sys.executable, HOOK], input=json.dumps({"session_id": "bpcspawn", "prompt": "x"}),
-                             capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
+                             capture_output=True, text=True, encoding="utf-8", env=env)
     cases.append(("the hook imports and exits 0 from its registered command",
                   spawned.returncode == 0 and "Traceback" not in spawned.stderr))
 

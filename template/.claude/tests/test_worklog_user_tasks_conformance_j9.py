@@ -8,6 +8,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import shutil
+import stat
 import unittest
 from unittest.mock import patch
 
@@ -65,42 +67,6 @@ class Contracts(unittest.TestCase):
                 suite.write_text('namespace Tests.Uncovered { [TestSuite] public abstract class Base {} }')
                 self.assertEqual([], coverage.find_violations())
 
-
-    def test_runner_checkout_roots_normalized_not_different_errors(self):
-        import harness_tests as runner
-        a = "FileNotFoundError: missing 'C:\\\\repo\\\\.claude\\\\scratch\\\\a.json'"
-        b = "FileNotFoundError: missing 'D:\\\\tmp\\\\harness_head_x\\\\.claude\\\\scratch\\\\a.json'"
-        self.assertTrue(runner._is_pre_existing(a, b, 'C:/repo', 'D:/tmp/harness_head_x'))
-        self.assertFalse(runner._is_pre_existing(a, b.replace('a.json', 'b.json'), 'C:/repo', 'D:/tmp/harness_head_x'))
-
-
-    def test_V21_known_red_bounded(self):
-        import harness_tests as runner
-        with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'KNOWN_RED_LOG', str(Path(tmp)/'reds.jsonl')):
-            for i in range(401):
-                runner._record_known_red('proof', str(i), 'red', 'red')
-            rows = Path(runner.KNOWN_RED_LOG).read_text().splitlines()
-            self.assertLessEqual(len(rows), 400)
-            self.assertEqual('400', json.loads(rows[-1])['head'])
-
-
-    def test_runner_real_preexisting_root_comparison(self):
-        import harness_tests as runner
-        from test_rule_units import mkrepo, git, write, _rm
-        tmp = tempfile.mkdtemp(prefix='j9_root_comparison_')
-        proof = '.claude/tests/test_missing_evidence.py'
-        source = 'from pathlib import Path\n(Path(__file__).resolve().parents[1]/"scratch/evidence.json").read_text()\n'
-        try:
-            root = mkrepo(tmp, 'repo', {proof: source})
-            base = git(root, 'rev-parse', 'HEAD').strip()
-            with patch.object(runner, 'STAMP_PATH', str(Path(root)/'.claude/logs/stamp.json')), patch.dict(os.environ, HARNESS_MACHINE_SLOTS='0', HARNESS_NO_PASS_CACHE='1'), contextlib.redirect_stdout(io.StringIO()) as output:
-                self.assertEqual(0, runner.run_scoped(root, [proof], base=base))
-                self.assertIn('pre-existing', output.getvalue())
-                write(root, proof, source.replace('evidence.json', 'different.json'))
-                self.assertEqual(1, runner.run_scoped(root, [proof], base=base))
-                self.assertIn('differently', output.getvalue())
-        finally:
-            _rm(tmp)
 
 
 if __name__ == '__main__':

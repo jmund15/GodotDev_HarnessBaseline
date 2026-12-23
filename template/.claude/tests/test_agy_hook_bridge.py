@@ -53,7 +53,7 @@ def spawn(event, payload):
                   "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); m.SETTINGS = sys.argv[2]; "
                   "sys.argv = [sys.argv[1], sys.argv[3]]; m.main()")
         argv = [sys.executable, "-c", loader, BRIDGE, bridge.SETTINGS, event]
-    return subprocess.run(argv, input=json.dumps(payload), capture_output=True, text=True, timeout=120)
+    return subprocess.run(argv, input=json.dumps(payload), capture_output=True, text=True)
 
 
 # The guard protects the checkout holding the bridge even when the consumer was bootstrapped under system temp. In a
@@ -123,7 +123,7 @@ def plant(body, timeout=None):
     path = os.path.join(TMP, f"hook_{len(os.listdir(TMP))}.py")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("import json, sys, time\npayload = json.load(sys.stdin)\n" + body)
-    bridge._registered = lambda tool, event="PreToolUse": [(f'python3 "{path}"', timeout or 10)]
+    bridge._registered = lambda tool, event="PreToolUse": [(["python3", str(path)], timeout or 10)]
     return path
 
 
@@ -153,7 +153,7 @@ check("a post hook's advisory reaches the next invocation", "after the read" in 
 
 # SessionStart and Stop. agy's contracts (its bundled hooks doc, 1.5.14): SessionStart takes the common fields and
 # returns injectSteps; Stop takes continuationActive and returns {"decision": "continue", "reason"} to keep going.
-starts = [os.path.basename(c.split('"')[1]) for c, _ in REGISTERED("startup", "SessionStart")]
+starts = [os.path.basename(c[1]) for c, _ in REGISTERED("startup", "SessionStart")]
 check("a fresh agy conversation runs the startup SessionStart hooks, not the compact ones",
       "session_context_loader.py" in starts and "compact_directive_anchor.py" not in starts, starts)
 plant("assert payload['hook_event_name'] == 'SessionStart' and payload['source'] == 'startup'\n"

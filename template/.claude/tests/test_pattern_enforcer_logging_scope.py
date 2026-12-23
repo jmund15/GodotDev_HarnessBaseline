@@ -37,7 +37,7 @@ class LoggingScopeTests(unittest.TestCase):
             payload = {"tool_name": tool, "tool_input": {"file_path": "C:/repo/Spells/Probe.cs",
                        field: content, "old_string": "x"}}
             result = subprocess.run([sys.executable, pe.__file__], input=json.dumps(payload),
-                                    capture_output=True, text=True, timeout=60)
+                                    capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn("Traceback", result.stderr)
             out = json.loads(result.stdout)["hookSpecificOutput"]

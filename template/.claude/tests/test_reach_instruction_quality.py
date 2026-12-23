@@ -75,7 +75,7 @@ OLD_BRANCHES = (
     (".claude/CLAUDE.md", None),
     (".claude/guards/common.md", None),
     (".claude/agents/x.md", None),
-    (".claude/hooks/reach_observer.py", None),          # harness code: is_harness_file admits no hook
+    (".claude/hooks/reach_carry.py", None),          # harness code: is_harness_file admits no hook
     (".claude/skills/project_subsystems/adaptation.json", None),
     (".claude/workflows/dispatch.js", None),
     ("Spells/Fire/FireSpell.cs", None),
@@ -112,7 +112,7 @@ class Tree:
         `main()` runs in this process (`_hook_call.call`); `spawned` starts it as a command."""
         if spawned:
             done = subprocess.run([sys.executable, os.path.join(HOOKS, script)], env=self.env(), input=json.dumps(payload),
-                                  capture_output=True, text=True, timeout=60, encoding="utf-8")
+                                  capture_output=True, text=True, encoding="utf-8")
         else:
             code, out, err, _ = _hook_call.call(os.path.join(HOOKS, script), payload, env=self.env())
             done = subprocess.CompletedProcess([script], code, out, err)
@@ -130,13 +130,6 @@ class Tree:
                                    spawned=spawned)
         assert code == 0, err
         return text
-
-    def log_rows(self):
-        path = os.path.join(self.hook_state, "reach_log.jsonl")
-        if not os.path.exists(path):
-            return []
-        with open(path, encoding="utf-8") as fh:
-            return [json.loads(line) for line in fh if line.strip()]
 
     def transcript_after_compaction(self):
         """The client's rows after a compaction (`_reach_plant.Plant.transcript_after_compaction`), the boundary a
@@ -217,10 +210,10 @@ def test_the_units_one_read_delivers_together_fit_one_value():
     when a whole value can hold it; only a unit wider than `HOOK_TEXT_CAP` is dropped and reaches no reader."""
     from pathlib import Path
     from _hook_parts import HOOK_TEXT_CAP
-    import load_census
+    from _reach_plant import project_paths
     reach, decls = _reach(), list(_declared().values())
     worst = (0, "")
-    for rel in load_census._project_paths(Path(REPO)):
+    for rel in project_paths(REPO):
         held = [d for d in decls if reach._holds(d, "path", {rel})
                 and (d.cls != "edit" or d is reach.class_reference(decls, rel))]
         total = sum(len(reach._unit(REPO, d).text) + len(reach.CONTEXT_SEP) for d in held)
@@ -254,7 +247,7 @@ def test_a_skill_call_injects_the_principles_unit_whole_and_records_it():
     assert _hook_state.doc_in_context(tree.sid, PRINCIPLES, "", REPO)
 
 
-def test_a_compaction_then_a_harness_edit_finds_the_companion_re_injected_and_logs_in_context():
+def test_a_compaction_then_a_harness_edit_finds_the_companion_re_injected():
     tree = Tree()
     tree.run("skill_load_marker.py", tree.payload("Skill", {"skill": "instruction_quality"}))
     start = {"hook_event_name": "SessionStart", "source": "compact", "session_id": tree.sid, "cwd": tree.root}
@@ -265,15 +258,14 @@ def test_a_compaction_then_a_harness_edit_finds_the_companion_re_injected_and_lo
                         transcript_path=tree.transcript_after_compaction())
     code, text, err = tree.run("pre_edit_dispatch.py", edit)
     assert code == 0 and not text.startswith("DENY"), (text[:300], err)
-    rows = [row for row in tree.log_rows() if row["family"] == "harness-edit"]
-    assert len(rows) == 1 and rows[0]["units"] == [{"path": PRINCIPLES, "in_context": True, "keys": [["companion", "instruction_quality"]]}], rows
+    assert _head(PRINCIPLES) not in text, "the window holds the companion, so the edit carries no second copy"
 
 
 # --- the class references by path ----------------------------------------------------------------------------------
 
 def test_a_read_of_a_hook_file_injects_hooks_md_once_per_window_and_again_after_a_compaction():
     tree = Tree()
-    first = tree.read(".claude/hooks/reach_observer.py")
+    first = tree.read(".claude/hooks/reach_carry.py")
     assert _head(HOOKS_MD) in first and _body(HOOKS_MD).splitlines()[-1] in first, first[:300]
     assert _head(HOOKS_MD) not in tree.read(".claude/hooks/_reach.py"), "a window holds the unit once"
     tree.use()
@@ -284,8 +276,8 @@ def test_a_read_of_a_hook_file_injects_hooks_md_once_per_window_and_again_after_
 
 def test_a_subagent_read_needs_its_own_class_delivery():
     tree = Tree()
-    assert _head(HOOKS_MD) in tree.read(".claude/hooks/reach_observer.py")
-    assert _head(HOOKS_MD) in tree.read(".claude/hooks/reach_observer.py", agent_id="agent-rrs5")
+    assert _head(HOOKS_MD) in tree.read(".claude/hooks/reach_carry.py")
+    assert _head(HOOKS_MD) in tree.read(".claude/hooks/reach_carry.py", agent_id="agent-rrs5")
 
 
 def test_each_class_reference_reaches_a_read_of_its_class_and_only_its_class():
@@ -357,7 +349,7 @@ def test_the_unmapped_deny_and_notice_name_every_class_file_with_its_range_and_d
                       for name, sections in OLD_CLASSES)
     old = "Read in full each `skills/instruction_quality/reference/` file your edit's content matches: " + named
     assert hook.read_class_files(unmapped) == old, hook.read_class_files(unmapped)
-    assert old in hook.deny_text(unmapped) and old in hook.build_reminder(unmapped)
+    assert old in hook.deny_text(unmapped)
     assert ("read `skills/instruction_quality/reference/` (%s)" % ", ".join(n for n, _ in OLD_CLASSES)
             in hook.advance_notice(unmapped)), hook.advance_notice(unmapped)
 

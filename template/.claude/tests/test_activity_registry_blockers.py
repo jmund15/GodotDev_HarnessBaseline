@@ -75,7 +75,7 @@ def main():
                   and reg.parse_ts("x") is None and reg.parse_ts(None) is None))
 
     r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, %r); import activity_registry" % HOOKS],
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, text=True)
     cases.append(("importing it cold prints nothing and exits 0", r.returncode == 0 and not r.stdout and not r.stderr))
 
     failures = [label for label, ok in cases if not ok]

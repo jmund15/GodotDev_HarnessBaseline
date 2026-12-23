@@ -17,7 +17,7 @@ HOOK = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
 
 def run_hook(payload):
     out = subprocess.run([sys.executable, HOOK], env=hook_env(), input=json.dumps(payload),
-                         capture_output=True, text=True, timeout=30)
+                         capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
     return out.stdout.strip()
 

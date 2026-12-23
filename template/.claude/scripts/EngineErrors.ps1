@@ -34,7 +34,9 @@ function Get-EngineErrorProfile {
     param([Parameter(Mandatory)] [string] $RunDir)
     $all = @{}
     $total = 0
-    foreach ($f in @(Get-ChildItem -LiteralPath $RunDir -Recurse -Filter 'godot_test.log' -File -ErrorAction SilentlyContinue)) {
+    $logs = @(Get-ChildItem -LiteralPath $RunDir -Recurse -Filter 'godot_test.log' -File -ErrorAction SilentlyContinue)
+    if ($logs.Count -eq 0) { throw "no godot_test.log under $RunDir" }   # a zero count here would read as a clean engine
+    foreach ($f in $logs) {
         foreach ($line in [System.IO.File]::ReadLines($f.FullName)) {
             if ($line.Length -lt 6 -or $line[0] -notin 'E', 'S', 'U') { continue }
             if ($line -notmatch $script:EngineErrorLine) { continue }

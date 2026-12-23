@@ -69,7 +69,7 @@ def write_cs(repo, rel, text):
 
 
 def run_hook(hook_path):
-    r = subprocess.run([sys.executable, hook_path], capture_output=True, text=True, timeout=30)
+    r = subprocess.run([sys.executable, hook_path], capture_output=True, text=True)
     return r.stdout.strip(), r.stderr.strip(), r.returncode
 
 

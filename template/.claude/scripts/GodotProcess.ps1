@@ -201,11 +201,16 @@ function Start-IsolatedNativeProcess {
 function Resolve-TestRepo {
     param([string] $Repo = '', [Parameter(Mandatory)] [string] $ScriptsRoot)
     if ($Repo) { return (Resolve-Path -LiteralPath $Repo -ErrorAction Stop).Path }
+    $own = (Get-Item -LiteralPath $ScriptsRoot).Parent.Parent.FullName
     $root = & git -C (Get-Location).Path rev-parse --show-toplevel 2>$null
     if ($LASTEXITCODE -eq 0 -and $root -and (Test-Path -LiteralPath (Join-Path ([string] $root) 'project.godot'))) {
-        return [IO.Path]::GetFullPath([string] $root)
+        $root = [IO.Path]::GetFullPath([string] $root)
+        # A worktree sits under the main checkout: its script called from there proves the worktree, never main.
+        if (-not $own.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+            return $root
+        }
     }
-    (Get-Item -LiteralPath $ScriptsRoot).Parent.Parent.FullName
+    $own
 }
 
 # A project that pins a runner build able to skip the held recompile declares it in a `*.pin.ps1` beside this
@@ -221,11 +226,25 @@ if ($script:GatePinFiles.Count -gt 0) {
     }
 }
 
-# A locked desktop slows a windowed engine sharply; the lock screen is a LogonUI.exe in this session.
+# The lock screen is a LogonUI.exe in this session.
 function Test-InteractiveSessionLocked {
     try {
         $sid = (Get-Process -Id $PID).SessionId
         return (@(Get-Process -Name LogonUI -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sid }).Count -gt 0)
+    } catch { return $false }
+}
+
+# Idle sleep suspends a run, whose wall-clock caps then read the gap as a hang. The request belongs to this process's
+# main thread and ends with the process: the screen still turns off and locks, and a lid close or the power button still
+# sleeps the machine. True when Windows took the request.
+function Enter-KeepAwake {
+    if ((Get-HostPlatform) -ne 'windows') { return $false }
+    try {
+        if (-not ('HarnessPower' -as [type])) {
+            Add-Type -TypeDefinition 'public static class HarnessPower { [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags); }'
+        }
+        # ES_CONTINUOUS (0x80000000) | ES_SYSTEM_REQUIRED (0x1)
+        return ([HarnessPower]::SetThreadExecutionState([uint32] 2147483649) -ne 0)
     } catch { return $false }
 }
 
@@ -273,10 +292,16 @@ $script:SuiteProgressCeilingFactor = 3
 # -Clock is any object whose ElapsedMilliseconds starts at 0 for this attempt (a fresh Stopwatch when omitted); a proof
 # passes one its planted process advances in WaitForExit, so every bound decides on the case's own time.
 $script:SuiteStallMs = 300000
+# -GameCrashed is a script block answering whether the run's Godot died of a crash (Test-GameCrashed): the test host does
+# not notice and polls the dead pipe until the stall bound. A game that crashes while quitting has already handed over its
+# results, so the runner first gets this long to end by itself.
+# basis: a healthy runner ended 1.7 s after its last result (Integration_B4, 2026-12-22), margin 10x.
+$script:GameCrashGraceMs = 20000
 function Wait-SuiteAttempt {
     param($Process, [int] $TimeoutMs, [string] $GodotLog, [string] $WrapperLog = '', [switch] $NoGodotRuntime,
           [int] $BootTimeoutMs = $script:SuiteBootTimeoutMs, [int] $PollMs = 500,
-          [int] $StallMs = $script:SuiteStallMs, [scriptblock] $SilenceBudget = $null, $Clock = $null)
+          [int] $StallMs = $script:SuiteStallMs, [scriptblock] $SilenceBudget = $null, $Clock = $null,
+          [scriptblock] $GameCrashed = $null, [int] $CrashGraceMs = $script:GameCrashGraceMs)
     if ($null -eq $Clock) { $Clock = [Diagnostics.Stopwatch]::StartNew() }
     $bootAt = -1L
     $connected = $false
@@ -285,6 +310,7 @@ function Wait-SuiteAttempt {
     $grewAt = 0L
     $ceilingMs = [long] $TimeoutMs * $script:SuiteProgressCeilingFactor
     $budgetMs = -1L
+    $crashAt = -1L
     while ($true) {
         # The progress file is the Godot log once it exists; before that, and for -NoGodotRuntime, the wrapper's log.
         $progress = if (-not $NoGodotRuntime -and $GodotLog -and [IO.File]::Exists($GodotLog)) { $GodotLog } else { $WrapperLog }
@@ -306,6 +332,8 @@ function Wait-SuiteAttempt {
         if ($elapsed -ge $limit) { return 'cap-hang' }
         $remaining = [math]::Min($limit, $stallAt) - $elapsed
         if ($Process.WaitForExit([int][math]::Min($PollMs, $remaining))) { return 'exited' }
+        if ($GameCrashed -and $crashAt -lt 0 -and (& $GameCrashed)) { $crashAt = $Clock.ElapsedMilliseconds }
+        if ($crashAt -ge 0 -and $Clock.ElapsedMilliseconds - $crashAt -ge $CrashGraceMs) { return 'game-crashed' }
         if (-not $NoGodotRuntime -and -not $connected -and (Test-Path -LiteralPath $GodotLog)) {
             if ($bootAt -lt 0) { $bootAt = $Clock.ElapsedMilliseconds }
             $connected = [bool](Select-String -LiteralPath $GodotLog -SimpleMatch 'Waiting for client connecting' -Quiet -ErrorAction SilentlyContinue)
@@ -402,6 +430,26 @@ function Test-NativeCrashExit {
     param([int] $ExitCode, [string] $Platform = (Get-HostPlatform))
     if ($Platform -eq 'windows') { return $ExitCode -eq -1073741795 }
     $ExitCode -eq 132
+}
+
+# True once a Godot started under $RootPid has died of a crash. Call it on every poll with the same $Seen table: an exit
+# code can be read only through a handle taken while the process lived. Windows reports a crash as the exception's own code,
+# a negative number below the -1 a kill leaves. Linux gives no exit code for another process's child, so there it stays false.
+function Test-GameCrashed {
+    param([Parameter(Mandatory)] [int] $RootPid, [Parameter(Mandatory)] [hashtable] $Seen)
+    foreach ($game in @(Get-Process -Name 'Godot*' -ErrorAction SilentlyContinue)) {
+        if ($Seen.ContainsKey($game.Id)) { continue }
+        $map = Get-ProcSnapshot
+        $proc = $map[[int] $game.Id]
+        if (-not $proc) { continue }
+        $ours = Test-ChainReachesPid -Proc $proc -Map $map -RootPid $RootPid -MaxHops 8
+        try { if ($ours) { $null = $game.Handle } } catch { $ours = $false }
+        $Seen[$game.Id] = if ($ours) { $game } else { $null }
+    }
+    foreach ($game in @($Seen.Values)) {
+        try { if ($game -and $game.HasExited -and $game.ExitCode -lt -1) { return $true } } catch { }
+    }
+    return $false
 }
 
 $script:ClockTicksPerSecond = 0

@@ -37,7 +37,7 @@ for raw, want in [
     ("claude-opus-5-5[1m]", "claude-opus-5-5"),   # own row, context suffix stripped
     ("claude-opus-5-9", "claude-opus-5"),         # an unregistered longer id reads its prefix row
     ("claude-opus-5", "claude-opus-5"),
-    ("opus", "claude-opus-5-6"),                  # the bare alias names the current version
+    ("opus", mr.resolve("opus", live)["id"]),     # the bare alias names the current version
     ("CLAUDE-FABLE-5-1", "claude-fable-5-1"),     # case
     ("gpt-5.6-sol[1m]", "gpt-5.6-sol"),
     ("mythos-x", None),                           # unknown family: no row
@@ -51,7 +51,7 @@ for raw, want in [
 # ---- rail tier: registry data, detailed whenever the data is absent ----
 for raw, want in [
     ("claude-opus-5-5[1m]", "condensed"),
-    ("claude-fable-5-1", "minimal"),
+    ("claude-fable-5-1", "condensed"),
     ("sonnet", "detailed"),
     ("claude-haiku-4-5-20251001", "detailed"),
     ("gpt-5.6-sol[1m]", "detailed"),              # measured capability is not rail adherence
@@ -100,8 +100,9 @@ def row(data, alias):
     return next(m for m in data["models"] if m["alias"] == alias)
 
 
-rejects(lambda d: row(d, "opus").__setitem__("railTier", "opus"), "railTier outside detailed|condensed|minimal is rejected")
+rejects(lambda d: row(d, "opus").__setitem__("railTier", "opus"), "railTier outside detailed|condensed is rejected")
 rejects(lambda d: row(d, "opus").__setitem__("railTier", "terse"), "a retired railTier name is rejected")
+rejects(lambda d: row(d, "opus").__setitem__("railTier", "minimal"), "the cut minimal tier is rejected")
 rejects(lambda d: row(d, "fable").__setitem__("driverNotes", [{"text": "x"}]), "a model note without evidenceRef is rejected")
 rejects(lambda d: row(d, "fable").__setitem__("driverNotes", [{"text": " ", "evidenceRef": "e"}]), "a blank model note is rejected")
 rejects(lambda d: d["transports"]["codex"].__setitem__("driverNotes", "x"), "a transport driverNotes that is not a list is rejected")
@@ -140,7 +141,7 @@ def shorter(tier, comment):
     return mutate
 
 
-for _tier in ("condensed", "minimal"):
+for _tier in ("condensed",):
     validates(shorter(_tier, "Basis: a measured run. Revert to detailed when a job breaks a rule the shorter rail omits."),
               "a %s row with its _railTierComment validates clean" % _tier)
     for _missing in (None, "", "   "):
@@ -169,17 +170,15 @@ for raw, want in [
     got = mr.context_suffix(raw, live)
     check("context_suffix(%r) -> %r" % (raw, want), got == want, "got %r" % got)
 check("context_suffix on an unreadable registry -> no suffix", mr.context_suffix("claude-sonnet-5-5", {"models": "broken"}) == "")
-sonnet56 = row(live, "sonnet")
-check("the current sonnet row declares contextSuffix [1m]", sonnet56.get("contextSuffix") == "[1m]", sonnet56.get("contextSuffix"))
-comment = str(sonnet56.get("_contextSuffixComment") or "")
-check("its _contextSuffixComment names the evidence run and the retire condition",
-      "wf_4fe964ac-937" in comment and "delete" in comment and "200k" in comment, comment)
-check("only the Sonnet 5.5 and 5.6 rows declare contextSuffix",
-      [m["id"] for m in live["models"] if "contextSuffix" in m] == ["claude-sonnet-5-6", "claude-sonnet-5-5"],
-      [m["id"] for m in live["models"] if "contextSuffix" in m])
+sonnet = row(live, "sonnet")
+check("the current sonnet row declares contextSuffix [1m]", sonnet.get("contextSuffix") == "[1m]", sonnet.get("contextSuffix"))
+comment = str(sonnet.get("_contextSuffixComment") or "")
+check("its _contextSuffixComment says why the row declares it", bool(comment.strip()), comment)
+declaring = [m for m in live["models"] if "contextSuffix" in m]
+check("only host Sonnet rows declare contextSuffix",
+      {(m["transport"], m["family"]) for m in declaring} == {("anthropic", "sonnet")}, [m["id"] for m in declaring])
 check("context_suffix_names maps id and alias of a declaring row, restricted to a transport",
-      mr.context_suffix_names(live, "anthropic") == {
-          "claude-sonnet-5-6": "[1m]", "sonnet": "[1m]", "claude-sonnet-5-5": "[1m]", "sonnet55": "[1m]"}
+      mr.context_suffix_names(live, "anthropic") == {name: "[1m]" for m in declaring for name in (m["id"], m["alias"])}
       and mr.context_suffix_names(live, "codex") == {}, mr.context_suffix_names(live, "anthropic"))
 
 try:

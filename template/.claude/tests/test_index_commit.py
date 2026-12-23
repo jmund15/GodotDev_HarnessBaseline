@@ -81,7 +81,7 @@ def git_env(home):
 
 def git(root, args, env, check_rc=True, **kw):
     proc = subprocess.run(["git"] + args, cwd=str(root), env=env, capture_output=True,
-                          encoding="utf-8", timeout=120, **kw)
+                          encoding="utf-8", **kw)
     if check_rc and proc.returncode != 0:
         raise AssertionError("git %s failed: %s%s" % (args, proc.stdout, proc.stderr))
     return proc
@@ -123,8 +123,7 @@ def tool_cli(root, env, args, extra_env=None):
     if extra_env:
         run_env.update(extra_env)
     return subprocess.run([sys.executable, str(root / ".claude" / "tools" / "index_commit.py")] + args,
-                          cwd=str(root), env=run_env, capture_output=True, encoding="utf-8",
-                          timeout=180)
+                          cwd=str(root), env=run_env, capture_output=True, encoding="utf-8")
 
 
 def idx_env(env, root, name):
@@ -155,8 +154,7 @@ def names(root, env, cached):
 
 def commit_index(root, env, name, message):
     return subprocess.run(["git", "commit", "-q", "-m", message], cwd=str(root),
-                          env=idx_env(env, root, name), capture_output=True, encoding="utf-8",
-                          timeout=120)
+                          env=idx_env(env, root, name), capture_output=True, encoding="utf-8")
 
 
 def case_new_gitignored_file(tmp):
@@ -421,7 +419,7 @@ def case_seeded_from_recorded_base(tmp):
     (root / "keep_a.py").write_text("mine\n", encoding="utf-8", newline="\n")
     run_env = dict(env)
     proc = subprocess.run([sys.executable, "-c", RACE_DRIVER], cwd=str(root), env=run_env,
-                          capture_output=True, encoding="utf-8", timeout=180)
+                          capture_output=True, encoding="utf-8")
     check("race scene: stage exits 0", proc.returncode == 0, proc.stdout + proc.stderr)
     if proc.returncode != 0:
         return
@@ -705,7 +703,7 @@ def case_resync_transaction(tmp):
         if mode == 'timeout':
             lock.write_bytes(b'peer-owned lock')
         proc = subprocess.run([sys.executable, '-c', RESYNC_DRIVER, mode], cwd=root, env=env,
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True)
         detail = proc.stdout + proc.stderr
         if mode == 'peer':
             check('peer add at old boundary fails with Git index.lock error',

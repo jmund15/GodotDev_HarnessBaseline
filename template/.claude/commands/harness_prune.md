@@ -1,5 +1,5 @@
 ---
-description: Prune or archive stale plans, worktrees, scratch and project artifacts, and rule mechanism-census items
+description: Prune or archive stale plans, worktrees, scratch and project artifacts
 disable-model-invocation: false
 ---
 
@@ -9,11 +9,11 @@ Sibling of `worktree_prune.md`'s classify-report-recommend shape, with automatic
 
 ## Argument
 
-`/harness_prune` — classify all live plans, then run the Worktrees, Scratch, project and Census steps. `/harness_prune <name>` — classify one plan and skip those steps; no file at `.claude/plans/<name>` → report `No plan named <name> in .claude/plans/.` and stop without changes.
+`/harness_prune` — classify all live plans, then run the Worktrees, Scratch and project steps. `/harness_prune <name>` — classify one plan and skip those steps; no file at `.claude/plans/<name>` → report `No plan named <name> in .claude/plans/.` and stop without changes.
 
 ## Scope
 
-Surfaces: `.claude/plans/*.md` (top-level, excludes `archive/`), the top-level entries of `.claude/scratch/` (the Scratch step) and the surfaces each project step names (step 6). Each surface has a proactive owner that archives at the moment its lifecycle ends (`/session_end` for plans; a project step's own commands for its files); this command is the retroactive sweep for what they missed. The Census step rules the mechanisms the monthly census shows changed since their last ruling. Composes `/worktree_prune` for `.claude/worktrees/` as a sub-step — that file is baseline-tracked verbatim and is invoked unchanged, never reimplemented inline. `.claude/reference/` is out of scope.
+Surfaces: `.claude/plans/*.md` (top-level, excludes `archive/`), the top-level entries of `.claude/scratch/` (the Scratch step) and the surfaces each project step names (step 6). Each surface has a proactive owner that archives at the moment its lifecycle ends (`/session_end` for plans; a project step's own commands for its files); this command is the retroactive sweep for what they missed. Composes `/worktree_prune` for `.claude/worktrees/` as a sub-step — that file is baseline-tracked verbatim and is invoked unchanged, never reimplemented inline. `.claude/reference/` is out of scope.
 
 ## Procedure
 
@@ -80,14 +80,9 @@ Before step 1, run `python3 .claude/tools/scratch_prune.py trim`: it deletes old
 
 A project adds a sweep of its own surfaces as a `.claude/commands/reference/prune_project_<name>.md` file. Follow each one present, in name order, and write the report section it names. With none: write `### Project steps` as `None.` and continue.
 
-### 7. Census rulings
+### 7. Write and report
 
-Run after the project steps. Follow [`reference/harness_prune_census.md`](reference/harness_prune_census.md), then write the
-report's `### Census` section from its outcome.
-
-### 8. Write and report
-
-Write the complete report to `.claude/scratch/harness_prune_<sid8>.md`, using the current session id. A `/worktree_prune`, Scratch, project-step or Census failure still writes every heading, records the exact failure under its heading, and makes the phase blocked rather than completed.
+Write the complete report to `.claude/scratch/harness_prune_<sid8>.md`, using the current session id. A `/worktree_prune`, Scratch or project-step failure still writes every heading, records the exact failure under its heading, and makes the phase blocked rather than completed.
 
 ```markdown
 ## /harness_prune — <date>
@@ -113,13 +108,9 @@ KEEP-GIT (owner decides): <entry> — <bytes>, <age>, <gitWork> ...
 <or the step's exact failure>
 
 <each project step's section, or `### Project steps` with `None.`>
-
-### Census
-Ruled N items (fix N, cut N, keep N). Cuts carried out: <item> — <callers, rows and registrations removed> ...
-<or `census: never published`, or `None` when no item changed, or the step's exact failure>
 ```
 
-Print the artifact path, tracked/untracked totals, archive count, worktree result, scratch totals, each project step's counts and census items ruled. This artifact is the `harness_prune` session-end receipt evidence.
+Print the artifact path, tracked/untracked totals, archive count, worktree result, scratch totals, and each project step's counts. This artifact is the `harness_prune` session-end receipt evidence.
 
 ## Don'ts
 

@@ -16,7 +16,10 @@ the command started ends with it (a Windows Job Object with kill-on-close; a POS
                             finishes, so a caller that removes the command's directory right after must wait for
                             the pid to end, not for the kill call to return.
   detach_options(env=None)  Popen keywords for a worker that outlives the hook that starts it: its console shape
-                            and its environment (`job_env(env)`, carrying the REAP_JOB_ID reap.py's `end-seat` reads).
+                            and its environment (`job_env(env)`, carrying the REAP_JOB_ID launch_scan.py's `end-seat` reads).
+  start_outside_tree(cmd, log, env=None)
+                            Starts `cmd` as such a worker that a stop of the caller's process tree does not reach either,
+                            its output in the open file `log`; returns an `Outside` (`pid`, `poll()`).
   end_tree(pid)              Windows: ends `pid` and every process it started; returns their pids.
 """
 
@@ -30,7 +33,7 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _win_processes  # noqa: E402
 
-__all__ = ["run_bounded", "ProcessTree", "detach_options", "end_tree"]
+__all__ = ["run_bounded", "ProcessTree", "detach_options", "start_outside_tree", "end_tree"]
 
 CLEANUP_SECONDS = 10  # the most `end()` spends on each pid's final wait
 
@@ -44,9 +47,39 @@ def detach_options(env=None):
     return {"start_new_session": True, "env": job_env(env)}
 
 
+class Outside:
+    """A worker that is no child of this process: its pid, and `poll()` (None while it runs, else its exit code, 1 where
+    the system keeps that code for the parent alone)."""
+
+    def __init__(self, pid):
+        self.pid, self.code = pid, None
+        self.handle = _win_processes.open_process(pid) if os.name == "nt" else None
+
+    def poll(self):
+        if self.code is None:
+            if os.name == "nt":
+                self.code = _win_processes.exit_code(self.handle) if self.handle else 1
+            else:
+                try:
+                    os.kill(self.pid, 0)
+                except OSError:
+                    self.code = 1
+        return self.code
+
+
+def start_outside_tree(cmd, log, env=None):
+    """A tree stop (the client's, for a background shell) follows live parents down, and a detached worker still has
+    one: its starter. So a relay starts the worker and exits, and no live process above it leads there."""
+    relay = subprocess.run([sys.executable, os.path.abspath(__file__), *cmd], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=log, env=job_env(env))
+    if relay.returncode:
+        raise OSError("the relay that starts %s exited %d (its output is in the worker's log)" % (cmd[:2], relay.returncode))
+    return Outside(int(relay.stdout))
+
+
 def job_env(env=None):
     """A detached worker's environment carrying REAP_JOB_ID: every process it starts, detached ones included,
-    inherits it, so reap.py's `end-seat` tells a job the seat detached on purpose from the seat's own processes. A
+    inherits it, so launch_scan.py's `end-seat` tells a job the seat detached on purpose from the seat's own processes. A
     worker started inside a job keeps that job's id, so nested detached work counts toward its root."""
     import uuid
     env = dict(os.environ if env is None else env)
@@ -113,6 +146,18 @@ class ProcessTree:
         an assignment that failed) or the accounting cannot be read. Read before `end()`, which closes the job."""
         box = self._accounting()
         return None if box is None else int(box.total)
+
+    def release(self):
+        """Close the job without ending what is in it: the kill-on-close limit is for a holder that dies."""
+        if not self.job:
+            return
+        import ctypes
+        from ctypes import wintypes
+        k32, job = self.job
+        limits = (ctypes.c_byte * 144)()  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION, every limit off
+        if k32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            k32.CloseHandle(job)
+            self.job = None
 
     def end(self):
         gone = {self.proc.pid}
@@ -230,3 +275,8 @@ def run_bounded(cmd, timeout, cwd=None, env=None, waiting=None):
         finally:
             tree.end()
         return SimpleNamespace(returncode=returncode, stdout=_read(out), stderr=_read(err))
+
+
+if __name__ == "__main__":  # the relay of `start_outside_tree`: its stderr is the worker's log
+    print(subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=subprocess.STDOUT,
+                           close_fds=True, **detach_options()).pid)

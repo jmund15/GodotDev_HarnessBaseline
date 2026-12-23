@@ -13,7 +13,6 @@ import importlib.util
 import io
 import json
 import os
-import shlex
 import shutil
 import sys
 import tempfile
@@ -30,10 +29,6 @@ SECONDARY = "anthropic-secondary"
 # The Console-credit plans: the same route, paid by a Console inference key instead of a login.
 CONSOLE = "anthropic-console"
 CONSOLE_SECOND = "anthropic-console-secondary"
-BASE_LAUNCHER = ".claude/scripts/anthropic_sidecar.sh"
-SECOND_LAUNCHER = ".claude/scripts/anthropic_secondary_sidecar.sh"
-CONSOLE_LAUNCHER = ".claude/scripts/anthropic_console_sidecar.sh"
-CONSOLE_SECOND_LAUNCHER = ".claude/scripts/anthropic_console_secondary_sidecar.sh"
 PROBE = ".claude/scripts/console_credit_probe.py"
 
 
@@ -133,7 +128,7 @@ def main():
         sec = d["transports"].get(SECONDARY) or {}
         probe = {k: v for k, v in (sec.get("capacityProbe") or {}).items() if k != "refresh"}
         ok = (sec.get("planOf") == PRIMARY and sec.get("configDir") == "~/.claude-secondary"
-              and sec.get("launcher") == SECOND_LAUNCHER and sec.get("costModel") == "plan-quota"
+              and sec.get("costModel") == "plan-quota"
               and (sec.get("status") or {}).get("state") in ("available", "unavailable")
               and probe == d["transports"][PRIMARY]["capacityProbe"]
               and d["transports"][PRIMARY].get("configDir") == "~/.claude"
@@ -162,7 +157,6 @@ def main():
             "planOf": (p.get("planOf"), s.get("planOf")),
             "costModel": (p.get("costModel"), s.get("costModel")),
             "configDir": (p.get("configDir"), s.get("configDir")),
-            "launcher": (p.get("launcher"), s.get("launcher")),
             "credentialVar": (p.get("credentialVar"), s.get("credentialVar")),
             "workspaceIdVar": (p.get("workspaceIdVar"), s.get("workspaceIdVar")),
             "probe": ((p.get("capacityProbe") or {}).get("kind"), (p.get("capacityProbe") or {}).get("args"),
@@ -174,7 +168,6 @@ def main():
             "planOf": (PRIMARY, PRIMARY),
             "costModel": ("plan-quota", "plan-quota"),
             "configDir": ("~/.claude-console-primary", "~/.claude-console-secondary"),
-            "launcher": (CONSOLE_LAUNCHER, CONSOLE_SECOND_LAUNCHER),
             "credentialVar": ("ANTHROPIC_CONSOLE_KEY_PRIMARY", "ANTHROPIC_CONSOLE_KEY_SECONDARY"),
             "workspaceIdVar": (None, None),
             "probe": ("quota", [PROBE], [PROBE]),
@@ -215,16 +208,9 @@ def main():
     case("both Console plans are routable now that their probe exists", console_routable_since_the_probe)
 
     def console_plans_resolve():
-        d = console_forced()
-        names = mr.plans_of(PRIMARY, d)
-        got = (mr.plan_for_launcher(CONSOLE_LAUNCHER, d),
-               mr.plan_for_launcher(CONSOLE_SECOND_LAUNCHER, d),
-               mr.plan_for_launcher("C:\\r\\.claude\\scripts\\anthropic_console_sidecar.sh", d),
-               mr.plan_for_launcher("/c/r/.claude/scripts/console_credit_probe.py", d))
-        want = (CONSOLE, CONSOLE_SECOND, CONSOLE, None)
-        return got == want and names == [PRIMARY, CONSOLE, CONSOLE_SECOND, SECONDARY], repr((names, got))
-    case("a live Console plan resolves through plan_for_launcher and lists in plans_of(anthropic)",
-         console_plans_resolve)
+        names = mr.plans_of(PRIMARY, console_forced())
+        return names == [PRIMARY, CONSOLE, CONSOLE_SECOND, SECONDARY], repr(names)
+    case("live Console plans list in plans_of(anthropic)", console_plans_resolve)
 
 
     def refresh_rejections():
@@ -289,42 +275,31 @@ def main():
                 and norm(default) == norm(os.path.expanduser("~/.claude/projects"))), repr((got, default))
     case("projects_dir is <expanded login dir>/projects, the default login's for None", projects_dir_forms)
 
-    def facts_of(block):
-        """The NAME='value' shell assignments `launch-fields` prints, unquoted."""
-        pairs = {}
-        for line in block.splitlines():
-            name, _, quoted = line.partition("=")
-            pairs[name] = shlex.split(quoted)[0] if quoted else ""
-        return pairs
-
-    def plan_for_launcher_var_default():
+    def login_facts_var_default():
         d = forced()
         os.environ["MR_TEST_HOME"] = os.path.expanduser("~")
         d["transports"][PRIMARY]["configDir"] = "$MR_TEST_HOME/.claude"
-        _, base = capture(mr._cmd_launch_fields, ["--launcher", BASE_LAUNCHER], d)
-        got = facts_of(base)
+        got = mr.plan_login_facts(PRIMARY, d)
         return (got.get("SC_PLAN") == PRIMARY and got.get("SC_PLAN_DEFAULT_LOGIN") == "1"
                 and got.get("SC_PLAN_CREDENTIAL_VAR") == "" and got.get("SC_PLAN_CREDENTIAL_FILE") == ""
-                and "$" not in got.get("SC_PLAN_CONFIG_DIR", "$")), repr(base)
-    case("launch-fields --launcher expands a $VAR spelling of ~/.claude, flags it the default login and leaves "
-         "a login plan's credential fields empty", plan_for_launcher_var_default)
+                and "$" not in got.get("SC_PLAN_CONFIG_DIR", "$")), repr(got)
+    case("plan_login_facts expands a $VAR spelling of ~/.claude, flags it the default login and leaves "
+         "a login plan's credential fields empty", login_facts_var_default)
 
-    def plan_for_launcher_credential_fields():
+    def login_facts_credential_fields():
         os.environ["MR_TEST_HOME"] = os.path.expanduser("~")
         d = live()
         for name in (CONSOLE, CONSOLE_SECOND):
             d["transports"][name]["credentialFile"] = "$MR_TEST_HOME/.env.ai-worker.cmd"
-        _, key = capture(mr._cmd_launch_fields, ["--launcher", CONSOLE_SECOND_LAUNCHER], d)
-        _, login = capture(mr._cmd_launch_fields, ["--launcher", SECOND_LAUNCHER], d)
-        kf, lf = facts_of(key), facts_of(login)
+        kf, lf = mr.plan_login_facts(CONSOLE_SECOND, d), mr.plan_login_facts(SECONDARY, d)
         ok = (kf.get("SC_PLAN") == CONSOLE_SECOND and kf.get("SC_PLAN_DEFAULT_LOGIN") == "0"
               and kf.get("SC_PLAN_CREDENTIAL_VAR") == "ANTHROPIC_CONSOLE_KEY_SECONDARY"
               and "$" not in kf.get("SC_PLAN_CREDENTIAL_FILE", "$")
               and kf.get("SC_PLAN_CREDENTIAL_FILE", "").replace("\\", "/").endswith("/.env.ai-worker.cmd")
               and lf.get("SC_PLAN_CREDENTIAL_VAR") == "" and lf.get("SC_PLAN_CREDENTIAL_FILE") == "")
-        return ok, repr((key, login))
-    case("launch-fields --launcher prints the credential variable and the expanded credential file after the "
-         "three original fields", plan_for_launcher_credential_fields)
+        return ok, repr((kf, lf))
+    case("plan_login_facts gives a key plan its credential variable and expanded credential file, a login "
+         "plan neither", login_facts_credential_fields)
 
     def facts(data, row, plan=None):
         original_load = mr.load
@@ -354,25 +329,18 @@ def main():
         return False, "no error"
     case("launch-fields --plan refuses a plan that does not pay for the row", launch_facts_foreign_plan)
 
-    def plan_for_launcher_cli():
+    def login_facts_two_logins():
         d = forced()
-        _, second = capture(mr._cmd_launch_fields,
-                            ["--launcher", "/c/r/.claude/scripts/anthropic_secondary_sidecar.sh"], d)
-        _, base = capture(mr._cmd_launch_fields,
-                          ["--launcher", r"C:\r\.claude\scripts\anthropic_sidecar.sh"], d)
-        code, none = capture(mr._cmd_launch_fields, ["--launcher", "/c/r/other.sh"], d)
-        s2, b2 = facts_of(second), facts_of(base)
+        s2, b2 = mr.plan_login_facts(SECONDARY, d), mr.plan_login_facts(PRIMARY, d)
         ok = (s2.get("SC_PLAN") == SECONDARY and s2.get("SC_PLAN_DEFAULT_LOGIN") == "0"
               and s2.get("SC_PLAN_CONFIG_DIR", "").replace("\\", "/").endswith("/.claude-secondary")
               and b2.get("SC_PLAN") == PRIMARY and b2.get("SC_PLAN_DEFAULT_LOGIN") == "1"
-              and b2.get("SC_PLAN_CONFIG_DIR", "").replace("\\", "/").endswith("/.claude")
-              and code == 1 and none == "")
-        return ok, repr((second, base, code, none))
-    case("launch-fields --launcher prints plan, expanded configDir, default flag and empty credential fields",
-         plan_for_launcher_cli)
+              and b2.get("SC_PLAN_CONFIG_DIR", "").replace("\\", "/").endswith("/.claude"))
+        return ok, repr((s2, b2))
+    case("plan_login_facts gives each login plan its own configDir and default flag", login_facts_two_logins)
     case("`--check` accepts the shipped registry", lambda: (mr._cmd_check([]) == 0, ""))
 
-    # ---- seam 2: route_of, plans_of, plan_for_launcher ---------------------------------------
+    # ---- seam 2: route_of, plans_of ---------------------------------------
     case("route_of maps a plan to its route and a route to itself",
          lambda: ((mr.route_of(SECONDARY, forced()), mr.route_of(PRIMARY, forced()),
                    mr.route_of("codex", forced())) == (PRIMARY, PRIMARY, "codex"), ""))
@@ -384,19 +352,6 @@ def main():
                   repr(mr.plans_of(PRIMARY, suspended()))))
     case("plans_of of a transport with no plans is itself",
          lambda: (mr.plans_of("codex", forced()) == ["codex"], ""))
-
-    def launcher_lookup():
-        d = forced()
-        got = (mr.plan_for_launcher(SECOND_LAUNCHER, d),
-               mr.plan_for_launcher("C:\\Users\\u\\repo\\.claude\\scripts\\anthropic_secondary_sidecar.sh", d),
-               mr.plan_for_launcher("/c/Users/u/repo/.claude/scripts/anthropic_sidecar.sh", d),
-               mr.plan_for_launcher("/c/Users/u/repo/.claude/scripts/not_a_launcher.sh", d),
-               mr.plan_for_launcher("/c/x/extra_anthropic_sidecar.sh", d))
-        return got == (SECONDARY, SECONDARY, PRIMARY, None, None), repr(got)
-    case("plan_for_launcher reverse-maps relative, Windows and Git Bash launcher paths", launcher_lookup)
-    case("plan_for_launcher names no plan for a script two transports share",
-         lambda: (mr.plan_for_launcher(".claude/scripts/opencode_sidecar.sh", forced()) is None,
-                  repr(mr.plan_for_launcher(".claude/scripts/opencode_sidecar.sh", forced()))))
 
     # ---- seam 2: validation --------------------------------------------------------------------
     def row_on_plan():
@@ -456,37 +411,35 @@ def main():
         base = d["transports"][PRIMARY]
         return (meta.get("effortValues") == base["effortValues"]
                 and meta.get("roleSource") == base["roleSource"]
-                and meta.get("launcher") == SECOND_LAUNCHER
                 and mr.transport_effort_values(SECONDARY, d) == base["effortValues"]), repr(meta)[:300]
-    case("a plan inherits effortValues and roleSource from its route, keeps its own launcher", inherit)
+    case("a plan inherits effortValues and roleSource from its route, keeps its own entry", inherit)
 
-    # ---- seam 3: plan_launchers, for_role otherPlans, CLI ---------------------------------------
-    def launchers():
+    # ---- seam 3: other_plans, for_role otherPlans, CLI ---------------------------------------
+    def paying_plans():
         d = forced()
         row = exec_row(d)
-        got = (mr.plan_launchers(row, PRIMARY, d), mr.plan_launchers(row, SECONDARY, d),
-               mr.plan_launchers(row, PRIMARY, suspended()))
-        console = [(CONSOLE, CONSOLE_LAUNCHER), (CONSOLE_SECOND, CONSOLE_SECOND_LAUNCHER)]
-        return (got == (console + [(SECONDARY, SECOND_LAUNCHER)],
-                        [(PRIMARY, BASE_LAUNCHER)] + console, console), repr(got))
-    case("plan_launchers lists every other live plan's launcher, the seat's own plan excluded", launchers)
+        got = (mr.other_plans(row, PRIMARY, d), mr.other_plans(row, SECONDARY, d),
+               mr.other_plans(row, PRIMARY, suspended()))
+        console = [CONSOLE, CONSOLE_SECOND]
+        return got == (console + [SECONDARY], [PRIMARY] + console, console), repr(got)
+    case("other_plans lists every other live plan, the seat's own plan excluded", paying_plans)
 
     def other_plans():
         d = forced()
         res = mr.route_rows("executor", PRIMARY, d)
-        others = [(m["id"], p, l) for m, p, l in res.get("otherPlans") or []]
+        others = [(m["id"], p) for m, p in res.get("otherPlans") or []]
         row = exec_row(d)
-        return ((row["id"], SECONDARY, SECOND_LAUNCHER) in others
+        return ((row["id"], SECONDARY) in others
                 and row["id"] in [m["id"] for m in res["inTransport"]]), repr(others)
     case("route_rows reports the other plan of an in-transport row in otherPlans", other_plans)
 
     def from_secondary():
         d = forced()
         res = mr.route_rows("executor", SECONDARY, d)
-        others = [(m["id"], p, l) for m, p, l in res.get("otherPlans") or []]
+        others = [(m["id"], p) for m, p in res.get("otherPlans") or []]
         row = exec_row(d)
         return (row["id"] in [m["id"] for m in res["inTransport"]]
-                and (row["id"], PRIMARY, BASE_LAUNCHER) in others), repr(others)
+                and (row["id"], PRIMARY) in others), repr(others)
     case("from the secondary seat the route's rows are in-transport and the primary is the other plan",
          from_secondary)
 
@@ -534,10 +487,12 @@ def main():
     def available_cli(data, present):
         def run():
             code, text = capture(mr._cmd_available, [], data())
-            return code == 0 and ((SECOND_LAUNCHER in text) == present) and BASE_LAUNCHER in text, text[-600:]
+            named = {name for line in text.splitlines() if "; plans: " in line
+                     for name in line.split("; plans: ", 1)[1].split(", ")}
+            return code == 0 and ((SECONDARY in named) == present) and PRIMARY in named, text[-600:]
         return run
-    case("`available` prints each row's plan launchers", available_cli(forced, True))
-    case("`available` omits an unavailable plan's launcher", available_cli(suspended, False))
+    case("`available` prints each row's paying plans", available_cli(forced, True))
+    case("`available` omits an unavailable plan", available_cli(suspended, False))
 
     def set_status_roundtrip():
         tmp = os.path.join(tempfile.mkdtemp(prefix="mreg_plan_"), "external_models.json")

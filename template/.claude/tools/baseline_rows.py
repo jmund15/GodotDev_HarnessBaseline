@@ -1,5 +1,5 @@
 """A baseline lock row's status, apart from `baseline_sync` so the proof runner reads it without importing the sync
-engine: every module the runner imports is a hub, and a change to a hub widens the main check to a full pass."""
+engine."""
 from __future__ import annotations
 
 

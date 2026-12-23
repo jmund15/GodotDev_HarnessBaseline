@@ -433,7 +433,7 @@ CASES = [
     ("...whichever tier it names", lambda: _ladder_disagreement("`scout`")),
     ("T2 dated owner claim validates", lambda: _role_validation(
         ["executor"], "owner", "2026-09-25 transcript:owner/42") == ""
-        and _role_validation(["executor"], "owner", '2026-09-25 owner: "I trust this tier"') == ""),
+        and _role_validation(["executor"], "owner", '2026-09-25: the owner trusts it at this tier') == ""),
     ("T2 missing owner reference fails", lambda: "evidenceRef" in _role_validation(["executor"], "owner")),
     ("T2 undated owner reference fails", lambda: "evidenceRef" in _role_validation(
         ["executor"], "owner", "transcript:owner/42")
@@ -913,12 +913,8 @@ CASES = [
               and "job kind" not in _refusal("nonsense"))),
 
     # ---- the sidecar line is the hop, spelled out -------------------------
-    ("a cross-transport row prints its launcher and alias",
-     lambda: ".claude/scripts/opencode_sidecar.sh" in mr._sidecar_line(DATA["models"][6], DATA)
-             and "-m muse" in mr._sidecar_line(DATA["models"][6], DATA)),
-
-    ("a transport with no launcher says so rather than printing a broken command",
-     lambda: "cannot hop" in mr._sidecar_line(DATA["models"][0], DATA)),
+    ("a cross-transport row prints a runner call naming its plan and alias",
+     lambda: "job_runner.py %s -m muse" % DATA["models"][6]["transport"] in mr._sidecar_line(DATA["models"][6], DATA)),
 ]
 
 
@@ -1360,10 +1356,10 @@ def _identity_cases(live):
                  and all(mr.resolve(a, live)["effort"].get("evidence") == "see-ladder"
                          and mr.resolve(a, live)["effort"].get("measuredVersion") == "gpt-5.6-" + a
                          for a in ("sol", "luna"))),
-        ("for-role routes the fanout tier to gpt-6-luna, never to the superseded row",
-         lambda: ("fanout", "codex") in routes_to("gpt-6-luna") and routes_to("gpt-5.6-luna") == []),
-        ("...and the SAME report routes to claude-opus-5-6 (the probe reaches a routed row)",
-         lambda: ("executor", "codex") in routes_to("claude-opus-5-6")),
+        ("for-role routes the fanout tier to the current luna, never to the superseded row",
+         lambda: ("fanout", "codex") in routes_to(mr.resolve("luna", live)["id"]) and routes_to("gpt-5.6-luna") == []),
+        ("...and the SAME report routes to the current opus (the probe reaches a routed row)",
+         lambda: ("executor", "codex") in routes_to(mr.resolve("opus", live)["id"])),
         ("the superseded 5.6 rows claim no role and keep their own measured evidence",
          lambda: all(mr.resolve(a, live)["roles"] == []
                      and mr.resolve(a, live)["effort"].get("measuredVersion") == mr.resolve(a, live)["version"]
@@ -1376,8 +1372,10 @@ def _identity_cases(live):
          lambda: mr.resolve_alias_at("opus", "2026-07-20", live) == "claude-opus-4-8"),
         ("resolve_alias_at(opus, between the 5.5 and 5.6 boundaries) -> claude-opus-5-5",
          lambda: mr.resolve_alias_at("opus", "2026-09-23T01:00:00Z", live) == "claude-opus-5-5"),
-        ("resolve_alias_at(opus, a time after the last boundary) -> claude-opus-5-6",
-         lambda: mr.resolve_alias_at("opus", "2026-12-22T01:00:00Z", live) == "claude-opus-5-6"),
+        ("resolve_alias_at(opus, far after the last boundary) -> the current row",
+         lambda: mr.resolve_alias_at("opus", "2999-01-01", live) == mr.resolve("opus", live)["id"]),
+        ("resolve_alias_at(opus, just after the 5.6 boundary) -> claude-opus-5-6",
+         lambda: mr.resolve_alias_at("opus", "2026-12-21T20:30:01Z", live) == "claude-opus-5-6"),
         ("a date before the first evidenced service is unresolved, never guessed",
          lambda: mr.resolve_alias_at("opus", "2026-05-01", live) is None),
         ("fable before its 5.1 boundary -> claude-fable-5",
@@ -1415,8 +1413,8 @@ def _identity_cases(live):
          lambda: mr.row_by_id("mythos-x", live) is None and mr.label("mythos-x", live) == "mythos-x"),
 
         # ---- one model table ----
-        ("lifecycle: opus-5-6 current, opus-5-5 superseded, opus-4-8 retired",
-         lambda: [mr.lifecycle(i, live) for i in ("claude-opus-5-6", "claude-opus-5-5", "claude-opus-4-8")]
+        ("lifecycle: the bare alias's row current, opus-5-5 superseded, opus-4-8 retired",
+         lambda: [mr.lifecycle(i, live) for i in (mr.resolve("opus", live)["id"], "claude-opus-5-5", "claude-opus-4-8")]
                  == ["current", "superseded", "retired"]),
         ("family groups the versions of one line",
          lambda: mr.family("claude-opus-5-5", live) == mr.family("claude-opus-5", live) == "opus"
@@ -1530,7 +1528,7 @@ def _identity_cases(live):
          lambda: rejects(lambda d: row(d, "sol").update(
              effort={"evidence": "measured", "open": "high"}), "open")),
         ("a planted `gate.maxProviderBand` is rejected: the per-row plan ceiling is retired",
-         lambda: rejects(lambda d: row(d, "sol")["gate"].update(maxProviderBand="Ahead"),
+         lambda: rejects(lambda d: row(d, "sol").update(gate={"maxProviderBand": "Ahead"}),
                          "maxProviderBand")),
 
         ("a lifecycle outside current|superseded|retired is rejected",

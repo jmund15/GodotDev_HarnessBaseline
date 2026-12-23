@@ -53,10 +53,7 @@ def test_no_engine_default_exists():
                                                       "OMITTED_PIN_TIER")), "an engine default pin is back"
 
 
-def test_chain_job_and_lens_omitted_effort_stay_omitted():
-    jobs = by_label(pins().dispatch_jobs(wf(".claude/workflows/dispatch_chains.js",
-                                            {"chains": [{"jobs": [{"label": "c1", "model": "h-arch"}]}]})))
-    assert jobs["c1"]["effort"] is None, jobs
+def test_lens_omitted_effort_stays_omitted():
     jobs = by_label(pins().dispatch_jobs(wf(".claude/workflows/any_lens_engine.js",
                                             {"lenses": [{"key": "l1", "model": "h-fan"}]})))
     assert jobs["l1"]["effort"] is None, jobs
@@ -85,11 +82,6 @@ def test_string_args_are_parsed():
     assert [j["label"] for j in jobs] == ["j"], jobs
 
 
-def test_agent_call_is_one_job():
-    jobs = pins().dispatch_jobs({"tool_name": "Agent", "tool_input": {"description": "d", "subagent_type": "Explore"}})
-    assert jobs == [{"label": "d", "model": None, "effort": None, "agentType": "Explore"}], jobs
-
-
 def test_script_blobs_strip_comments_from_inline_and_file():
     fd, path = tempfile.mkstemp(suffix=".js")
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
@@ -101,7 +93,6 @@ def test_script_blobs_strip_comments_from_inline_and_file():
     assert "h-fan" not in texts["inline-script"] and "h-orch" in texts["inline-script"], texts
     file_text = texts[os.path.basename(path)]
     assert "h-scout" not in file_text and "https://x.y" in file_text and "h-arch" in file_text, file_text
-    assert pins().script_blobs({"tool_name": "Agent", "tool_input": {"script": "x"}}) == ([], [])
 
 
 def test_host_pins_a_versioned_alias_by_id():
@@ -130,86 +121,6 @@ def test_host_legal_pins_drop_a_versioned_alias():
     finally:
         st._dispatchable_rows = saved
     assert legal == {"claude-x-5-5", "claude-x-5", "x", "host-fan-1", "h-fan"}, legal
-
-
-def test_sidecar_fanout_author_spec_is_a_writer():
-    import json
-    with tempfile.TemporaryDirectory(prefix="writer_spec_") as root:
-        path = os.path.join(root, "jobs.json")
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump({"jobs": [{"label": "fix", "kind": "author"}]}, fh)
-        command = 'python3 .claude/tools/sidecar_fanout.py "%s"' % path.replace("\\", "/")
-        assert pins().writes("Bash", {"command": command}), command
-
-
-def test_author_writing_only_gitignored_paths_is_not_a_writer():
-    """Close waits on a writer because it can change tracked files; a brief whose writeSet is all
-    gitignored or outside the checkout (a vault doc) cannot, and a brief with no writeSet is unknown,
-    so it still waits."""
-    import json
-    import subprocess
-    with tempfile.TemporaryDirectory(prefix="writer_repo_") as repo, \
-            tempfile.TemporaryDirectory(prefix="writer_set_") as root:
-        # The brief's gitignore test asks git about the project root: a repository of its own that ignores
-        # scratch the way this project does, not this checkout.
-        subprocess.run(["git", "init", "-q", repo], check=True, capture_output=True, stdin=subprocess.DEVNULL)
-        with open(os.path.join(repo, ".gitignore"), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(".claude/scratch/\n")
-
-        def brief(name, write_set):
-            task = {"check": ["claims"]}
-            if write_set is not None:
-                task["writeSet"] = write_set
-            path = os.path.join(root, name).replace("\\", "/")
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write("Do the thing.\n\n```task\n%s\n```\n" % json.dumps(task))
-            return path
-
-        scratch = brief("scratch.md", [".claude/scratch/voice/out.md", ".claude/scratch/voice/"])
-        tracked = brief("tracked.md", ["src/app/Gate.tsx"])
-        mixed = brief("mixed.md", [".claude/scratch/out.md", "convex/columns.ts"])
-        undeclared = brief("undeclared.md", None)
-        odd = brief("odd.md", [".claude/scratch/out.md", 3])
-        not_a_list = brief("not_a_list.md", ".claude/scratch/out.md")
-        vault = os.path.join(root, "vault", "decisions.md").replace("\\", "/")
-        outside = brief("outside.md", [vault, "../sibling/notes.md", ".claude/scratch/out.md"])
-        outside_tracked = brief("outside_tracked.md", [vault, "convex/columns.ts"])
-
-        def fanout(prompt):
-            path = os.path.join(root, "jobs-%s.json" % os.path.basename(prompt)).replace("\\", "/")
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump({"jobs": [{"label": "w", "kind": "author", "promptPath": prompt}]}, fh)
-            return {"command": 'python3 .claude/tools/sidecar_fanout.py "%s"' % path}
-
-        saved = os.environ.get("CLAUDE_PROJECT_DIR")
-        os.environ["CLAUDE_PROJECT_DIR"] = repo
-        try:
-            for prompt, expected in [(scratch, False), (tracked, True), (mixed, True), (undeclared, True),
-                                     (odd, True), (not_a_list, True), (outside, False),
-                                     (outside_tracked, True)]:
-                assert pins().writes("Bash", fanout(prompt)) is expected, ("fanout", prompt)
-                sidecar = {"command": "bash .claude/scripts/claude_sidecar.sh -G author -l w -f %s" % prompt}
-                assert pins().writes("Bash", sidecar) is expected, ("sidecar", prompt)
-                workflow = wf(".claude/workflows/dispatch.js", {"jobs": [{"kind": "author", "promptPath": prompt}]})
-                assert pins().writes("Workflow", workflow["tool_input"]) is expected, ("workflow", prompt)
-        finally:
-            if saved is None:
-                os.environ.pop("CLAUDE_PROJECT_DIR", None)
-            else:
-                os.environ["CLAUDE_PROJECT_DIR"] = saved
-
-
-def test_writer_classification():
-    cases = [
-        (wf(".claude/workflows/dispatch.js", {"jobs": [{"kind": "author"}]}), True),
-        (wf(".claude/workflows/dispatch.js", {"jobs": [{"kind": "scout"}]}), False),
-        (wf(".claude/workflows/dispatch_chains.js", {"chains": [{"jobs": [{"kind": "author"}]}]}), True),
-        ({"tool_name": "Bash", "tool_input": {"command": "python3 .claude/tools/sidecar_fanout.py jobs.json --fold brief.md"}}, True),
-        ({"tool_name": "Bash", "tool_input": {"command": "bash .claude/scripts/claude_sidecar.sh -G author -l fix"}}, True),
-        ({"tool_name": "Bash", "tool_input": {"command": "bash .claude/scripts/claude_sidecar.sh -G survey -l read"}}, False),
-    ]
-    for payload, expected in cases:
-        assert pins().writes(payload["tool_name"], payload["tool_input"]) is expected, payload
 
 
 def _scratch_file(name, body, root=None):
@@ -270,21 +181,16 @@ def test_jobs_file_refusals():
     with open(outside, "w", encoding="utf-8") as fh:
         fh.write('{"jobs": []}')
     _r, bad_key = _scratch_file("k.json", {"jobs": [JOB], "__transport": {"ids": ["x"]}}, root=root)
-    _r, cur = _scratch_file("c.json", {"jobs": [JOB], "currency": "paid"}, root=root)
-    _r, curr = _scratch_file("r.json", {"jobs": [JOB], "currencyReason": "why"}, root=root)
     _r, junk = _scratch_file("j.json", "{not json", root=root)
     _r, arr = _scratch_file("a.json", "[1]", root=root)
     cases = [
         ("jobs beside jobsFile", {"jobsFile": good, "jobs": [JOB]}, "beside"),
-        ("chains beside jobsFile", {"jobsFile": good, "chains": []}, "beside"),
         ("outside scratch", {"jobsFile": outside}, ".claude/scratch/"),
         ("dotdot escape", {"jobsFile": ".claude/scratch/../plans/x.json"}, ".claude/scratch/"),
         ("missing file", {"jobsFile": ".claude/scratch/t/none.json"}, "read"),
         ("not json", {"jobsFile": junk}, "read as JSON"),
         ("array file", {"jobsFile": arr}, "JSON object"),
         ("__ key", {"jobsFile": bad_key}, "__transport"),
-        ("currency", {"jobsFile": cur}, "currency"),
-        ("currencyReason", {"jobsFile": curr}, "currencyReason"),
         ("non-string path", {"jobsFile": 5}, "jobsFile"),
     ]
     for name, args, needle in cases:

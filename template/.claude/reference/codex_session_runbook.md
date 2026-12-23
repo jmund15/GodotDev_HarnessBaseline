@@ -53,9 +53,6 @@ job's model and effort. When this distinction matters, verify the hosted path:
    its identity is not attestation (`gotcha_self_reported_model_identity_is_not_authority`).
 5. Remove the capture once checked; it contains full prompt bodies.
 
-`python3 .claude/tools/verify_transport_status.py --transport codex` checks the transport
-surfaces, not that live per-job traffic proof.
-
 ## Is model X on the plan? — the probe
 
 Roster SSOT is `reference/external_models.json`. To test a model that is not in it:

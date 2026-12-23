@@ -33,9 +33,8 @@ function Test-DigestMatch {
 # this process loaded), so the same code in two checkouts hashes equal however their checkout paths differ.
 # The set is not kept here: `hooks/_gate_code.py` is its one owner, deriving it from the gate's own load graph — the
 # routed entrypoints, every file their dot-source and launch lines name, the guards StaticGuards.ps1 runs from its
-# table, the target repo's `gate_guards` guards, and the owner itself — and `run_call_router.py` reads that same set
-# to decide whether a worktree's gate call runs its own copy. A missing or unreadable file, and an owner set that
-# cannot be read, make the whole identity unknown (''), and an unknown identity never matches.
+# table, the target repo's `gate_guards` guards, and the owner itself. A missing or unreadable file, and an owner set
+# that cannot be read, make the whole identity unknown (''), and an unknown identity never matches.
 
 # The gate's code set as `.claude`-relative paths, through the owner's CLI, or $null when it cannot be read.
 function Get-GateCodeSet {

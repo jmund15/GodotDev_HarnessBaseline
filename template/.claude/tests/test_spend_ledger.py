@@ -123,8 +123,7 @@ def helper_cases():
 
 
 def reader_cases():
-    import dispatch_table as dt
-    import watch_records as w
+    import spend_ledger as sl
     import work_key
     import transcript_usage
 
@@ -144,17 +143,9 @@ def reader_cases():
         return real_open(path, *args, **kwargs)
 
     with mock.patch("builtins.open", spy):
-        row = dt._ledger_row(sid, "seg-job", NOW - 3 * HOUR)
-    require(row is not None and row["label"] == "seg-job", "the Stop hook finds a row that sits in a segment: %r" % row)
-    require(not any(name.endswith("seg-" + stamp(old)) for name in opened),
-            "the Stop hook opens no segment rotated before its window: %r" % opened)
-    require(dt._ledger_row(sid, "old-job", None) is not None, "with no window the Stop hook still reaches the oldest segment")
-    w._LEDGER_READS.clear()
-    opened.clear()
-    with mock.patch("builtins.open", spy):
-        finish = w.finish_rows(sid)
-    require(sorted(r["label"] for r in finish) == ["seg-job"] and not any(n.endswith("seg-" + stamp(old)) for n in opened),
-            "the watcher reads the 24 h of finish rows across segments and live, not the older segment: %r %r" % (finish, opened))
+        rows = [json.loads(line)["label"] for line in sl.iter_lines(str(led), NOW - 24 * HOUR)]
+    require(rows == ["seg-job", "live-job"] and not any(name.endswith("seg-" + stamp(old)) for name in opened),
+            "a windowed read reads the segment that reaches it and opens no older one: %r %r" % (rows, opened))
 
     # History readers read every segment.
     key = "k" * 64

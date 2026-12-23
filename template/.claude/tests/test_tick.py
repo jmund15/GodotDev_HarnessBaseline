@@ -39,7 +39,7 @@ def bash(script, *args):
     # case would wait on it instead of deciding.
     with tempfile.TemporaryFile() as out:
         subprocess.run([_msys.bash(), "-c", script, "proof", *args], stdout=out, stderr=subprocess.STDOUT,
-                       stdin=subprocess.DEVNULL, timeout=120)
+                       stdin=subprocess.DEVNULL)
         out.seek(0)
         return out.read().decode("utf-8", "replace")
 

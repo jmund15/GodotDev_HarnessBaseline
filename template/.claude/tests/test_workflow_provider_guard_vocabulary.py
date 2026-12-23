@@ -85,10 +85,6 @@ def wf(jobs=None, agents=None, script=None, script_path=None):
     return {"tool_name": "Workflow", "tool_input": ti}
 
 
-def agent(model):
-    return {"tool_name": "Agent", "tool_input": {"prompt": "go", "model": model}}
-
-
 CASES = [
     # (name, transport, payload, expect_deny)
     # A job with no model is malformed input, not a pin: nothing to deny, and no message naming no model.
@@ -124,9 +120,6 @@ CASES = [
 
     ("unknown transport denies every pin", "unknown", wf(jobs=[{"label": "a", "model": "h-fan"}]), True),
     ("unknown transport denies a provider id too", "unknown", wf(jobs=[{"label": "a", "model": "off-alt-1"}]), True),
-
-    ("Agent tool obeys the same rule", "off", agent("h-fan"), True),
-    ("Agent tool legal pin passes", "off", agent("off-fan-1"), False),
 
 
     # A `[1m]` context suffix is legal only on a host row that declares `contextSuffix`.
@@ -209,10 +202,9 @@ def main():
         # A row that declares contextSuffix is dispatched with it: the guard rewrites every pin naming
         # the row (id or alias) so callers keep the bare name and the engines need no edit.
         def rewritten(args, transport="host", data=DATA):
-            for holder in [args] + list(args.get("chains") or []):
-                for key in ("jobs", "agents", "lenses"):
-                    if key in holder:
-                        holder[key] = [dict({"kind": "scout"}, **j) for j in holder[key]]
+            for key in ("jobs", "agents", "lenses"):
+                if key in args:
+                    args[key] = [dict({"kind": "scout"}, **j) for j in args[key]]
             out = wpg.transport_injection({"tool_name": "Workflow", "tool_input": {
                 "scriptPath": ".claude/workflows/dispatch.js", "args": args}}, transport, data)
             return (out or {}).get("args") or {}
@@ -237,9 +229,6 @@ def main():
         got = [j["model"] for j in a["jobs"]]
         check("suffix: args.jobs pins naming the row (alias, id) gain it; another row and an already-suffixed pin do not",
               got == ["h-long[1m]", "host-long-1[1m]", "h-fan", "h-long[1m]"], got)
-        a = rewritten({"chains": [{"jobs": [{"label": "a", "model": "h-long"}]}, {"jobs": [{"label": "b", "model": "h-fan"}]}]})
-        got = [j["model"] for c in a["chains"] for j in c["jobs"]]
-        check("suffix: args.chains[].jobs pins are rewritten", got == ["h-long[1m]", "h-fan"], got)
         a = rewritten({"agents": [{"key": "x", "model": "h-long"}, {"key": "y"}]})
         got = [g.get("model") for g in a["agents"]]
         check("suffix: args.agents pins are rewritten; an agent with no model stays without one", got == ["h-long[1m]", None], got)

@@ -55,30 +55,33 @@ def main():
                   raises_when_no_git_bash()))
 
     tmp = tempfile.mkdtemp(prefix="sidecar_launch_")
-    launcher = os.path.join(tmp, "probe.sh")
-    with open(launcher, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write('printf "%s|%s|%s" "$1" "$(basename "$PWD")" "$SL_PROBE"\nexit 3\n')
+    runner = os.path.join(tmp, "fake_runner.py")
+    with open(runner, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("import os, sys\n"
+                 "sys.stdout.write('|'.join([sys.argv[1], sys.argv[2], os.path.basename(os.getcwd()),\n"
+                 "                           os.environ.get('SL_PROBE', '')]))\n"
+                 "sys.exit(3)\n")
+    sl.RUNNER = runner
     work = os.path.join(tmp, "workdir")
     os.makedirs(work)
-    try:
-        proc = sl.run_launcher(launcher.replace("\\", "/"), ["alpha"], work, timeout=60,
-                               env={"SL_PROBE": "merged"})
-        cases.append(("run_launcher passes argv, cwd and merged env to a real bash",
-                      proc.stdout.strip() == "alpha|workdir|merged"))
-        cases.append(("run_launcher returns the launcher's own exit code", proc.returncode == 3))
-        kept = sl.run_launcher(launcher.replace("\\", "/"), ["beta"], work, timeout=60)
-        cases.append(("NEGATIVE: env=None keeps the inherited environment rather than emptying it",
-                      kept.returncode == 3 and kept.stdout.startswith("beta|workdir|")))
-    except RuntimeError as exc:
-        print("CANNOT-RUN no usable bash for the live cases:", exc)
-        return 2
+    proc = sl.run_launcher("probe-plan", ["alpha"], work, env={"SL_PROBE": "merged"})
+    cases.append(("run_launcher passes plan, argv, cwd and merged env to the runner",
+                  proc.stdout == "probe-plan|alpha|workdir|merged"))
+    cases.append(("run_launcher returns the runner's own exit code", proc.returncode == 3))
+    kept = sl.run_launcher("probe-plan", ["beta"], work)
+    cases.append(("NEGATIVE: env=None keeps the inherited environment rather than emptying it",
+                  kept.returncode == 3 and kept.stdout.startswith("probe-plan|beta|workdir|")))
 
     attempts = os.path.join(tmp, 'attempts')
-    with open(launcher, 'w', encoding='utf-8', newline='\n') as fh:
-        fh.write('n=$(( $(cat "$SL_ATTEMPTS" 2>/dev/null || printf 0) + 1 ))\n'
-                 'printf "%s" "$n" > "$SL_ATTEMPTS"\n'
-                 '[ "$n" = 1 ] && { echo "REFUSED memory headroom" >&2; exit 12; }\n'
-                 'printf "normal:%s" "$1"\nexit 0\n')
+    with open(runner, 'w', encoding='utf-8', newline='\n') as fh:
+        fh.write("import os, sys\n"
+                 "path = os.environ['SL_ATTEMPTS']\n"
+                 "n = int(open(path).read()) + 1 if os.path.exists(path) else 1\n"
+                 "open(path, 'w').write(str(n))\n"
+                 "if n == 1:\n"
+                 "    sys.stderr.write('REFUSED memory headroom')\n"
+                 "    sys.exit(12)\n"
+                 "sys.stdout.write('normal:' + sys.argv[2])\n")
     events = []
     real_run = sl.subprocess.run
 
@@ -87,18 +90,18 @@ def main():
         return real_run(cmd, **kwargs)
 
     with patch.object(_supervised_launch.subprocess, 'run', side_effect=traced_run):
-        retried = sl.run_launcher(launcher.replace('\\', '/'), ['same-cell'], work, timeout=60,
+        retried = sl.run_launcher('probe-plan', ['same-cell'], work,
                                   env={'SL_ATTEMPTS': attempts, 'LAUNCH_MEMORY_POLL_SEC': '1'})
     cases.append(('memory refusal retries to a normal CompletedProcess',
                   retried.returncode == 0 and retried.stdout == 'normal:same-cell'
                   and retried.stderr == ''))
     cases.append(('real admission runs before each attempt', events == ['wait', 'child', 'wait', 'child']))
     with open(attempts, encoding='utf-8') as fh:
-        cases.append(('exit 12 starts no failed job: same launcher runs twice', fh.read() == '2'))
+        cases.append(('exit 12 starts no failed job: same job runs twice', fh.read() == '2'))
     events.clear()
     try:
         with patch.object(_supervised_launch.subprocess, 'run', side_effect=traced_run):
-            sl.run_launcher(launcher, [], work, env={'LAUNCH_MEMORY_POLL_SEC': '0'})
+            sl.run_launcher('probe-plan', [], work, env={'LAUNCH_MEMORY_POLL_SEC': '0'})
     except sl.subprocess.CalledProcessError:
         cases.append(('invalid admission config dispatches nothing', events == ['wait']))
     else:

@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""Every Antigravity-CLI-specific decision of the `antigravity` sidecar seat, so the launcher stays on the
-shared seams and each decision is tested in process.
+"""The `agy` client adapter of tools/job_runner.py (route field `client: "agy"`): every Antigravity-CLI decision,
+each callable in a test.
 
-    agy_seat.py plan [--resolved <csv>] [--disallowed <csv>] [--profile <JSON>]
-                                                                every agy fact one launch reads, as a fact block
-    agy_seat.py run --stream <file> --result-grace <sec> [--servers <csv>] -- <agy argv>...
-                                                                spawn agy, tee its stream, live-stop
-    agy_seat.py parse --stream <file> --model <id> --rc <n> --root <dir> [--resolved <csv>]
-                      [--disallowed <csv>] [--servers <csv>] [--add-dir <dir>]... [--schema <file>]
-                                                                the result envelope, as one JSON line
+agy runs unchanged and headless on the owner's Google login, one fresh conversation per job (`-r` is refused, which
+bounds quota use). Nothing here reads, copies or forwards anything under ~/.gemini or calls a Google endpoint: agy
+holds its own login.
 
-agy's `--settings` deny rules reach only its file, command, URL and MCP tools (the GOVERNED families);
-a browser, schedule, message or subagent tool runs whatever they say. `run` therefore stops the CLI
-at the first step that starts an ungoverned tool, and `parse` audits every call afterward. `run`
-spawns the installed binary unchanged and reads only its stdout; nothing here touches `~/.gemini`.
+agy's `--settings` deny rules reach only its file, command, URL and MCP tools (the GOVERNED families); a browser,
+schedule, message or subagent tool runs whatever they say. `follow` therefore stops the CLI at the first step that
+starts an ungoverned tool, and `parse` audits every call afterward. A run root that is a checkout of this project
+gets its `.agents/` workspace (tools/agy_workspace.py): agy then loads the CLAUDE layers as rules, finds the skills,
+runs the tool, SessionStart and Stop hooks through hooks/agy_hook_bridge.py and serves a read kind the read-only MCP
+servers. agy has no system-prompt flag, so the repository root, the autonomy rail, the kind's guards and the -C files
+ride stdin ahead of the brief.
 """
-import argparse
+import contextlib
+import io
 import json
 import os
 import queue
@@ -24,14 +24,17 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks"))
 import _bounded_run  # noqa: E402
-from json_schema_lite import validate  # noqa: E402
+from json_schema_lite import check_schema, validate  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import agy_workspace  # noqa: E402
 from agy_workspace import READ_ONLY_SERVERS  # noqa: E402
 
+HARNESS = Path(__file__).resolve().parents[1]
 READ = ("view_file", "read_file", "list_dir", "find_by_name", "grep_search")
 WRITE = ("write_to_file", "write_file", "edit_file", "replace_file_content", "multi_replace_file_content", "sed_file")
 # manage_task kills, polls or feeds the background tasks a run_command started, so it is part of the shell.
@@ -62,9 +65,7 @@ FAMILIES = {
 }
 FAMILY_RULES = ("read_file(*)", "write_file(*)", "command(*)", "read_url(*)")
 ALWAYS_DENY = ("execute_url(*)",)
-STOPPED_RC = 86
-# agy wrote its terminal error step and then stayed alive past the launcher's result grace; `run` ended
-# its tree. The launcher reports this as its own child-failure code 1, like any other non-0/1 child status.
+# agy wrote its terminal error step and then stayed alive past the result grace; `follow` ended its tree.
 ERRORED_RC = 87
 # How long agy's stdout may stay open after agy itself exits. A process agy started inherits the pipe, so
 # agy's exit alone does not close it and an EOF-only read would wait for that descendant's whole run.
@@ -135,22 +136,6 @@ def seat_profile(profile):
     return out
 
 
-def plan(bin_path, resolved=None, disallowed="", profile=None):
-    """Every agy fact one launch reads, as a `NAME=value` block a launcher sources: the binary, the servers
-    the kind may call, the run's settings and the record's tool profile. `--check` parses no kind, so it
-    passes neither and reads the binary alone. The allowed tool names are not a fact: `parse` computes
-    them from the same `resolved` list, so one map answers both the run's live stop and its audit."""
-    servers = granted_servers((profile or {}).get("mcpServers") or [])
-    facts = {"SC_BIN": bin_path}
-    if resolved is not None:
-        facts["AG_SETTINGS_JSON"] = json.dumps(
-            settings(granted(_builtins(resolved), _builtins(disallowed)), servers))
-    if profile is not None:
-        facts["AG_SERVERS"] = ",".join(servers)
-        facts["SC_TOOL_PROFILE"] = json.dumps(seat_profile(profile))
-    return facts
-
-
 def _step_update(event):
     step = event.get("step_update") if isinstance(event, dict) else None
     return step if isinstance(step, dict) else None
@@ -216,7 +201,28 @@ def _kill_tree(proc):
     proc.kill()
 
 
-def _stamped(raw):
+def _call(row):
+    """The harness's own `{name, input, output}` for a finished tool step, else None: the hook bridge's table maps it,
+    so a reader of the stream is credited with the call the seat's hooks judged."""
+    step = _step(row)
+    if not step or step.get("state") != "DONE":
+        return None
+    import agy_hook_bridge  # the hooks directory is on the path from this module's head
+    info = step.get("tool_info") if isinstance(step.get("tool_info"), dict) else {}
+    mapped = agy_hook_bridge.TOOLS.get(str(step.get("tool_name") or info.get("name") or ""))
+    if not mapped or not isinstance(info.get("parameters"), dict):
+        return None
+    try:
+        given = mapped[1](info["parameters"])
+    except (TypeError, ValueError):
+        return None
+    output = info.get("output")
+    return {"name": mapped[0], "input": given, "output": output if isinstance(output, str) else ""}
+
+
+def _stream_line(raw):
+    """One line of agy's output as the seat's stream holds it: stamped, and carrying the call a finished tool step
+    stands for."""
     try:
         row = json.loads(raw)
     except ValueError:
@@ -224,26 +230,24 @@ def _stamped(raw):
     if not isinstance(row, dict):
         return raw
     row["timestamp"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".%03dZ" % (int(time.time() * 1000) % 1000)
+    call = _call(row)
+    if call:
+        row["call"] = call
     return (json.dumps(row) + "\n").encode("utf-8")
 
 
-def run(stream_path, argv, stdin=None, servers=READ_ONLY_SERVERS, result_grace=None):
-    """Spawn `argv` (the agy binary and its flags), pass stdin through, write each stdout line to
-    `stream_path`, and end the run at the first of: an ungoverned tool start (returns its name), agy's
-    terminal error step followed by `result_grace` seconds without a line (ERRORED_RC), or agy's own
-    exit. Returns (rc, stopped tool).
+def follow(proc, stream_path, servers=READ_ONLY_SERVERS, result_grace=None):
+    """Write each stdout line of the started agy to `stream_path` and end the run at the first of: an ungoverned tool
+    start, agy's terminal error step followed by `result_grace` seconds without a line, or agy's own exit. Returns
+    (the stopped tool or None, True when the error step ended it).
 
-    The read runs in a thread so the loop can end on the process's exit and on the terminal error step,
-    not only on EOF: a process agy started inherits its stdout, so agy's own exit does not close the
-    pipe, and a CLI that writes its error step and then goes quiet writes no EOF at all. Reading on the
-    pipe alone waited 88 minutes on the captured 2026-11-28 run and wrote no record.
-    `result_grace` is the launcher's shared result grace (sidecar_common.sh SC_RESULT_GRACE_SEC): the
-    time agy's own result row still has to land after the error step. None leaves the error step to
-    agy's own exit. agy's rows carry no time, so each JSON row is written with a `timestamp` for the
-    watcher's progress reading."""
-    proc = subprocess.Popen(argv, stdin=stdin, stdout=subprocess.PIPE)
-    stopped = None
-    errored = False
+    The read runs in a thread so the loop can end on the process's exit and on the terminal error step, not only on
+    EOF: a process agy started inherits its stdout, so agy's own exit does not close the pipe, and a CLI that writes
+    its error step and then goes quiet writes no EOF at all. Reading on the pipe alone waited 88 minutes on the
+    captured 2026-11-28 run and wrote no record. `result_grace` is the time agy's own result row still has to land
+    after the error step; None leaves the error step to agy's own exit. agy's rows carry no time, so each JSON row is
+    written with a `timestamp` for the watcher's progress reading, and a finished tool step with its `call`
+    (`_stream_line`)."""
     rows = queue.Queue()
 
     def pump():
@@ -256,44 +260,33 @@ def run(stream_path, argv, stdin=None, servers=READ_ONLY_SERVERS, result_grace=N
     threading.Thread(target=pump, daemon=True).start()
     error_until = None   # set by the terminal error step; agy's own result row still gets this long to land
     drain_until = None   # set at agy's exit: a process it started may hold the pipe open
-    with open(stream_path, "wb") as out:
+    with open(stream_path, "ab") as out:
         while True:
             try:
                 raw = rows.get(timeout=0.25)
             except queue.Empty:
                 now = time.monotonic()
                 if error_until is not None and now >= error_until:
-                    errored = True
                     _kill_tree(proc)
-                    break
+                    return None, True
                 if drain_until is None and proc.poll() is not None:
                     drain_until = now + PIPE_DRAIN_SEC
                 if drain_until is not None and now >= drain_until:
-                    break
+                    return None, False
                 continue
             if raw is None:
-                break
-            out.write(_stamped(raw))
+                return None, False
+            out.write(_stream_line(raw))
             out.flush()
             line = raw.decode("utf-8", "replace")
             stopped = ungoverned_start(line, servers)
             if stopped:
                 _kill_tree(proc)
-                break
-            if result_grace is not None:
-                # The bound is SILENCE after the error step, not the step alone: a line that follows
-                # proves agy is still reporting, and its result row must get to land.
-                if error_until is not None or terminal_error(line):
-                    error_until = time.monotonic() + float(result_grace)
-    try:
-        rc = proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        rc = ERRORED_RC
-    if stopped:
-        return STOPPED_RC, stopped
-    if errored:
-        return ERRORED_RC, None
-    return rc, None
+                return stopped, False
+            # The bound is SILENCE after the error step, not the step alone: a line that follows proves agy is still
+            # reporting, and its result row must get to land.
+            if result_grace is not None and (error_until is not None or terminal_error(line)):
+                error_until = time.monotonic() + float(result_grace)
 
 
 def _norm(path):
@@ -347,7 +340,19 @@ def _served(init_model, model):
     return init_model
 
 
-def parse(text, model, rc, allowed_names, roots, schema=None):
+def bench_inputs(env):
+    """The staged files a bench cell's prompt names (BENCH_ARM_INPUT_FILES, `|`-joined), else None outside a bench
+    arm. A cell must not read its neighbours' answers, which sit beside these files: each file is readable and its
+    folder is not. No other job's reads are confined."""
+    if not env.get("BENCH_ARM"):
+        return None
+    return [f for f in env.get("BENCH_ARM_INPUT_FILES", "").split("|") if f]
+
+
+def parse(text, model, rc, allowed_names, roots, schema=None, cell_files=None):
+    """The result envelope of one agy stream. A write outside `roots` fails the run. A read outside them fails only a
+    bench cell (`cell_files` is a list, `bench_inputs`)."""
+    readable = {_norm(f) for f in cell_files or ()}
     events = _events(text)
     init = next((e.get("init") for e in events if e.get("event") == "init"), None) or {}
     conversation = next((e.get("conversation_id") for e in events if e.get("event") == "init"), None)
@@ -371,9 +376,11 @@ def parse(text, model, rc, allowed_names, roots, schema=None):
             continue
         if tool not in granted:
             outside.append({"tool": tool, "state": state, "why": "not granted to this kind"})
-        for path in _paths((step.get("tool_info") or {}).get("parameters")):
-            if not _inside(path, roots) and not (tool in READ and _own_spill(path, conversation)):
-                outside.append({"tool": tool, "state": state, "why": "outside the root", "path": path})
+        for named in _paths((step.get("tool_info") or {}).get("parameters")):
+            path = os.path.join(roots[0], named)  # agy runs in its first root, and this process elsewhere
+            if not _inside(path, roots) and not (tool in READ and (
+                    cell_files is None or _own_spill(path, conversation) or _norm(path) in readable)):
+                outside.append({"tool": tool, "state": state, "why": "outside the root", "path": named})
     answer = (result.get("response") or "").strip()
     status = result.get("status")
     failed = status != "SUCCESS" or rc != 0 or not answer or bool(outside)
@@ -381,7 +388,8 @@ def parse(text, model, rc, allowed_names, roots, schema=None):
     if schema is not None and not failed:
         try:
             fenced = re.fullmatch(r"```(?:json)?\s*\n(.*)\n```", answer, re.S)
-            structured = json.loads(fenced.group(1) if fenced else answer)
+            answer = fenced.group(1) if fenced else answer
+            structured = json.loads(answer)
             validate(structured, schema)
         except ValueError as exc:
             failed, structured = True, None
@@ -413,63 +421,235 @@ def parse(text, model, rc, allowed_names, roots, schema=None):
     return envelope
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(prog="agy_seat.py")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    pl = sub.add_parser("plan")
-    pl.add_argument("--resolved")
-    pl.add_argument("--disallowed", default="")
-    pl.add_argument("--profile")
-    r = sub.add_parser("run")
-    r.add_argument("--stream", required=True)
-    # Required: the launcher always passes the shared SC_RESULT_GRACE_SEC, and a launch that forgot it
-    # would wait out agy's silence the way the 2026-11-28 run did.
-    r.add_argument("--result-grace", type=float, required=True)
-    r.add_argument("--servers", default=",".join(READ_ONLY_SERVERS))
-    r.add_argument("agy", nargs=argparse.REMAINDER)
-    p = sub.add_parser("parse")
-    p.add_argument("--stream", required=True)
-    p.add_argument("--model", required=True)
-    p.add_argument("--rc", type=int, required=True)
-    p.add_argument("--resolved", default=None)
-    p.add_argument("--disallowed", default="")
-    p.add_argument("--servers", default=",".join(READ_ONLY_SERVERS))
-    p.add_argument("--root", required=True)
-    p.add_argument("--add-dir", action="append", default=[])
-    p.add_argument("--schema")
-    args = ap.parse_args(argv)
-    if args.cmd == "plan":
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        from model_registry import print_launch_facts  # one writer for the block a launcher sources
-        profile = json.loads(args.profile) if args.profile else None
-        print_launch_facts(plan(agy_bin(), resolved=args.resolved,
-                                disallowed=args.disallowed, profile=profile))
-    elif args.cmd == "run":
-        cmd = args.agy[1:] if args.agy[:1] == ["--"] else args.agy
-        if not cmd:
-            ap.error("run needs the agy argv after --")
-        rc, stopped = run(args.stream, cmd, servers=_builtins(args.servers),
-                          result_grace=args.result_grace)
-        if stopped:
-            print(f"[sidecar] agy started `{stopped}`, a tool no settings rule reaches; stopped the run.",
-                  file=sys.stderr)
-        elif rc == ERRORED_RC:
-            print("[sidecar] agy wrote its terminal error step and then stayed silent; ended the run.",
-                  file=sys.stderr)
-        return rc
-    else:
-        with open(args.stream, encoding="utf-8", errors="replace") as fh:
+def claude_chain(workdir):
+    """The CLAUDE layers a root without an `.agents` workspace gets on stdin: the run root's CLAUDE.md (its `.claude/`
+    first, else the harness's own) and each existing `@` import, up to 4 hops, fences and cycles skipped."""
+    near = (os.path.join(workdir, ".claude"), workdir)
+    base = next((b for b in near if os.path.isfile(os.path.join(b, "CLAUDE.md"))), str(HARNESS))
+    found, seen = [], set()
+
+    def walk(path, depth):
+        key = os.path.normcase(os.path.abspath(path))
+        if key in seen or not os.path.isfile(path):
+            return
+        seen.add(key)
+        with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
             text = fh.read()
+        found.append(text)
+        if depth >= 4:
+            return
+        fence = ""
+        for line in text.split("\n"):
+            line = line.rstrip("\r")
+            marker = line.lstrip()[:3]
+            if marker in ("```", "~~~"):
+                fence = marker if not fence else "" if fence == marker else fence
+                continue
+            if fence or not line.startswith("@"):
+                continue
+            target = line[1:].rstrip()
+            if not target or target[0].isspace():
+                continue
+            target = os.path.expanduser(target.replace("\\ ", " "))
+            walk(os.path.join(os.path.dirname(os.path.abspath(path)), target), depth + 1)
+
+    walk(os.path.join(base, "CLAUDE.md"), 0)
+    return found
+
+
+def workspace(root):
+    """True when the run root now holds the `.agents` workspace: a checkout of this project. Any other root (a bench
+    cell) gets nothing and no project hook."""
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        agy_workspace.main(["write", "--root", root])
+    return said.getvalue().startswith("wrote")
+
+
+def stdin_text(root, appended, hookless_chain, schema, prompt):
+    """What agy reads on stdin; a Claude child gets `appended` as its system-prompt file."""
+    parts = ["Repository root: %s\n\n" % root, appended, "\n"]
+    parts += [text + "\n" for text in hookless_chain]
+    if schema:
+        parts.append("Return ONLY one JSON object that matches the schema given to the CLI: no markdown fence, no "
+                     "prose.\n\n")
+    parts.append(prompt + "\n")
+    return "".join(parts)
+
+
+class Agy:
+    """The runner's `agy` client (tools/job_call.py `Claude` states the interface)."""
+
+    resumes = False
+    KINDS = ("scout", "lens", "reviewer", "author", "judge", "gate", "arm")  # `lens` reaches the retired-kind answer
+    VALUE_FLAGS = ("-m", "-e", "-t", "-l", "-d", "-f", "-R", "-P", "-G", "-S", "-D", "-C", "-x", "-T", "-B", "-Q",
+                   "-Y", "-a", "-Z")
+    SWITCHES = ("-X", "-A", "-U", "-W")
+    CHECK_FLAGS = (("-m",), ("-A", "-U", "-W"))
+
+    def refuse_flags(self, argv, check=False):
+        values, switches = self.CHECK_FLAGS if check else (self.VALUE_FLAGS, self.SWITCHES)
+        takes = False
+        for token in argv:
+            if takes:
+                takes = False
+            elif token == "-r" and not check:
+                raise _refused(2, "-r refused: the antigravity seat runs one fresh conversation per job")
+            elif token == "--":
+                return
+            elif token in values:
+                takes = True
+            elif token.startswith("-") and len(token) > 1 and token not in switches:
+                raise _refused(2, "flag %s refused: the antigravity seat does not serve it" % token)
+        if takes:
+            raise _refused(2, "missing flag value")
+
+    def check_kind(self, job):
+        if job.kind not in self.KINDS:
+            raise _refused(2, "-G %s refused: the antigravity seat serves scout, reviewer, author, judge, gate and arm "
+                              "only" % job.kind)
+        if job.kind == "reviewer" and not job.schema:
+            raise _refused(2, "-G reviewer requires -S <schema>")
+        if not os.path.isdir(job.workdir):
+            raise _refused(2, "-d directory missing: %s" % job.workdir)
+        if not job.schema:
+            return
+        if not os.path.isfile(job.schema):
+            raise _refused(2, "-S schema missing: %s" % job.schema)
+        try:
+            with open(job.schema, encoding="utf-8") as fh:
+                check_schema(json.load(fh))
+        except (ValueError, OSError) as exc:
+            raise _refused(2, "-S schema refused: %s" % exc) from None
+
+    def find(self, job):
+        found = agy_bin()
+        if not os.path.isfile(found):
+            raise _refused(4, "agy CLI missing")
+        return [found]
+
+    def load_credential(self, job, check=False):
+        job.credential_source = "agy's own login"
+
+    def prove(self, job, check=False):
+        """`agy models` proves the login and the row's id with no model request. The verdict keys on the exit code and
+        the listing, never on message text."""
+        model = job.facts["SC_UPSTREAM"]
+        done = subprocess.run([*job.program, "models"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT)
+        said = done.stdout.decode("utf-8", "replace")
+        if done.returncode == 0 and model in said:
+            return
+        why = ("agy not signed in; run agy once in a terminal"
+               if done.returncode or not re.search(r"[a-z0-9]+(-[a-z0-9.]+)+", said) else "agy lists no %s" % model)
+        raise _refused(3, "UNAVAILABLE (%s)" % why if check else
+                       "[sidecar] REFUSING %s (%s): %s" % (job.alias, job.model, why))
+
+    def ok_line(self, job, probed):
+        return "OK (model=%s cli=agy; no model request)" % job.facts["SC_UPSTREAM"]
+
+    def shape(self, job):
+        """What the call reads beyond the flags: agy's settings and the record's tool profile."""
+        profile = job.profile
+        job.agy_servers = granted_servers(profile.get("mcpServers") or [])
+        job.agy_builtins = granted(profile["builtins"], _builtins(job.disallowed))
+        job.agy_settings = settings(job.agy_builtins, job.agy_servers)
+        job.profile = seat_profile(profile)
+        job.max_output, job.settings, job.run_cwd = "", "", os.path.abspath(job.workdir)
+        job.window = str(job.facts.get("SC_CONTEXT_TOKENS") or "")
+
+    def declared_window(self, job):
+        return job.window
+
+    def prepare(self, job):
+        """The run root's workspace, the settings file and the stdin prompt, once the job has room to start."""
+        import job_call
+        try:
+            hookless = not workspace(job.run_cwd)
+        except Exception as exc:
+            raise _refused(2, "[sidecar] could not write the run root's .agents workspace (%s)" % exc) from None
+        appended = job_call.appended_text(job, hookless=hookless)
+        job.append_chars = len(appended)
+        chain = claude_chain(job.run_cwd) if hookless and job.disclosure == "full" else []
+        job.stdin = stdin_text(job.run_cwd, appended, chain, job.schema, job.prompt)
+        job.settings_file = job_call.scratch_file(job, json.dumps(job.agy_settings) + "\n")
+
+    def stdin(self, job):
+        return job.stdin.encode("utf-8", "surrogateescape")
+
+    def call(self, job, resume=""):
+        import job_call
+        env = job_call._shared_env(job, os.environ)
+        env.pop("CLAUDE_CODE_ENTRYPOINT", None)  # the client is not Claude: its bridged hooks read the transport alone
+        env["PWD"] = job.run_cwd.replace("\\", "/")
+        argv = [*job.program, "--output-format", "stream-json", "--model", job.facts["SC_UPSTREAM"], "--settings",
+                job.settings_file, "--disable-slash-commands"]
+        argv += ["--effort", job.effort] if job.effort not in ("", "none") else []
+        argv += ["--json-schema", os.path.abspath(job.schema)] if job.schema else []
+        argv += ["--print-timeout", job.timeout + "s"] if job.timeout else []
+        for folder in job.add_dirs:
+            argv += ["--add-dir", os.path.abspath(folder)]
+        return env, argv
+
+    def watched(self, job):
+        return True  # agy always writes a JSON event stream, whatever -o says
+
+    def bound(self, job):
+        return None  # agy ends itself at --print-timeout
+
+    def stdout(self, out):
+        return subprocess.PIPE
+
+    def follow(self, job, proc, path):
+        grace = int(os.environ.get("SIDECAR_RESULT_GRACE_SEC") or 30)
+        return Follower(proc, path, job.agy_servers, grace or None)
+
+    def result(self, job, code, text):
+        """(exit code, output): the result envelope, which also ends the progress stream. On a usage limit the
+        runner's own limit line ends the stream instead."""
         schema = None
-        if args.schema:
-            with open(args.schema, encoding="utf-8") as fh:
+        if job.schema:
+            with open(job.schema, encoding="utf-8") as fh:
                 schema = json.load(fh)
-        granted_names = allowed(granted(_builtins(args.resolved), _builtins(args.disallowed)),
-                                _builtins(args.servers))
-        envelope = parse(text, args.model, args.rc, granted_names, [args.root] + args.add_dir, schema)
-        sys.stdout.buffer.write((json.dumps(envelope, ensure_ascii=False) + "\n").encode("utf-8"))
-    return 0
+        envelope = parse(text, job.facts["SC_UPSTREAM"], code, allowed(job.agy_builtins, job.agy_servers),
+                         [job.run_cwd] + [os.path.abspath(d) for d in job.add_dirs], schema, bench_inputs(os.environ))
+        output = json.dumps(envelope, ensure_ascii=False)
+        if code == 0 and envelope["is_error"]:
+            code = 1
+        if job.progress and not job.limited:
+            with open(job.progress, "ab") as fh:
+                fh.write(output.encode("utf-8", "surrogateescape") + b"\n")
+        return code, output
+
+    def refusal_output(self, code):
+        """A foreground launch that stopped before agy still leaves a result in <record>.out."""
+        return json.dumps({"type": "result", "result": "Launcher stopped before an agy result (exit %d); see stderr."
+                                                       % code, "structured_output": None, "is_error": True})
+
+    def login_help(self, job, unauthorized):
+        return "[sidecar] agy not signed in on plan %s; run agy once in a terminal." % job.plan
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+class Follower(threading.Thread):
+    """`follow` beside the runner's watch loop. `failed` after `join`: agy was stopped, so its exit says nothing."""
+
+    def __init__(self, proc, path, servers, grace):
+        super().__init__(daemon=True)
+        self.proc, self.path, self.servers, self.grace = proc, path, servers, grace
+        self.failed = False
+        self.start()
+
+    def run(self):
+        stopped, errored = follow(self.proc, self.path, self.servers, self.grace)
+        self.failed = bool(stopped) or errored
+        if stopped:
+            print("[sidecar] agy started `%s`, a tool no settings rule reaches; stopped the run." % stopped,
+                  file=sys.stderr, flush=True)
+        elif errored:
+            print("[sidecar] agy wrote its terminal error step and then stayed silent; ended the run.",
+                  file=sys.stderr, flush=True)
+
+
+def _refused(code, *lines):
+    from job_call import Refused  # job_call imports the registry; agy_quota_probe reads only agy_bin
+    return Refused(code, *lines)

@@ -40,7 +40,7 @@ def _workflow(sid, tier="architect", model="planted-pin"):
 
 def _run(payload, env):
     result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), capture_output=True,
-                            text=True, timeout=60, env=env)
+                            text=True, env=env)
     assert result.returncode in (0, 2) and "Traceback" not in result.stderr, result.stderr[-800:]
     out = result.stdout.strip()
     if not out or out == "{}":

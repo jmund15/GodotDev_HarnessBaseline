@@ -9,13 +9,13 @@ checklists.
 
 ## Domain classification
 
-Classify what the PR enables, not its file extensions. Read the project's `Domain Split` and subsystem
+Classify what the PR enables, not its file extensions. Read the project's domain split and subsystem
 registry before classifying paths.
 
 | Domain | Signal | User testing? |
 |---|---|---|
 | **Logic** | behavior assigned to the project's Logic domain | No; automated tests suffice |
-| **Gameplay** | player-visible or player-felt behavior assigned to the Gameplay domain | Yes for subjective feel |
+| **Gameplay** | player-visible or player-felt behavior assigned to the Gameplay domain; the diff sets oracle = owner (`skills/_brainstorm_shared/execution_depth.md` §Fields): a tag path matches, or the change adds something only a person can judge | Yes for subjective feel |
 | **Data** | authored data only, with no new runtime behavior | No; validate the data |
 | **Meta** | harness, docs, build, or repository-only changes | No |
 | **Framework** | reusable-framework change or submodule pointer | Depends on the changed behavior |

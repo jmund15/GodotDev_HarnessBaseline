@@ -4,7 +4,7 @@ description: Create or update a roadmap and Part states; /mvp_plan authors MVP n
 
 # /update_roadmap
 
-Single executor for `roadmap.md` edits. Source of truth for the roadmap schema: [`_brainstorm_shared/common.md`](../skills/_brainstorm_shared/common.md) §6.
+Single executor for `roadmap.md` edits. Source of truth for the roadmap schema: [`_brainstorm_shared/roadmap_schema.md`](../skills/_brainstorm_shared/roadmap_schema.md) §6.
 
 **Mode: batch-propose.** All proposed edits assembled into one diff; single user approval applies everything (Parts table + Mermaid + derived views + Spawned sub-brainstorms + MVP check-mark/Status recompute + Revision Log). Iterative per-edit confirmation is NOT this command's job, and batch mode is single approval, never zero approval: the vault is not a git repository, so the diff is the owner's only checkpoint against silent drift, and a second approval would re-ask the same diff.
 
@@ -34,9 +34,9 @@ Read each step's reference file when you reach that step; none of them auto-load
 
 1. **Locate `roadmap.md`** — read [`reference/update_roadmap_locate.md`](reference/update_roadmap_locate.md) §Locating or creating the roadmap, and §Child sub-roadmap creation when the `architecture_brainstorm` skill's Doc-and-review Step 8 spawns a child subfolder.
 2. **Resolve proposed edits from inputs** — read [`reference/update_roadmap_resolve.md`](reference/update_roadmap_resolve.md) for the idea-brainstorm routing table, the arch-brainstorm state mapping, the spawn transition to `submap-pending`, and the split/re-authoring paths. End by writing the resolved edits into a candidate: an edited copy of each target `roadmap.md` under `.claude/scratch/update_roadmap/`. Bump `last_revised` to today only in a candidate whose resolved edits change the roadmap, so a repeated invocation that resolves to no change keeps the Step 8 empty-diff path.
-3. **Run the generator, then validate the edited Parts table** — when the project's roadmap generator (§6.13) has a single-roadmap mode, run it over every candidate together, so cross-roadmap resolution sees the whole batch; the project's roadmap-index command names the invocation. It returns each rendered document and the Structural and Wikilink warnings. Then read [`reference/update_roadmap_validate.md`](reference/update_roadmap_validate.md) for the checks it does not run and the fix-recipes. Without a generator, the candidate is the working document. Then run `python3 .claude/tools/roadmap_pos.py <candidate> --apply` on each candidate: it sets every Pos from the Deps (`roadmap_schema.md` §6.2 *Pos*). Warnings surface as `⚠` markers in the Step 7 diff; the user decides apply-anyway or revise.
-4. **Review the Mermaid diagram** — the Step 3 generator run rendered it; read [`reference/update_roadmap_render.md`](reference/update_roadmap_render.md) §Step 4 — Render Mermaid diagram for what to review, and how to render it by hand without a generator.
-5. **Review derived views and the MVP recompute** — the Step 3 generator run computed them; read [`reference/update_roadmap_render.md`](reference/update_roadmap_render.md) §Step 5 — Compute derived views and §Step 5 — MVP Checkpoints recompute for what to review, and how to compute them by hand without a generator.
+3. **Run the generator, then validate the edited Parts table** — when the project's roadmap generator (`roadmap_triggers_mvp.md` §6.13) has a single-roadmap mode, run it over every candidate together, so cross-roadmap resolution sees the whole batch; the project's roadmap-index command names the invocation. It returns each rendered document and the Structural and Wikilink warnings. Then read [`reference/update_roadmap_validate.md`](reference/update_roadmap_validate.md) for the checks it does not run and the fix-recipes. Without a generator, the candidate is the working document. Then run `python3 .claude/tools/roadmap_pos.py <candidate> --apply` on each candidate: it sets every Pos from the Deps (`roadmap_schema.md` §6.2 *Pos*). Warnings surface as `⚠` markers in the Step 7 diff; the user decides apply-anyway or revise.
+4. **Review the Mermaid diagram** — the Step 3 generator run rendered it. Review the regenerated block in the Step 7 diff and never hand-edit it: fix the Parts table and rerun. Without a generator, render it from `roadmap_schema.md` §6.4, classDef block verbatim, under the `## Current state — Mermaid` heading (palette and renderer constraints: the `mermaid_diagrams` skill).
+5. **Review derived views and the MVP recompute** — the same run computed them. Review the views and the changed check-marks, Status lines and warnings in the Step 7 diff. Without a generator, compute the views from `roadmap_schema.md` §6.5 and replace the existing derived-view sections, and recompute MVPs from `roadmap_triggers_mvp.md` §6.11 *Status* and *Auto-computation*; narrative MVP fields are never touched.
 6. **Compose the revision log entry** — read [`reference/update_roadmap_close.md`](reference/update_roadmap_close.md) §Step 6 — Compose revision log entry for the owning format.
 7. **Present the batch diff** — read [`reference/update_roadmap_close.md`](reference/update_roadmap_close.md) §Step 7 — Present batch diff for the nine items the diff must cover.
 8. **Apply** — read [`reference/update_roadmap_close.md`](reference/update_roadmap_close.md) §Step 8 — Apply, including the empty-diff no-op path
@@ -64,19 +64,19 @@ All standalone ops route through Steps 3-9 (validate, regen, present diff, apply
 |---|---|
 | Verb not recognized (e.g., `/update_roadmap whatevs Foo`) | List the valid verbs from the operations table above; exit without edits. |
 | `<part-name>` doesn't resolve in the target roadmap | List candidate Parts; exit without edits. Don't auto-propose creating a new Part — Part creation routes through brainstorm-skill invocation. |
-| `transition <part> to <state>` with invalid `<state>` | List the 11 valid States from [common.md](../skills/_brainstorm_shared/common.md) §6.3; exit without edits. |
+| `transition <part> to <state>` with invalid `<state>` | List the 11 valid States from [roadmap_schema.md](../skills/_brainstorm_shared/roadmap_schema.md) §6.3; exit without edits. |
 | `rename <old> <new>` where `<new>` collides with an existing Part name | Refuse — silent rename would corrupt Deps references on the collision target. Exit with the conflict named. User resolves by picking a non-colliding name or `retire`-ing the existing Part first. |
 | `split <part> into <new-1>` (only one child supplied) | Refuse — split produces 2+ children by definition. (Use `rename` for 1→1.) Exit. |
 | `split <part> into ...` where any new name collides with an existing Part | Refuse — same name-collision rationale as `rename`. Exit with the conflict named. |
-| Target roadmap doesn't exist (no `roadmap.md` in CWD or any ancestor) | Per Step 1, propose creating one from the `common.md` §6 schema (user confirmation required) before applying the standalone op. |
+| Target roadmap doesn't exist (no `roadmap.md` in CWD or any ancestor) | Per Step 1, propose creating one from the `roadmap_schema.md` §6 schema (user confirmation required) before applying the standalone op. |
 
 ---
 
 ## Cross-references
 
-- [`_brainstorm_shared/common.md`](../skills/_brainstorm_shared/common.md) — roadmap.md schema (source of truth). §6 is the schema; §6.4 + §6.5 specify the heading anchors the Step 3 generator run (Step 4 / Step 5 by hand without one) replaces; §6.8 governs cross-folder dep resolution.
+- [`_brainstorm_shared/roadmap_schema.md`](../skills/_brainstorm_shared/roadmap_schema.md) — roadmap.md schema (source of truth). §6 is the schema; §6.4 + §6.5 specify the heading anchors the Step 3 generator run (Step 4 / Step 5 by hand without one) replaces; §6.8 governs cross-folder dep resolution.
 - [`_brainstorm_shared/roadmap_triggers_mvp.md`](../skills/_brainstorm_shared/roadmap_triggers_mvp.md) §6.10 is canonical for the Step 3 Trigger validators.
-- [`_brainstorm_shared/common.md`](../skills/_brainstorm_shared/common.md) §5.1 is the spawn-placement convention informing Step 7's Spawned sub-brainstorms updates.
+- [`_brainstorm_shared/doc_conventions.md`](../skills/_brainstorm_shared/doc_conventions.md) §5.1 is the spawn-placement convention informing Step 7's Spawned sub-brainstorms updates.
 - [`_brainstorm_shared/existing_doc_check.md`](../skills/_brainstorm_shared/existing_doc_check.md) §1.2 is stale-roadmap remediation.
 - [`architecture_brainstorm/SKILL.md`](../skills/architecture_brainstorm/SKILL.md) — invokes this command as its final step
 - [`idea_brainstorm/SKILL.md`](../skills/idea_brainstorm/SKILL.md) — invokes this command as its final step

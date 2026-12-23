@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Proof for workflows/worklog_relevance.js: a delegate that cannot read its mandate, the titles index or the
-// Obsidian worklog has one truthful outcome, `checked.stoppedAt: 'blocked'` with the cause in `basis`, in both
-// schema copies, the pointer prompt and the mandate; the workflow returns that status, never a clean sweep.
+// Obsidian worklog has one truthful outcome, `checked.stoppedAt: 'blocked'` with the cause in `basis`, in the
+// schema, the pointer prompt and the mandate; the workflow returns that status, never a clean sweep.
 // Run: node .claude/tests/worklog_relevance_blocked_test.js
 const fs = require('fs')
 const path = require('path')
@@ -10,7 +10,6 @@ const assert = require('node:assert/strict')
 const engineRun = require('./_engine_run')
 
 const WF = path.join(__dirname, '..', 'workflows')
-const fileSchema = JSON.parse(fs.readFileSync(path.join(WF, 'worklog_relevance.schema.json'), 'utf8'))
 const BLOCKED = { overlaps: [], checked: { indexRead: false, obsidianOpened: false, shortlisted: [],
   stoppedAt: 'blocked', basis: 'the mandate path was denied, so no check ran' } }
 
@@ -27,7 +26,6 @@ const check = (ok, label) => { console.log((ok ? 'ok   ' : 'FAIL ') + label); if
     thunks => Promise.all(thunks.map(fn => fn())), () => {}, message => logs.push(message))
   const enumOf = s => s.properties.checked.properties.stoppedAt.enum
   check(enumOf(schema).includes('blocked'), 'the workflow schema admits stoppedAt blocked')
-  check(enumOf(fileSchema).includes('blocked'), 'the sidecar schema file admits stoppedAt blocked')
   check(Object.keys(BLOCKED.checked).every(k => k in schema.properties.checked.properties),
     'a blocked result uses only fields the strict schema allows')
   check(prompt.includes('blocked') && !prompt.includes('couldNotSatisfy'),

@@ -85,15 +85,15 @@ Verify the asset's license on its page by matching the canonical instrument URL,
 
 **Freesound requires a key.** Anonymous calls return `401
 {"detail":"Authentication credentials were not provided."}`. The key lives **outside the repo** at
-`~/.config/freesound/api_key` — never in the tree, never in a `.tres`, never in a commit:
+`~/.config/freesound/api_key` — never in the tree, never in a `.tres`, never in a commit. Search with the
+project's script, which applies the CC0 filter and prints the ledger fields:
 
 ```
-curl -H "Authorization: Token $(cat ~/.config/freesound/api_key)" \
-  'https://freesound.org/apiv2/search/text/?query=impact&filter=license%3A%22Creative%20Commons%200%22&fields=id,name,license,username,duration,channels,samplerate,type,tags'
+python3 .claude/scripts/freesound_search.py "<two words>"
 ```
 
-Request `fields=` explicitly — it returns every ledger field plus `tags` and `duration` in one call,
-which is why Freesound beats scraping an HTML listing. Keep query terms short; widen the duration filter before adding terms.
+It prints only one-shots inside its `MIN_DURATION`–`MAX_DURATION` gate, so a longer sound (ambience, a
+loop) needs that gate widened in the script.
 
 **Archives and audio formats:**
 

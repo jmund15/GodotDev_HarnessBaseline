@@ -11,13 +11,6 @@ Each load also sets the compaction-scoped `skill_loads:<name>` key (`skill_in_co
 `skill_in_context:<name>` key), which a compaction clears. A subagent
 shares its parent's session_id, so its load (payload `agent_id`) sets `skill_loads:<name>@<agent_id>` and
 leaves `skills_loaded` and the ladder note to the parent: one agent's load never puts a skill in another's context.
-A load records the digest of the `SKILL.md` body it delivered: a Read, the file it read (any checkout's); a Skill
-call or typed command, the session project's copy, which the client delivers. A session holding a copy the file has
-since left behind is not in context until it reloads, as a skill re-attached whole after a compaction counts only
-while its body still matches the file (`_hook_state.skill_in_context`). A Skill call or typed command also records
-the root it read that copy from, so a dispatch gate in a launcher child (no `CLAUDE_PROJECT_DIR`, cwd in the
-launching checkout) can rule the Skill route out of its deny when the two checkouts' copies differ
-(`model_ladder_gate.skill_step`).
 Consumers: harness_edit_skill_reminder.py denies harness-file edits until `skill_in_context` holds for
 "instruction_quality"; workflow_provider_guard.py skips its ladder fallback once "orchestration" is in
 `skills_loaded`, which survives compaction (keyed by session_id, which persists across /compact).
@@ -111,11 +104,7 @@ def process(input_data, merged_size=0):
 
     if not agent_id:
         update_json_locked(state_path(session_id), record)
-    if tool == "Read":
-        digest, delivered_from = _read_digest(input_data), ""
-    else:
-        digest, delivered_from = _loaded_digest(bare, input_data)
-    mark_skill_in_context(session_id, bare, agent_id, digest=digest, delivered_from=delivered_from)
+    mark_skill_in_context(session_id, bare, agent_id)
     note = ""
     if bare == "orchestration" and not agent_id and fire_once_since_compaction(session_id, "skill_load_marker:ladder"):
         note = ladder_note()
@@ -162,33 +151,6 @@ def _read_root(payload):
     never the checkout the session started in."""
     import _reach
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(_reach.read_path(payload)))))
-
-
-def _read_digest(payload):
-    """The body digest of the `SKILL.md` a full Read just delivered, whichever checkout holds it; None when it
-    cannot be read."""
-    try:
-        import _compaction_record
-        import _reach
-        with open(_reach.read_path(payload), encoding="utf-8") as fh:
-            return _compaction_record.skill_body_digest(fh.read())
-    except Exception:
-        return None
-
-
-def _loaded_digest(name, payload):
-    """`(digest, root)` for the `SKILL.md` a Skill call or typed command just delivered: the body now on disk
-    under the session project, kept with the record so a session holding it is denied once the file changes
-    (`_hook_state.skill_in_context`), and the root it came from, kept so a launcher child can tell whether a
-    Skill call would credit its own checkout (`model_ladder_gate.skill_step`). `(None, "")` when it cannot be
-    read."""
-    try:
-        import _compaction_record
-        import _win_path
-        root = _win_path.native_path(os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd())
-        return _compaction_record.skill_file_digest(name, root), root
-    except Exception:
-        return None, ""
 
 
 def read_skill_name(payload):

@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.join(CLAUDE, "tools"))
 import harness_tests  # noqa: E402
 import proof_cost  # noqa: E402
 from _hook_call import copy_repo  # noqa: E402
+import _git_fixture as fx  # noqa: E402
 
 FAILURES = []
 
@@ -161,9 +162,7 @@ def git(repo, *args):
 def make_repo():
     """A committed base holding a passing and a passing-then-red proof, and a working tree that changes both."""
     repo = tempfile.mkdtemp(prefix="proof_cost_fixture_")
-    git(repo, "init", "-q")
-    git(repo, "config", "user.email", "t@t")
-    git(repo, "config", "user.name", "t")
+    fx.init_repo(repo)
     tests = os.path.join(repo, ".claude", "tests")
     os.makedirs(tests)
     pass_proof = os.path.join(tests, "test_tiny_pass.py")
@@ -172,9 +171,7 @@ def make_repo():
         fh.write("import sys\nsys.exit(0)\n")
     with open(red_proof, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("import sys\nsys.exit(0)\n")
-    git(repo, "add", "-f", "--all")
-    git(repo, "commit", "-qm", "base")
-    base = git(repo, "rev-parse", "HEAD")
+    base = fx.commit_all(repo, "base", force=True)
     with open(pass_proof, "a", encoding="utf-8", newline="\n") as fh:
         fh.write("\n# changed\n")
     with open(red_proof, "w", encoding="utf-8", newline="\n") as fh:
@@ -192,17 +189,13 @@ def copy_fixture(template):
 def make_fold_repo():
     """A base holding two passing proofs, and a change folding one into the other: two at base, one at change."""
     repo = tempfile.mkdtemp(prefix="proof_cost_fold_")
-    git(repo, "init", "-q")
-    git(repo, "config", "user.email", "t@t")
-    git(repo, "config", "user.name", "t")
+    fx.init_repo(repo)
     tests = os.path.join(repo, ".claude", "tests")
     os.makedirs(tests)
     for name in ("test_keep.py", "test_fold.py"):
         with open(os.path.join(tests, name), "w", encoding="utf-8", newline="\n") as fh:
             fh.write("import sys\nsys.exit(0)\n")
-    git(repo, "add", "-f", "--all")
-    git(repo, "commit", "-qm", "base")
-    base = git(repo, "rev-parse", "HEAD")
+    base = fx.commit_all(repo, "base", force=True)
     with open(os.path.join(tests, "test_keep.py"), "a", encoding="utf-8", newline="\n") as fh:
         fh.write("\n# folded\n")
     os.remove(os.path.join(tests, "test_fold.py"))
@@ -256,7 +249,7 @@ def case_fold_sums_each_side_over_its_proofs():
 def case_base_checkout_is_real_and_removed(template):
     repo, base, pass_proof, _ = copy_fixture(template)
     try:
-        with harness_tests._revision_checkout(repo, base) as checkout:
+        with proof_cost._revision_checkout(repo, base) as checkout:
             copied = os.path.join(checkout, ".claude", "tests", "test_tiny_pass.py")
             check("the base checkout holds the proof", os.path.isfile(copied), copied)
             with open(copied, encoding="utf-8") as fh:
@@ -274,27 +267,28 @@ def case_measure_drives_real_runs_once_per_side(template):
     try:
         os.environ["HARNESS_SLOT_DIR"] = os.path.join(repo, "slots")
         os.environ["HARNESS_MACHINE_SLOTS"] = "1"
-        ctx = harness_tests._run_context(root=repo)
-        real_launch = ctx.launch
+        real_launch = harness_tests._default_launch
         repo_norm = os.path.normcase(os.path.abspath(repo))
-        order, timeouts, answers = [], {}, []
+        order, answers, jobs = [], [], []
 
         def launch(job):
             side = "change" if os.path.normcase(os.path.abspath(job.root)) == repo_norm else "base"
             order.append((side, os.path.basename(job.proof)))
-            timeouts.setdefault(os.path.basename(job.proof), set()).add(job.timeout)
+            jobs.append(job)
             answer = real_launch(job)
             answers.append((side, os.path.basename(job.proof), answer))
             return answer
 
-        ctx = dataclasses.replace(ctx, launch=launch)
         new_proof = os.path.join(os.path.dirname(pass_proof), 'test_new.py')
         with open(new_proof, 'w', encoding='utf-8') as fh:
             fh.write('pass\n')
-        git(repo, 'add', '--all')
-        git(repo, 'commit', '-qm', 'change')
-        report = proof_cost.measure(repo, [pass_proof, red_proof, new_proof], 'HEAD^', ctx=ctx,
-                                    probe=proof_cost.probe_report({"before": 6, "after": 8}))
+        fx.commit_all(repo, 'change')
+        with patch.object(harness_tests, "_default_launch", launch):
+            report = proof_cost.measure(repo, [pass_proof, red_proof, new_proof], 'HEAD^',
+                                        probe=proof_cost.probe_report({"before": 6, "after": 8}))
+        check("each job measure launches through the runner's default launch carries a usage dict it fills",
+              bool(jobs) and all(isinstance(job.usage, dict) and "processes" in job.usage and "cpu_s" in job.usage
+                                 for job in jobs), [job.usage for job in jobs])
         check("each proof runs once per side it is present on, never alternating arms",
               order == [("base", "test_tiny_pass.py"), ("change", "test_tiny_pass.py"),
                         ("base", "test_tiny_red.py"), ("change", "test_tiny_red.py"),
@@ -308,8 +302,6 @@ def case_measure_drives_real_runs_once_per_side(template):
         check("a passing proof gets both sides, and a delta where the platform counts",
               not passing["base"]["failed"] and not passing["change"]["failed"]
               and (passing["delta"]["processes"] is not None) == (os.name == "nt"), passing)
-        check("every proof runs under the runner's own time limit on both sides",
-              set().union(*timeouts.values()) == {proof_cost._attempt.DEFAULT_TIMEOUT}, timeouts)
         if os.name == "nt":
             check("every attempt answer carries the processes and CPU it counted",
                   all(isinstance(answer.processes, int) and answer.processes >= 1
@@ -321,38 +313,6 @@ def case_measure_drives_real_runs_once_per_side(template):
                   all(answer.processes is None and answer.cpu_s is None
                       for _side, _name, answer in answers),
                   [(side, name, answer.processes, answer.cpu_s) for side, name, answer in answers])
-    finally:
-        for name, value in saved.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
-        harness_tests._remove_temp_root(repo)
-
-
-def case_measure_launches_through_the_runners_default_launch_with_usage(template):
-    repo, base, pass_proof, _ = copy_fixture(template)
-    saved = {name: os.environ.get(name) for name in ("HARNESS_SLOT_DIR", "HARNESS_MACHINE_SLOTS")}
-    try:
-        os.environ["HARNESS_SLOT_DIR"] = os.path.join(repo, "slots")
-        os.environ["HARNESS_MACHINE_SLOTS"] = "1"
-        jobs = []
-        real = harness_tests._default_launch
-
-        def recording(job):
-            jobs.append(job)
-            return real(job)
-
-        with patch.object(harness_tests, "_default_launch", recording):
-            report = proof_cost.measure(repo, [pass_proof], base,
-                                        probe=proof_cost.probe_report({"before": 6, "after": 8}))
-        check("measure launches each attempt through the runner's default launch",
-              [os.path.basename(job.proof) for job in jobs]
-              == ["test_tiny_pass.py", "test_tiny_pass.py"], jobs)
-        check("each launched job carries a usage dict the runner fills with counts",
-              bool(jobs) and all(isinstance(job.usage, dict) and "processes" in job.usage and "cpu_s" in job.usage
-                                 for job in jobs), [job.usage for job in jobs])
-        check("the run passes through the launch", not report["rows"][0]["change"]["failed"], report["rows"])
     finally:
         for name, value in saved.items():
             if value is None:
@@ -386,8 +346,8 @@ def case_planted_proofs_count_children_of_each_launch_kind():
                 with open(path, "w", encoding="utf-8", newline="\n") as fh:
                     fh.write(text)
             usage_spawn, usage_plain = {}, {}
-            spawned = proof_cost._attempt.run_proof(spawn_path, timeout=90, typed=True, usage=usage_spawn)
-            single = proof_cost._attempt.run_proof(plain_path, timeout=90, typed=True, usage=usage_plain)
+            spawned = proof_cost._attempt.run_proof(spawn_path, typed=True, usage=usage_spawn)
+            single = proof_cost._attempt.run_proof(plain_path, typed=True, usage=usage_plain)
             check("planted %s proofs pass" % suffix,
                   spawned.status == "pass" and single.status == "pass",
                   (spawned.status, spawned.detail[-200:], single.status, single.detail[-200:]))
@@ -416,9 +376,7 @@ def case_default_base_uses_remote_default_and_rejects_clean_head(template):
     repo, base, passing, unrelated = copy_fixture(template)
     try:
         git(repo, 'branch', '-M', 'main')
-        git(repo, 'add', '--all')
-        git(repo, 'commit', '-qm', 'change')
-        head = git(repo, 'rev-parse', 'HEAD')
+        head = fx.commit_all(repo, 'change')
         git(repo, 'update-ref', 'refs/remotes/origin/trunk', base)
         git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk')
         check('default base follows origin/HEAD rather than local main', proof_cost._default_base(repo) == base)
@@ -510,7 +468,6 @@ def main():
     try:
         for case in (case_base_checkout_is_real_and_removed, case_default_base_uses_remote_default_and_rejects_clean_head,
                      case_invalid_inputs_exit_two, case_cli_reports_json_and_prints_the_probe_line,
-                     case_measure_launches_through_the_runners_default_launch_with_usage,
                      case_measure_drives_real_runs_once_per_side):
             run_case(case, template)
     finally:

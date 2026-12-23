@@ -26,7 +26,8 @@ from pathlib import Path
 import _settings_probe
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
-from sidecar_launch import git_bash  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+import _hook_entry  # noqa: E402
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -100,7 +101,7 @@ def run_hook(tmp, payload, env_extra=None):
     """(both parts' stdout as emitted, joined; crashed; stderr), the opening part first as registered; stdout keeps
     any CR so byte bounds are real. `within(out)` reads each part's own size: the client caps each hook's output
     on its own."""
-    env = dict(os.environ, CLAUDE_PROJECT_DIR=tmp, PYTHONIOENCODING="utf-8", HARNESS_PENDING_COUNT="0")
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=tmp, PYTHONIOENCODING="utf-8")
     env.pop("CLAUDE_CODE_SIDECAR_PROMPT_FILE", None)
     env.update(env_extra or {})
     for key in [k for k, v in env.items() if v is None]:
@@ -108,7 +109,7 @@ def run_hook(tmp, payload, env_extra=None):
     outs, errs, crashed = [], [], False
     for args in PARTS:
         r = subprocess.run([sys.executable, HOOK, *args], input=json.dumps(payload).encode("utf-8"),
-                           capture_output=True, env=env, timeout=120)
+                           capture_output=True, env=env)
         outs.append((r.stdout or b"").decode("utf-8", errors="replace"))
         errs.append((r.stderr or b"").decode("utf-8", errors="replace"))
         crashed = crashed or r.returncode != 0 or "Traceback" in errs[-1]
@@ -126,7 +127,7 @@ def run_show(tmp, args):
     """(stdout + stderr, exit code, traceback seen) for `hook --show <file> <ID>...` run from the project dir."""
     env = dict(os.environ, CLAUDE_PROJECT_DIR=tmp, PYTHONIOENCODING="utf-8")
     r = subprocess.run([sys.executable, HOOK, "--show", *args], capture_output=True, env=env, cwd=tmp,
-                       stdin=subprocess.DEVNULL, timeout=120)
+                       stdin=subprocess.DEVNULL)
     text = (r.stdout or b"").decode("utf-8", errors="replace") + (r.stderr or b"").decode("utf-8", errors="replace")
     return text, r.returncode, "Traceback" in text
 
@@ -143,8 +144,7 @@ def whole_plan_cases():
         os.environ["HARNESS_TASK_RECORD_DIR"] = str(Path(tmp) / "tasks")
         messages = [m for m in anchor._digest().owner_prompts(transcript) if anchor.keep(m)]
         where = anchor.full_location("heavyplan")
-        injection = anchor.plan(transcript, "heavyplan", Path(tmp), messages, where, anchor.fetch_command(where),
-                                rating_line="")  # the real run below has no unrated dispatches (HARNESS_PENDING_COUNT=0)
+        injection = anchor.plan(transcript, "heavyplan", Path(tmp), messages, where, anchor.fetch_command(where))
         whole = anchor.whole_ids(injection)
         out, crashed, _ = run_hook(tmp, {"source": "compact", "session_id": "heavyplan",
                                          "transcript_path": str(transcript)})
@@ -153,8 +153,6 @@ def whole_plan_cases():
                       not crashed and whole == printed and 0 < len(whole) < len(messages)))
         cases.append(("plan: a clipped or omitted message is never in the whole set",
                       not ({m["index"] for m in injection.omitted} | {m["index"] for m in injection.clipped}) & set(whole)))
-        cases.append(("plan: the rating-debt line template is shared with the hook's own line",
-                      anchor.rating_debt_text(3).startswith("[rating-debt] 3")))
         cases.append(("plan: the project directory is the payload's own, as the hook resolves it",
                       anchor.project_dir({"cwd": "X:/p"}) == Path(os.environ.get("CLAUDE_PROJECT_DIR") or "X:/p")))
     with tempfile.TemporaryDirectory() as pair:
@@ -172,6 +170,41 @@ def whole_plan_cases():
             else:
                 os.environ["CLAUDE_PROJECT_DIR"] = saved
     return cases
+
+
+def goal_message_cases():
+    """A session that opens on other work: the messages its record names as the goal print first and whole."""
+    tools = os.path.join(HERE, "..", "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    import task_record
+    goal = "The goal, stated late. " + "why it matters " * 300 + "GOALEND"
+    rows = [user("old status paste one"), user("old status paste two"), user("old status paste three"), user(goal)]
+    rows += [user(f"later message {n} " + "detail " * 200) for n in range(12)]
+    with tempfile.TemporaryDirectory() as tmp:
+        transcript = write_transcript(tmp, rows, "goalsess")
+        spec = importlib.util.spec_from_file_location("anchor_for_goal", HOOK)
+        anchor = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(anchor)
+        index = next(m["index"] for m in anchor._digest().owner_prompts(transcript) if m["content"] == goal)
+        saved = os.environ.get("HARNESS_TASK_RECORD_DIR")
+        os.environ["HARNESS_TASK_RECORD_DIR"] = store = str(Path(tmp) / "tasks")
+        try:
+            payload = {"source": "compact", "session_id": "goalsess", "transcript_path": str(transcript)}
+            before, _, _ = run_hook(tmp, payload, {"HARNESS_TASK_RECORD_DIR": store})
+            task_record.open_record("goal-task", "goalsess", "t")
+            task_record.set_fields("goal-task", goal=["U%d" % index])
+            after, crashed, _ = run_hook(tmp, payload, {"HARNESS_TASK_RECORD_DIR": store})
+        finally:
+            if saved is None:
+                os.environ.pop("HARNESS_TASK_RECORD_DIR", None)
+            else:
+                os.environ["HARNESS_TASK_RECORD_DIR"] = saved
+        return [("goal: with no named goal, a goal stated late is not printed whole", goal not in before),
+                ("goal: the message the record names prints whole", not crashed and goal in after and within(after)),
+                ("goal: it prints ahead of the session's first messages",
+                 goal in after and ("old status paste one" not in after
+                                    or after.index(goal) < after.index("old status paste one")))]
 
 
 def _call_row(tokens, sidechain=False):
@@ -197,11 +230,11 @@ def subagent_gate_cases():
         state_dir = str(Path(tmp) / "hook_state")
         env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SIDECAR_PROMPT_FILE"}
         env.update(HARNESS_HOOK_STATE_DIR=state_dir, CLAUDE_PROJECT_DIR=tmp,
-                   PYTHONIOENCODING="utf-8", HARNESS_PENDING_COUNT="0")
+                   PYTHONIOENCODING="utf-8")
         pre = {"hook_event_name": "PreCompact", "session_id": SID, "trigger": "auto",
                "custom_instructions": "", "cwd": tmp, "transcript_path": str(transcript)}
         railed = subprocess.run([sys.executable, rail], input=json.dumps(pre).encode("utf-8"),
-                                capture_output=True, env=env, timeout=120)
+                                capture_output=True, env=env)
         railed_out = (railed.stdout or b"").decode("utf-8", errors="replace")
         hooks_dir = os.path.join(HERE, "..", "hooks")
         if hooks_dir not in sys.path:
@@ -231,7 +264,7 @@ def subagent_gate_cases():
                       len(skipped) == 2))
         parent_pre = dict(pre, trigger="manual")
         parent = subprocess.run([sys.executable, rail], input=json.dumps(parent_pre).encode("utf-8"),
-                                capture_output=True, env=env, timeout=120)
+                                capture_output=True, env=env)
         cases.append(("subagent gate: the parent's PreCompact hook runs clean", parent.returncode == 0))
         out2, crashed2, _err2 = run_hook(tmp, payload, env_extra={"HARNESS_HOOK_STATE_DIR": state_dir})
         cases.append(("subagent gate: a parent compaction still gets its owner messages",
@@ -502,7 +535,7 @@ def main():
         settings = _settings_probe.settings(project / ".claude")
         compact_groups = [group for group in settings.get("hooks", {}).get("SessionStart", [])
                           if group.get("matcher") == "compact"]
-        registered_commands = [hook.get("command") for group in compact_groups
+        registered_commands = [_hook_entry.line(hook) for group in compact_groups
                                for hook in group.get("hooks", [])]
         expected_command = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/compact_directive_anchor.py"'
         expected_commands = [" ".join([expected_command, *args]) for args in PARTS]
@@ -526,57 +559,22 @@ def main():
         registration_log = run_project / "logs" / f"compact_directives_{REGISTRATION_SID[:8]}.md"
         registration_rc, registration_out, registration_err = 1, "", "not registered"
         if all(command in registered_commands for command in expected_commands):
-            # Git Bash, as Claude Code runs hooks. A bare "bash" from Windows Python resolves System32's
-            # WSL bash first, and WSL does not inherit CLAUDE_PROJECT_DIR.
-            bash = os.environ.get("CLAUDE_CODE_GIT_BASH_PATH") or git_bash()
             env = dict(os.environ, CLAUDE_PROJECT_DIR=run_project.as_posix(), PYTHONIOENCODING="utf-8")
             env.pop("CLAUDE_CODE_SIDECAR_PROMPT_FILE", None)
             registration_rc, registration_err = 0, ""
             try:
                 for command in expected_commands:
-                    result = subprocess.run([bash, "-lc", command],
+                    result = subprocess.run(_hook_entry.argv({"command": command}, run_project),
                                             input=json.dumps(registration_payload), capture_output=True,
-                                            text=True, encoding="utf-8", errors="replace", env=env,
-                                            timeout=120)
+                                            text=True, encoding="utf-8", errors="replace", env=env)
                     registration_rc = registration_rc or result.returncode
                     registration_out += result.stdout or ""
                     registration_err += result.stderr or ""
             finally:
                 registration_log.unlink(missing_ok=True)
-        cases.append(("the exact registered command runs through bash",
+        cases.append(("the exact registered command runs",
                       registration_rc == 0 and "Traceback" not in registration_err
                       and registration_directive in registration_out))
-
-        # Rating debt surfaces here, at the compaction boundary, not on every prompt.
-        debt_out, debt_crashed, _ = run_hook(tmp, payload, {"HARNESS_PENDING_COUNT": "4"})
-        cases.append(("unrated dispatches print one rating-debt line naming --rate and --accept-rest",
-                      not debt_crashed and debt_out.count("[rating-debt]") == 1
-                      and "[rating-debt] 4" in debt_out
-                      and "--rate-batch" in debt_out and "--accept-rest" in debt_out))
-        cases.append(("the debt line scopes --accept-rest to Workflow jobs and sends sidecar jobs to --rate",
-                      "--accept-rest" in debt_out and re.search(r"--rate(?![\w-])", debt_out) is not None))
-        cases.append(("the debt line stays inside the output cap",
-                      within(debt_out)))
-        for n in ("0", "-1"):
-            quiet_out, quiet_crashed, _ = run_hook(tmp, payload, {"HARNESS_PENDING_COUNT": n})
-            cases.append((f"count {n} prints no rating-debt line",
-                          not quiet_crashed and "[rating-debt]" not in quiet_out))
-        # The real path: the payload's session id finds a planted session dir with two unrated agents.
-        home = Path(tmp) / "home"
-        wdir = home / ".claude" / "projects" / "anyproj" / SID / "workflows"
-        wdir.mkdir(parents=True)
-        (wdir / "wf_1.json").write_text(json.dumps({"runId": "wf_1", "workflowProgress": [
-            {"type": "workflow_agent", "label": "exec:one", "agentId": "a1", "state": "done"},
-            {"type": "workflow_agent", "label": "exec:two", "agentId": "a2", "state": "done"}]}),
-            encoding="utf-8")
-        real = {"HOME": str(home), "USERPROFILE": str(home), "HARNESS_PENDING_COUNT": None,
-                "CLAUDE_CODE_SESSION_ID": None, "CLAUDE_CONFIG_DIR": None}
-        real_out, real_crashed, _ = run_hook(tmp, payload, real)
-        cases.append(("the real import path counts a planted session's two unrated agents",
-                      not real_crashed and "[rating-debt] 2" in real_out))
-        peer_out, peer_crashed, _ = run_hook(tmp, dict(payload, session_id="0000beef-no-dispatches"), real)
-        cases.append(("a session with no workflows never inherits another session's debt",
-                      not peer_crashed and "[rating-debt]" not in peer_out))
 
         digest_spec = importlib.util.spec_from_file_location(
             "digest_for_compact_parity", Path(HOOK).parent.parent / "tools" / "session_digest.py")
@@ -661,34 +659,6 @@ def main():
                       and not compact.shown_assistant_row({"type": "assistant", "message": {"model": "<synthetic>"}})
                       and not compact.shown_assistant_row({"type": "user"})))
 
-        # The rating-debt line is optional: it never holds the core output past the client's timeout.
-        tools_dir = str(Path(HOOK).parent.parent / "tools")
-        if tools_dir not in sys.path:
-            sys.path.insert(0, tools_dir)
-        import orchestration_metrics
-        real_pending = orchestration_metrics.pending_count
-        try:
-            counted = []
-            orchestration_metrics.pending_count = lambda **_: (time.sleep(6), counted.append(True), 3)[2]
-            slow_line = compact.rating_debt_line("slow-session", 0.3)
-            returned_first = not counted
-            orchestration_metrics.pending_count = lambda **_: 3
-            fast_line = compact.rating_debt_line("fast-session", 5)
-            orchestration_metrics.pending_count = lambda **_: 3
-            spent_line = compact.rating_debt_line("fast-session", 0)
-        finally:
-            orchestration_metrics.pending_count = real_pending
-        cases.append(("a rating count slower than its budget prints no debt line and returns at the budget",
-                      slow_line == "" and returned_first))
-        cases.append(("a rating count inside its budget still prints the debt line",
-                      "[rating-debt] 3" in fast_line))
-        cases.append(("a spent budget skips the count",
-                      spent_line == ""))
-        registered_timeout = next(hook.get("timeout") for group in compact_groups for hook in group.get("hooks", [])
-                                  if hook.get("command") == expected_command)
-        cases.append(("the debt deadline leaves the registered timeout room for the core output",
-                      0 < compact.RATING_DEADLINE_SEC <= registered_timeout - 5))
-
         # owner_prompts parses only rows that can hold an owner message: a long drive is mostly
         # tool rows, and every extra full parse of them is seconds of the hook's timeout.
         filler = [{"type": "assistant", "message": {"role": "assistant", "content": [
@@ -722,6 +692,7 @@ def main():
                       len(parsed) < len(scan_rows) * 1.5))
 
     cases += whole_plan_cases()
+    cases += goal_message_cases()
     cases += subagent_gate_cases()
 
     failures = [label for label, ok in cases if not ok]

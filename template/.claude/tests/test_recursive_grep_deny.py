@@ -2,7 +2,7 @@
 """Proof for the recursive-grep deny in hooks/unbounded_scan_guard.py, fed through the real
 PreToolUse entry hooks/pre_bash_dispatch.py.
 
-Every recursive grep is denied; there is no rewrite. The deny names the bounded forms, and the
+A recursive grep of a main checkout, its .claude folder or more is denied; there is no rewrite. The deny names the bounded forms, and the
 `rg -uu` form it names finds a tracked file a .gitignore rule matches. Deny arms cover the shapes
 the parse must reach: plain tracked-directory greps, ignored trees, indirect runs (find, xargs, a
 shell -c, PowerShell), unknown flags, GNU-only regex escapes. Allow arms mention a recursive grep
@@ -13,6 +13,7 @@ imports and exits 0 from its registered command.
 
     python3 .claude/tests/test_recursive_grep_deny.py
 """
+import atexit
 import json
 import os
 import shutil
@@ -28,6 +29,12 @@ GUARD = os.path.join(REPO, ".claude", "hooks", "unbounded_scan_guard.py")
 sys.path.insert(0, HERE)
 import _hook_call  # noqa: E402
 
+# The checkout the cases grep: planted, because this proof may itself run in a worktree, which a grep may walk.
+MAIN = tempfile.mkdtemp(prefix="rgdmain_")
+atexit.register(shutil.rmtree, MAIN, ignore_errors=True)
+subprocess.run(["git", "init", "-q", MAIN], check=True, capture_output=True)
+os.makedirs(os.path.join(MAIN, ".claude", "hooks"))
+
 # Commands the retired rewrite converted to `git grep --untracked` or a bounded `rg -uu`. The
 # second is a real logged call from the replay; each must deny now.
 FORMER_REWRITES = [
@@ -37,35 +44,27 @@ FORMER_REWRITES = [
     "grep -rn foo",
     "grep -rn -e foo -e bar",
     "grep -rn foo .claude | head -5",
-    "grep -rni 'Spawn Impact' .claude/hooks",
     "grep -rn 'a\\|b' .claude",
     "echo start\ngrep -rn foo .",
-    "grep -rn foo --include=*.py .claude/hooks",
 ]
 
 DENY = [
     ("Bash", "grep -rnz foo ."),
-    ("Bash", "grep -R foo no_such_dir"),
-    ("Bash", "cd x && grep -rn foo ."),
     ("Bash", "find . -type f | xargs grep -l foo"),
     ("Bash", "find . -name '*.md' -exec grep -l foo {} +"),
     ("PowerShell", "Get-ChildItem -Recurse | Select-String foo"),
-    ("Bash", "egrep --recursive foo Tests"),
+    ("Bash", "egrep --recursive foo ."),
     ("Bash", "grep -d recurse foo ."),
     ("Bash", "grep --directories=recurse foo ."),
     ("Bash", "git status || fgrep -rl foo ."),
-    ("Bash", "ls; grep -nr foo no_such_dir | wc -l"),
-    ("Bash", "printf '%s\\n' a b | xargs -n1 grep -r foo"),
+    ("Bash", "ls; grep -nr foo . | wc -l"),
     ("Bash", "find . -exec grep -l foo {} \\;"),
     ("Bash", "bash -c 'grep -rn foo .'"),
     ("PowerShell", "gci -r -Filter *.cs | sls foo"),
-    ("PowerShell", "Select-String -Pattern foo -Path (Get-ChildItem -Recurse -File)"),
     ("PowerShell", "grep -rn foo ."),
-    # -r with no path operand walks the cwd; a directory operand among files walks it; xargs or
-    # find appends operands the command text cannot show.
-    ("Bash", "grep -rn foo a.py no_such_dir"),
-    ("Bash", "grep -rn foo .claude/**/*.py"),
-    ("Bash", "printf '%s\\n' a.py | xargs grep -rn foo b.py"),
+    # -r with no path operand walks the cwd; a whole checkout among files is walked too.
+    ("Bash", "grep -rn foo a.py ."),
+    ("Bash", "grep -rn foo .claude/**"),
     ("Bash", "find . -name x | xargs grep -rl foo a.py"),
 ]
 
@@ -88,12 +87,17 @@ ALLOW = [
     ("Bash", "grep -rn PROVIDER .claude/tests/*.py | head"),
     ("Bash", "grep -rn \"s9_h\\|headless\" notes/ledger.md 2>/dev/null | head -5"),
     ("Bash", "grep -rn -e foo a.py"),
+    # A walk of one named folder costs seconds.
+    ("Bash", "grep -R foo no_such_dir"),
+    ("Bash", "egrep --recursive foo Tests"),
+    ("Bash", "grep -rni 'Spawn Impact' .claude/hooks"),
+    ("Bash", "grep -rn foo --include=*.py .claude/hooks"),
 ]
 
 
 def dispatch(tool, command, env):
     payload = json.dumps({"tool_name": tool, "session_id": "rgd" + uuid.uuid4().hex[:8],
-                          "hook_event_name": "PreToolUse", "cwd": REPO,
+                          "hook_event_name": "PreToolUse", "cwd": MAIN,
                           "tool_input": {"command": command}})
     return classify(*_hook_call.call(DISPATCH, payload, env=env, cwd=REPO)[:3], command)
 
@@ -116,7 +120,7 @@ def classify(code, out, err, command):
 
 def main():
     tmp = tempfile.mkdtemp(prefix="rgd_")
-    env = dict(os.environ, HARNESS_HOOK_STATE_DIR=tmp, CLAUDE_PROJECT_DIR=REPO, PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, HARNESS_HOOK_STATE_DIR=tmp, CLAUDE_PROJECT_DIR=MAIN, PYTHONIOENCODING="utf-8")
     failures = []
 
     def check(label, ok, detail=""):
@@ -186,11 +190,11 @@ def rg_available():
 def run_rg(*args, cwd=None):
     """ripgrep as the agents' search tools run it: a real `rg`, else Claude Code's embedded one (argv0 rg)."""
     if shutil.which("rg"):
-        return subprocess.run(["rg"] + list(args), cwd=cwd, capture_output=True, text=True, timeout=120)
+        return subprocess.run(["rg"] + list(args), cwd=cwd, capture_output=True, text=True)
     exe = os.environ.get("CLAUDE_CODE_EXECPATH") or os.path.expanduser("~/.local/bin/claude.exe")
     if not os.path.exists(exe):
         raise SystemExit("CANNOT-RUN: no ripgrep available for the deny-form check")
-    return subprocess.run(["rg"] + list(args), cwd=cwd, executable=exe, capture_output=True, text=True, timeout=120)
+    return subprocess.run(["rg"] + list(args), cwd=cwd, executable=exe, capture_output=True, text=True)
 
 
 def hook_verdict(command, cwd):
@@ -205,7 +209,7 @@ import pytest
 
 @pytest.mark.parametrize('command', FORMER_REWRITES)
 def test_former_rewrites_are_denied(command):
-    hso = hook_verdict(command, REPO)
+    hso = hook_verdict(command, MAIN)
     assert hso.get('permissionDecision') == 'deny' and 'updatedInput' not in hso, (command, hso)
     assert '-uu' in hso['permissionDecisionReason'], hso['permissionDecisionReason']
 
@@ -214,11 +218,11 @@ def test_former_rewrites_are_denied(command):
                                      "bash <<'EOF'\ngrep -r foo .\nEOF"])
 def test_a_grep_behind_a_wrapper_option_or_in_a_shell_heredoc_is_denied(command):
     """v2 936577a's bypass rows: a wrapper's own options and a heredoc a shell runs hide no grep (one shell lexer)."""
-    assert hook_verdict(command, REPO).get('permissionDecision') == 'deny', command
+    assert hook_verdict(command, MAIN).get('permissionDecision') == 'deny', command
 
 
 def test_deny_names_the_bounded_forms():
-    reason = hook_verdict('grep -rn foo .', REPO)['permissionDecisionReason']
+    reason = hook_verdict('grep -rn foo .', MAIN)['permissionDecisionReason']
     assert 'Grep tool' in reason and 'head_limit' in reason
     assert 'rg -n <pat> <dir> --max-count N' in reason and '-uu' in reason
     assert 'git grep -n <pat> -- <path>' in reason
@@ -228,8 +232,8 @@ def test_the_deny_command_finds_a_tracked_ignored_file(tmp_path):
     """The deny names `rg -uu`; that form must return a tracked file the gitignore rule covers,
     which plain `git grep` misses. This is the flip the rewrite used to make silently."""
     root = planted_ignored_repo(tmp_path)
-    reason = hook_verdict('grep -rn ti_needle scratch', root)['permissionDecisionReason']
-    assert 'deny' == hook_verdict('grep -rn ti_needle scratch', root)['permissionDecision']
+    reason = hook_verdict('grep -rn ti_needle .', root)['permissionDecisionReason']
+    assert 'deny' == hook_verdict('grep -rn ti_needle .', root)['permissionDecision']
     assert '-uu' in reason
     if not rg_available():
         pytest.skip("no ripgrep on PATH and no embedded rg: the deny's -uu form cannot be exercised here")
@@ -247,8 +251,7 @@ def test_unexpressed_shapes_stay_denied(tmp_path):
     root = planted_ignored_repo(tmp_path)
     for command in ('grep -rnz foo .', 'find . -exec grep foo {} +',
                     'bash -c "grep -rn foo ."', 'cd "$UNKNOWN" && grep -rn foo .',
-                    "grep -rn 'a\\+b' .", 'grep -rn foo . > output.txt; grep -rnz foo .',
-                    'grep -rn foo .claude/**', 'grep -rn foo .claude/nomatch*'):
+                    "grep -rn 'a\\+b' .", 'grep -rn foo . > output.txt; grep -rnz foo .'):
         hso = hook_verdict(command, root)
         assert hso.get('permissionDecision') == 'deny' and 'updatedInput' not in hso, (command, hso)
 

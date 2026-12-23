@@ -74,7 +74,7 @@ The walk pauses while you do the work — never batch do-now items to the end; i
 
 #### `promote` (Active → Ledger or Future Scope)
 
-Use the destination that matches the explicit readiness signal. For `When: after <condition>`, move the entire `BLOCK` from `## Active` to `## Ledger`, preserving its `Context`, `Where`, `Source`, and `When: after` line. Only an explicit `When: future` routes to `## Future Scope` as an `FSLINE`, using ADD step 5b's insertion and count-update logic (`worklog_add.md`). Do not convert a dormant-but-ready item to Future Scope based on age. Preserve confirmation before any deletion or opaque User-Tasks move.
+Use the destination that matches the explicit readiness signal. For `When: after <condition>`, move the entire `BLOCK` from `## Active` to `## Ledger`, preserving its `Context`, `Where`, `Source`, and `When: after` line. Only an explicit `When: future` routes to `## Future Scope` as an `FSLINE` under `## Future Scope > ### Domain`, inside the `> [!example]-` callout (every line there is `> `-prefixed): a missing sub-heading goes before the callout's closing `> ` line, a missing section goes before `## Linked Docs`, and the callout header's `(N items)` count goes up. Do not convert a dormant-but-ready item to Future Scope based on age. Preserve confirmation before any deletion or opaque User-Tasks move.
 
 #### `to-user-tasks` (Active → User-Tasks parallel doc)
 
@@ -97,7 +97,7 @@ Stop the walk. Count remaining items as `unaddressed`, not `skip`. Proceed to St
 
 1. **Rebalance by readiness.** Inspect every surviving `[ ]` item in `## Active` and `## Ledger`, even when Active is empty or no item received a proposed disposition. Keep ready items in Active and waiting `When: after <condition>` items in Ledger. Ledger-to-Active promotion follows the TRIAGE rule in `worklog.md`. Leave other unscheduled runnable debt in Ledger. Do not move a dormant-but-ready item merely for age or to satisfy a display target. Report the net move; keep the ready set scannable without a cutoff or silent demotion.
 2. `FM(Worklog.md)`.
-3. Patch the mirror for the walk's net changes and readiness rebalance, including `[quick-win]` suffixes, removed items and both supersection counts. Follow `.claude/commands/reference/worklog_mirror.md` for a stale mirror.
+3. Patch the mirror for the walk's net changes and readiness rebalance, including `[quick-win]` suffixes and removed items. Follow `.claude/commands/reference/worklog_mirror.md` for a stale mirror.
 4. Print:
 ```
 Triage complete.

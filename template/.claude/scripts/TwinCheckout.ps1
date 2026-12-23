@@ -88,7 +88,7 @@ function Enter-TwinLock {
     param([Parameter(Mandatory)] [string] $Twin)
     $name = Get-CheckoutLockName -Repo $Twin
     $mutex = New-RunLock $name
-    $row = New-LeaseRow -Kind twin -Repo $Twin -Label 'twin sync' -CheckoutLock $name -Ask ([ordered]@{ checkout = $true; lane = $false; runtime = $null })
+    $row = New-LeaseRow -Kind twin -Repo $Twin -Label 'twin sync' -CheckoutLock $name -Ask ([ordered]@{ checkout = $true; runtime = $null })
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     try {
         if (-not $mutex.WaitOne($script:TwinLockWaitMs)) {
@@ -164,11 +164,9 @@ function Sync-TwinCheckout {
     $Source = [IO.Path]::GetFullPath($Source)
     $twin = Get-TwinPath -Source $Source
     Enter-TwinLock -Twin $twin
-    $created = $false
     if (-not (Test-Path -LiteralPath (Join-Path $twin '.git'))) {
         & git -C $Source worktree add --quiet --detach $twin HEAD 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "worktree add failed: $twin" }
-        $created = $true
     }
     $srcJm = Join-Path $Source 'Jmodot'; $twinJm = Join-Path $twin 'Jmodot'
     if (Test-Path -LiteralPath (Join-Path $srcJm '.git')) {
@@ -190,17 +188,10 @@ function Sync-TwinCheckout {
         Copy-Item -LiteralPath $from -Destination (Join-Path $twin $rel) -Force
     }
 
-    # Warm when the twin was created, has no import cache, or holds fewer entries than the source's: the digest
-    # compare below cannot see an ignored cold cache, and a partial one (an interrupted import, or assets the sync
-    # just added) reports the same mass false reds as a missing one.
-    $twinImported = Join-Path $twin '.godot\imported'
-    $srcImported  = Join-Path $Source '.godot\imported'
-    $twinCount    = @(Get-ChildItem -LiteralPath $twinImported -ErrorAction SilentlyContinue).Count
-    $srcCount     = @(Get-ChildItem -LiteralPath $srcImported -ErrorAction SilentlyContinue).Count
-    $cold = $created -or -not (Test-Path -LiteralPath $twinImported) -or $twinCount -lt $srcCount
-    if ($cold -and $env:HARNESS_TWIN_WARM -ne '0') {
-        & bash (Join-Path $PSScriptRoot 'godot_bin.sh') --headless --path $twin --import 2>&1 | Out-Null
-        Copy-TwinGeneratedUids -Source $Source -Twin $twin
+    if ($env:HARNESS_TWIN_WARM -ne '0') {
+        $import = & python3 (Join-Path $PSScriptRoot 'engine_import.py') $twin 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "twin import: $import" }
+        if ("$import" -like 'IMPORT=RAN*') { Copy-TwinGeneratedUids -Source $Source -Twin $twin }
     }
 
     $want = Get-TwinDigest -Repo $Source; $have = Get-TwinDigest -Repo $twin

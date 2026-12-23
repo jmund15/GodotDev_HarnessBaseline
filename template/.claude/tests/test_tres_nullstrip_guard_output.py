@@ -2,18 +2,17 @@
 """Output-cap proof for hooks/tres_nullstrip_guard.py: a mass value loss stays under HOOK_TEXT_CAP.
 
 A planted repo commits a C# [Export] with a meaningful default and .tres files that set it, then each
-file drops the line. The guard's report (worktree scan and the commit-deny hook) must hold the verdict,
+file drops the line. The guard's report (worktree scan and commit judge) must hold the verdict,
 the instruction and the count line, with the combined output at most HOOK_TEXT_CAP bytes. A small loss
 prints every row and no count line.
 
-Both `.tres` guards render through one `_hook_parts.bounded_decision`, so the output-contract cases
-(cap, JSON channel, LF-only bytes, overflow path, per-session whole list) are proven once here and the
+Both `.tres` guards render through one `_hook_parts.bounded_report`, so the output-contract cases
+(cap, LF-only bytes, an overflow file that cannot be written) are proven once here and the
 script-strip twin imports them from this module; each guard supplies only its plant and the token a
 reader acts on.
 
     python3 .claude/tests/test_tres_nullstrip_guard_output.py
 """
-import json
 import os
 import shutil
 import subprocess
@@ -42,8 +41,7 @@ BODY = '[gd_resource type="Resource" format=3]\n\n[resource]\n' + LINE + "\nValu
 class Guard:
     """What differs between the two guards: the hook, its plant, and the token a reader acts on."""
 
-    def __init__(self, hook, module, plant, instruction, row_ok, small_side,
-                 deny_row=None, absent=None, list_prefix=None):
+    def __init__(self, hook, module, plant, instruction, row_ok, small_side, deny_row=None, absent=None):
         self.hook = hook
         self.module = module
         self.plant = plant
@@ -52,7 +50,6 @@ class Guard:
         self.small_side = small_side
         self.deny_row = deny_row
         self.absent = absent
-        self.list_prefix = list_prefix
 
 
 def git(repo, *args):
@@ -100,53 +97,19 @@ class Raw:
         self.stderr = proc.stderr.decode("utf-8")
 
 
-def run(guard, repo, env, args, stdin=None):
-    return Raw(subprocess.run([sys.executable, guard.hook, *args], cwd=repo,
-                              input=stdin and stdin.encode("utf-8"), capture_output=True, env=env))
+def run(guard, repo, env, args):
+    return Raw(subprocess.run([sys.executable, guard.hook, *args], cwd=repo, capture_output=True, env=env))
 
 
-def run_with_scratch(guard, repo, env, args, scratch_dir, stdin=None):
-    """Run the guard's own main() with its whole-list directory planted."""
-    code = ("import sys; sys.path.insert(0, %r); sys.argv = [%r] + %r; import %s as g; "
-            "g.SCRATCH_DIR = %r; sys.exit(g.main())"
-            % (os.path.dirname(guard.hook), guard.hook, args, guard.module, scratch_dir))
-    return Raw(subprocess.run([sys.executable, "-c", code], cwd=repo,
-                              input=stdin and stdin.encode("utf-8"), capture_output=True, env=env))
-
-
-def run_unwritable(guard, repo, env, args, blocker, stdin=None):
-    """Run the guard's own main() with its overflow file planted under a path whose parent is a file."""
-    return run_with_scratch(guard, repo, env, args, blocker, stdin)
+def run_judge(guard, repo, env, scratch_dir):
+    """The guard's `judge` on `repo`'s index in a child, with its whole-list folder planted: its refusal on stdout."""
+    code = ("import sys; sys.path.insert(0, %r); import %s as g; g.SCRATCH_DIR = %r; "
+            "sys.stdout.write(g.judge(%r) or '')" % (os.path.dirname(guard.hook), guard.module, scratch_dir, repo))
+    return Raw(subprocess.run([sys.executable, "-c", code], cwd=repo, capture_output=True, env=env))
 
 
 def size(text):
     return len(text.encode("utf-8"))
-
-
-def commit_payload(repo):
-    return json.dumps({"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}, "cwd": repo})
-
-
-def per_session_case(guard, root):
-    """Two sessions' denials keep separate whole lists, and a rerun replaces only its own."""
-    repo = guard.plant(os.path.join(root, "sessions"), 200)
-    git(repo, "add", "-A")
-    lists = os.path.join(root, "lists")
-    os.makedirs(lists)
-    payload = lambda sid: json.dumps({"session_id": sid, "tool_name": "Bash",
-                                      "tool_input": {"command": "git commit -m x"}, "cwd": repo})
-    first = run_with_scratch(guard, repo, planted_env(root), ["--hook"], lists, payload("sess-aaa"))
-    other = run_with_scratch(guard, repo, planted_env(root), ["--hook"], lists, payload("sess-bbb"))
-    again = run_with_scratch(guard, repo, planted_env(root), ["--hook"], lists, payload("sess-aaa"))
-    written = sorted(os.listdir(lists))
-    owned = [n for n in written if "sess-aaa" in n]
-    rows_in_first = open(os.path.join(lists, owned[0]), encoding="utf-8").read() if owned else ""
-    ok = (len(written) == 2 and all(n.startswith(guard.list_prefix) for n in written)
-          and owned and any("sess-bbb" in n for n in written)
-          and "Data/f0000.tres" in rows_in_first
-          and first.returncode == other.returncode == again.returncode == 0)
-    print("%-4s two sessions keep separate whole lists and a rerun replaces only its own" % ("ok" if ok else "FAIL"))
-    return 0 if ok else 1
 
 
 def worktree_case(guard, root):
@@ -161,21 +124,16 @@ def worktree_case(guard, root):
     return 0 if ok else 1
 
 
-def hook_case(guard, root):
+def judge_case(guard, root):
     repo = guard.plant(os.path.join(root, "hook"), 200)
     git(repo, "add", "-A")
-    proc = run(guard, repo, planted_env(root), ["--hook"], stdin=commit_payload(repo))
-    out = proc.stdout + proc.stderr
-    try:
-        hso = json.loads(proc.stdout)["hookSpecificOutput"]
-    except (ValueError, KeyError):
-        hso = {}
-    decision, reason = hso.get("permissionDecision", ""), hso.get("permissionDecisionReason", "")
-    ok = (proc.returncode == 0 and decision == "deny" and size(out) <= HOOK_TEXT_CAP and proc.stderr == ""
-          and "\r" not in out and guard.instruction in reason and "full list:" in reason
-          and (guard.deny_row is None or guard.deny_row in reason))
-    print("%-4s commit-deny hook of 200 stripped files carries the report in the deny: %d bytes (cap %d), decision %r"
-          % ("ok" if ok else "FAIL", size(out), HOOK_TEXT_CAP, decision))
+    proc = run_judge(guard, repo, planted_env(root), os.path.join(root, "lists"))
+    out = proc.stdout
+    ok = (proc.returncode == 0 and size(out) <= HOOK_TEXT_CAP and proc.stderr == ""
+          and "\r" not in out and guard.instruction in out and "full list:" in out
+          and (guard.deny_row is None or guard.deny_row in out))
+    print("%-4s a commit of 200 stripped files is refused with the report: %d bytes (cap %d)"
+          % ("ok" if ok else "FAIL", size(out), HOOK_TEXT_CAP))
     return 0 if ok else 1
 
 
@@ -184,14 +142,9 @@ def unwritable_case(guard, root):
     git(repo, "add", "-A")
     blocker = os.path.join(root, "blocker")
     open(blocker, "w").close()
-    proc = run_unwritable(guard, repo, planted_env(root), ["--hook"], blocker, stdin=commit_payload(repo))
-    try:
-        decision = json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"]
-    except (ValueError, KeyError):
-        decision = ""
-    ok = proc.returncode == 0 and decision == "deny"
-    print("%-4s commit-deny hook with an unwritable overflow file still denies: exit %d, decision %r"
-          % ("ok" if ok else "FAIL", proc.returncode, decision))
+    proc = run_judge(guard, repo, planted_env(root), blocker)
+    ok = proc.returncode == 0 and guard.instruction in proc.stdout
+    print("%-4s an unwritable overflow file still refuses the commit: exit %d" % ("ok" if ok else "FAIL", proc.returncode))
     return 0 if ok else 1
 
 
@@ -208,8 +161,8 @@ def small_case(guard, root):
 def run_guard_cases(guard, prefix):
     root = tempfile.mkdtemp(prefix=prefix)
     try:
-        results = [worktree_case(guard, root), hook_case(guard, root), unwritable_case(guard, root),
-                   per_session_case(guard, root), small_case(guard, root)]
+        results = [worktree_case(guard, root), judge_case(guard, root), unwritable_case(guard, root),
+                   small_case(guard, root)]
     finally:
         shutil.rmtree(root, ignore_errors=True)
     return 1 if any(results) else 0
@@ -217,31 +170,23 @@ def run_guard_cases(guard, prefix):
 
 GUARD = Guard(HOOK, "tres_nullstrip_guard", planted_repo, "HARNESS_ALLOW_TRES_NULLSTRIP",
               lambda line: line.startswith("  Data/f") and "-MaxSlots" in line, "stderr",
-              deny_row="Data/f0000.tres", list_prefix="tres_nullstrip_findings.")
+              deny_row="Data/f0000.tres")
 
 
 def advisory_case(root):
     repo = planted_repo(os.path.join(root, "advisory"), 3, cs=ENUM_CS)
     git(repo, "add", "-A")
-    proc = run(GUARD, repo, planted_env(root), ["--hook"], stdin=commit_payload(repo))
-    try:
-        hso = json.loads(proc.stdout)["hookSpecificOutput"]
-    except (ValueError, KeyError):
-        hso = {}
-    ok = (proc.returncode == 0 and "permissionDecision" not in hso and proc.stderr == ""
-          and "Data/f0000.tres" in hso.get("additionalContext", "")
-          and size(proc.stdout) <= HOOK_TEXT_CAP and "\r" not in proc.stdout)
-    print("%-4s advisory-only commit carries the unverified rows in additionalContext, stderr empty"
-          % ("ok" if ok else "FAIL"))
+    proc = run_judge(GUARD, repo, planted_env(root), os.path.join(root, "lists"))
+    ok = proc.returncode == 0 and proc.stdout == "" and "Data/f0000.tres" in proc.stderr
+    print("%-4s a commit whose lines could not be compared passes, with those rows on stderr" % ("ok" if ok else "FAIL"))
     return 0 if ok else 1
 
 
 def main():
     root = tempfile.mkdtemp(prefix="tres_nullstrip_output_")
     try:
-        results = [worktree_case(GUARD, root), hook_case(GUARD, root),
-                   unwritable_case(GUARD, root), advisory_case(root), per_session_case(GUARD, root),
-                   small_case(GUARD, root)]
+        results = [worktree_case(GUARD, root), judge_case(GUARD, root), unwritable_case(GUARD, root),
+                   advisory_case(root), small_case(GUARD, root)]
     finally:
         shutil.rmtree(root, ignore_errors=True)
     return 1 if any(results) else 0

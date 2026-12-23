@@ -34,9 +34,7 @@ RETIRED = [
     ("ladder-slice", "for-role"),
     ("sidecar-fields", "launch-fields"),
     ("transport-status", "available"),
-    ("band-satisfies", "host-band"),
     ("effort-avoid", "launch-fields"),
-    ("plan-for-launcher", "launch-fields --launcher"),
 ]
 
 

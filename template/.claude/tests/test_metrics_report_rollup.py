@@ -2,9 +2,9 @@
 """Re-runnable proof: `metrics_report.py --rollup` prices a whole session from computed rows.
 
 Each case plants a throwaway ~/.claude/projects tree (HOME redirected, a planted one-model registry,
-CLAUDE_PROJECT_DIR pointing at the temp dir so no real archive or verdict file is read) and calls the
+CLAUDE_PROJECT_DIR pointing at the temp dir so no real archive is read) and calls the
 real CLI entry point `main()` with `--rollup --json`, with one spawned CLI case proving the command
-line. The rollup is read-only: it never writes the archive or the pending verdict store.
+line. The rollup is read-only: it never writes the archive.
 
 Planted model `model-a` lists at fresh $4, cache read $0.20, output $20, 5-minute cache write $5 and
 1-hour cache write $8 per million tokens.
@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
@@ -35,7 +36,7 @@ def _owner(name):
     """The module that holds a path constant: the report tool owns its candidates file, the library the rest."""
     return mr if name == "CANDIDATES_FILE" else om
 
-import watch_records as wr  # noqa: E402
+import job_state  # noqa: E402
 TOOL = os.path.join(TOOLS, "metrics_report.py")
 LIVE_REGISTRY = os.path.join(HERE, "..", "reference", "external_models.json")
 SID = "0a1b2c3d-4e5f-4a6b-8c7d-rollup-proof-01"
@@ -156,21 +157,18 @@ class Plant:
             write_jsonl(os.path.join(rdir, "journal.jsonl"), journal)
         return rdir
 
-    def verdicts(self, mapping):
-        write_json(os.path.join(self.root, ".claude", "orchestration_verdicts.json"), mapping)
 
     def archive(self, rows):
         write_jsonl(os.path.join(self.root, ".claude", "orchestration_metrics.jsonl"), rows)
 
     def sidecar(self, label="side", tokens=1000000, cost=99.0, model="model-a"):
-        """A direct sidecar launch in the main transcript plus its -R record."""
+        """A direct sidecar launch: its line in the session's job index, and its record."""
         self.sidecars([dict(label=label, tokens=tokens, cost=cost, model=model)])
 
     def sidecars(self, specs):
-        """Direct sidecar launches, one per spec dict (label, tokens, cost, model, duration_ms, api_ms), each
-        with its -R record; an `api_ms` of None leaves `apiDurationMs` out of the record."""
-        launches = []
-        for n, spec in enumerate(specs):
+        """Direct sidecar launches, one per spec dict (label, tokens, cost, model, duration_ms, api_ms); an `api_ms` of
+        None leaves `apiDurationMs` out of the record."""
+        for spec in specs:
             label = spec["label"]
             record = os.path.join(self.root, "records", label + ".record.json")
             body = {"timestamp": iso(60), "parentSessionId": SID, "label": label, "transport": "opencode",
@@ -181,19 +179,17 @@ class Plant:
             if spec.get("api_ms") is not None:
                 body["apiDurationMs"] = spec["api_ms"]
             write_json(record, body)
-            launches.append(call(46 + n, "m4-%d" % n, usage(),
-                                 [{"type": "tool_use", "id": "u2-%d" % n, "name": "Bash",
-                                   "input": {"command": "bash .claude/scripts/opencode_sidecar.sh -m x -l %s -R %s"
-                                             % (label, record.replace(os.sep, "/"))}}]) | {"cwd": self.root})
-        write_jsonl(self.session + ".jsonl", main_transcript(launches))
+            with mock.patch.dict(os.environ, self.env(), clear=True), \
+                    mock.patch.object(job_state.time, "time", lambda: T0.timestamp() + 46):
+                job_state.open_run(SID, "L-" + label, record, label=label)
 
     def env(self):
         env = dict(os.environ, HOME=self.root, USERPROFILE=self.root, CLAUDE_PROJECT_DIR=self.root,
                    HARNESS_MODEL_REGISTRY=self.registry, PYTHONIOENCODING="utf-8",
+                   HARNESS_HOOK_STATE_DIR=os.path.join(self.root, "state"),
                    HARNESS_TASK_RECORD_DIR=os.path.join(self.root, ".claude", "logs", "tasks"),
-                   HARNESS_REVIEW_LEDGER=os.path.join(self.root, ".claude", "logs", "review_ledger.jsonl"),
-                   HARNESS_TEST_STAMP=os.path.join(self.root, ".claude", "logs", "harness_tests_stamp.json"))
-        for key in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "SIDECAR_LEDGER_PATH"):
+                   HARNESS_REVIEW_LEDGER=os.path.join(self.root, ".claude", "logs", "review_ledger.jsonl"))
+        for key in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "SIDECAR_LEDGER_PATH", "SIDECAR_DISPATCH_OWNER"):
             env.pop(key, None)
         return env
 
@@ -204,8 +200,6 @@ class Plant:
             "_PROJECT_DIR": self.root,
             "ARCHIVE": os.path.join(self.root, ".claude", "orchestration_metrics.jsonl"),
             "CANDIDATES_FILE": os.path.join(self.root, ".claude", "orchestration_candidates.json"),
-            "PENDING_VERDICTS": os.path.join(self.root, ".claude", "orchestration_verdicts.json"),
-            "LEGACY_PENDING_VERDICTS": os.path.join(self.root, ".claude", "scratch", "orchestration_verdicts.json"),
             "SIDECAR_LEDGER": os.path.join(self.root, ".claude", "sidecar_ledger.jsonl"),
             "AI_WORKER_LEDGER": os.path.join(self.root, ".claude", "ai_worker_calls.jsonl"),
         }
@@ -213,27 +207,20 @@ class Plant:
     @contextlib.contextmanager
     def live(self):
         """The planted environment a spawned CLI reads, applied in this process: environment names, module
-        path constants, cwd and the runner's stamp path. `mr.main()` and `build_rollup` then see the same
+        path constants and cwd. `mr.main()` and `build_rollup` then see the same
         inputs without a fresh interpreter per case."""
         saved = {name: getattr(_owner(name), name) for name in self.module_paths()}
         saved_cwd = os.getcwd()
         saved_argv = sys.argv
-        import session_timeline
-        runner = session_timeline.runner()
-        old_stamp = getattr(runner, "STAMP_PATH", None)
         with mock.patch.dict(os.environ, self.env(), clear=True):
             for name, value in self.module_paths().items():
                 setattr(_owner(name), name, value)
-            if old_stamp is not None:
-                runner.STAMP_PATH = os.path.join(self.root, ".claude", "logs", "harness_tests_stamp.json")
             os.chdir(self.root)
             try:
                 yield
             finally:
                 os.chdir(saved_cwd)
                 sys.argv = saved_argv
-                if old_stamp is not None:
-                    runner.STAMP_PATH = old_stamp
                 for name, value in saved.items():
                     setattr(_owner(name), name, value)
 
@@ -252,7 +239,7 @@ class Plant:
         argv = ["--session", sid, *args]
         if spawn:
             r = subprocess.run([sys.executable, TOOL, *argv], capture_output=True, text=True,
-                               env=self.env(), cwd=self.root, encoding="utf-8", errors="replace", timeout=120)
+                               env=self.env(), cwd=self.root, encoding="utf-8", errors="replace")
             return r.returncode, (r.stdout or "") + (r.stderr or "")
         return self._run_main(argv)
 
@@ -261,7 +248,7 @@ class Plant:
         argv = ["--session", sid, "--rollup", "--json", out, *extra]
         if spawn:
             r = subprocess.run([sys.executable, TOOL, *argv], capture_output=True, text=True,
-                               env=self.env(), cwd=self.root, encoding="utf-8", errors="replace", timeout=120)
+                               env=self.env(), cwd=self.root, encoding="utf-8", errors="replace")
             code, text = r.returncode, (r.stdout or "") + (r.stderr or "")
         else:
             code, text = self._run_main(argv)
@@ -377,12 +364,12 @@ class RollupTracerTests(unittest.TestCase):
         self.assertEqual(total["tokens"]["fresh"], o["tokens"]["fresh"] + 7)
         self.assertEqual(total["tokens"]["cache_write"], o["tokens"]["cache_write"] + 13)
 
-    def test_rollup_writes_neither_archive_nor_pending_verdicts(self):
+    def test_rollup_does_not_write_the_archive(self):
         self.plant.run(agents=[("a1", 100, 160, usage(inp=1))], journal=[{"type": "launched"},
                                                                          started("a1", "lane", 1)])
         code, out, doc = self.plant.rollup(spawn=True)
         self.assertEqual(code, 0, out)
-        for name in ("orchestration_metrics.jsonl", "orchestration_verdicts.json"):
+        for name in ("orchestration_metrics.jsonl",):
             self.assertFalse(os.path.exists(os.path.join(self.tmp.name, ".claude", name)), name)
 
 
@@ -406,11 +393,10 @@ class RollupClassTests(unittest.TestCase):
                    + [finished("a%d" % i, i) for i in (1, 2, 3)])
         self.plant.run(agents=agents, journal=journal)
 
-    def test_outcome_comes_from_pending_then_archive_else_unrated(self):
+    def test_outcome_comes_from_the_archive_else_unrated(self):
         self.three_lanes()
-        self.plant.verdicts({"wf_r1:l1": "discarded"})
         self.plant.archive([{"run": "wf_r1", "label": "l2", "outcome": "rework"},
-                            {"run": "wf_r1", "label": "l1", "outcome": "clean"}])
+                            {"run": "wf_r1", "label": "l1", "outcome": "discarded"}])
         code, out, doc = self.plant.rollup()
         self.assertEqual(code, 0, out)
         self.assertEqual(by_label(doc, "l1")[0]["outcome"], "discarded")
@@ -445,7 +431,7 @@ class RollupClassTests(unittest.TestCase):
                      {"type": "started", "key": key(3), "agentId": "a2", "label": "retried", "phase": "Work"},
                      finished("a2", 3)])
         starts = len(mr.journal_attempts(rdir)['starts'])
-        progress = wr.workflow_progress({'run_dir': rdir, 'jobs': [{'label': 'retried'}]})[0]
+        progress = sum(done for _, _, done in job_state.Workflow({"id": "wf", "dir": rdir}).agents())
         self.assertEqual([starts, progress], [2, 1])
 
     def test_transcript_the_journal_never_started_is_an_orphan(self):
@@ -581,9 +567,6 @@ class RollupColumnTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.plant = Plant(self.tmp.name)
 
-    def runs_file(self, payload):
-        write_json(os.path.join(self.tmp.name, ".claude", "logs", "harness_runs.json"), payload)
-
     def test_orchestrator_waste_columns(self):
         write_jsonl(self.plant.session + ".jsonl", column_transcript())
         code, out, doc = self.plant.rollup()
@@ -619,57 +602,20 @@ class RollupColumnTests(unittest.TestCase):
         self.assertEqual({k: ctx[k] for k in ("min", "p10", "median", "p90", "max")},
                          dict.fromkeys(("min", "p10", "median", "p90", "max")))
 
-    def test_proofs_row_counts_only_this_sessions_runs(self):
+    def test_proofs_row_holds_the_commit_and_test_time_against_the_catalogs_budget(self):
         write_jsonl(self.plant.session + ".jsonl", column_transcript())
-        self.runs_file({"runs": [
-            {"ts": "t1", "session": SID, "mode": "close", "wall_s": 10.0, "selected": 4, "reused": 3, "queue_s": 1.0},
-            {"ts": "t2", "session": SID, "mode": "for", "wall_s": 20.0, "selected": 5, "reused": 1, "queue_s": 2.0},
-            {"ts": "t3", "session": "another-session", "mode": "close", "wall_s": 99.0, "selected": 9,
-             "reused": 0, "queue_s": 9.0}]})
         code, out, doc = self.plant.rollup()
         self.assertEqual(code, 0, out)
         p = rows_by_id(doc)["P"]
-        self.assertEqual(p["state"], "ok")
-        self.assertEqual((p["runs"], p["wall_s"], p["queue_s"], p["reused"], p["ran"]), (2, 30.0, 3.0, 4, 5))
         self.assertEqual(p["commits"], {"n": 1, "secs": 40.0, "over_budget": 1, "budget_s": 30})
         self.assertEqual(p["fg_test_s"], 0.0)
-
-    def test_commit_budget_is_the_runners_constant(self):
-        write_jsonl(self.plant.session + ".jsonl", column_transcript())
-        self.runs_file({"runs": []})
         import session_timeline
-        runner = session_timeline.runner()
-        saved_budget = runner.COMMIT_BUDGET_S
-        runner.COMMIT_BUDGET_S = 45
-        try:
+        with unittest.mock.patch.object(session_timeline, "commit_budget_s", return_value=45):
             code, out, doc = self.plant.rollup()
-        finally:
-            runner.COMMIT_BUDGET_S = saved_budget
         self.assertEqual(code, 0, out)
         self.assertEqual(rows_by_id(doc)["P"]["commits"],
                          {"n": 1, "secs": 40.0, "over_budget": 0, "budget_s": 45})
         self.assertIn("commits 1 (0 over 45s)", out)
-
-    def test_proofs_row_states_are_distinct(self):
-        code, out, doc = self.plant.rollup()
-        self.assertEqual(rows_by_id(doc)["P"]["state"], "record-absent")
-        write_jsonl(os.path.join(self.tmp.name, ".claude", "logs", "harness_runs.json"), [], raw_tail="{not json")
-        code, out, doc = self.plant.rollup()
-        self.assertEqual(rows_by_id(doc)["P"]["state"], "unreadable")
-        self.runs_file({"runs": [{"ts": "t", "session": "another-session", "wall_s": 1.0}]})
-        code, out, doc = self.plant.rollup()
-        self.assertEqual((rows_by_id(doc)["P"]["state"], rows_by_id(doc)["P"]["runs"]), ("ok", 0))
-
-    def test_proofs_row_flags_a_record_window_that_starts_after_the_session(self):
-        write_jsonl(self.plant.session + ".jsonl", column_transcript())
-        t0 = T0.timestamp()
-        self.runs_file({"runs": [{"ts": t0 + 100, "session": SID, "wall_s": 1.0}]})
-        code, out, doc = self.plant.rollup()
-        self.assertEqual(rows_by_id(doc)["P"]["state"], "window-after-start", out)
-        self.runs_file({"runs": [{"ts": t0 - 100, "session": "another-session", "wall_s": 1.0},
-                                 {"ts": t0 + 100, "session": SID, "wall_s": 1.0}]})
-        code, out, doc = self.plant.rollup()
-        self.assertEqual((rows_by_id(doc)["P"]["state"], rows_by_id(doc)["P"]["runs"]), ("ok", 1), out)
 
     def test_dispatch_cache_writes_are_never_labeled_5_minute(self):
         self.plant.run(agents=[("a1", 100, 160, usage(cw=3000))],

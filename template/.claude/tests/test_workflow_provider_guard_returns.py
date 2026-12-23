@@ -26,7 +26,7 @@ class ReturnsInjection(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             brief = Path(temp) / 'brief.md'
             brief.write_text('Return a ```claims block, one row per claim.', encoding='utf-8')
-            payload = {'tool_name': 'Workflow', 'tool_input': {'scriptPath': '.claude/workflows/dispatch_chains.js', 'args': {'chains': [{'name': 'lane', 'jobs': [{'label': 'job', 'promptPath': str(brief)}]}]}}}
+            payload = {'tool_name': 'Workflow', 'tool_input': {'scriptPath': '.claude/workflows/dispatch.js', 'args': {'jobs': [{'label': 'job', 'promptPath': str(brief)}]}}}
             self.assertEqual(guard.required_returns(payload), {'job': 'claims'})
             brief.write_text('Return a ```findings block.', encoding='utf-8')
             self.assertEqual(guard.required_returns(payload), {'job': 'findings'})

@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
-"""Invoke a sidecar launcher from Python correctly.
+"""Git Bash for Python callers, and one job run from Python with the memory retry.
 
-Exists because `subprocess.run(["bash", ...])` is WRONG on this machine and fails in a way that
-blames the launcher. Windows Python resolves a bare `bash` against the Windows PATH, where the
-first hit is `C:\\Windows\\System32\\bash.exe` -- **WSL's** bash, a different filesystem
-namespace. Measured 2026-08-20: it reports a WSL-side `HOME=/home/<user>`, so every `$HOME`-relative
-credential path misses and the launcher exits 3 claiming the account is not logged in, on a
-machine that is logged in. Nothing errors at the shell level; the symptom names the wrong
-subsystem entirely.
-
-Every Python caller that dispatches a sidecar routes through here, so the shell choice is made
-once instead of being rediscovered per caller.
+`git_bash` exists because `subprocess.run(["bash", ...])` is WRONG on this machine and fails in a way that blames the
+script. Windows Python resolves a bare `bash` against the Windows PATH, where the first hit is
+`C:\\Windows\\System32\\bash.exe` -- **WSL's** bash, a different filesystem namespace. Measured 2026-08-20: it
+reports a WSL-side `HOME=/home/<user>`, so every `$HOME`-relative credential path misses and a script claims the
+account is not logged in, on a machine that is logged in. Nothing errors at the shell level; the symptom names the
+wrong subsystem entirely. Every Python caller that needs a bash routes through here.
 """
 import os
 import subprocess
@@ -36,18 +32,18 @@ def git_bash():
     )
 
 
-def run_launcher(launcher, args, cwd, timeout=1800, env=None):
-    """Wait for memory, retry exit 12, and return the final CompletedProcess.
+RUNNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "job_runner.py")
 
-    `launcher` and `cwd` are paths as the OS sees them; bash receives the launcher as a plain
-    argument, so forward slashes work either way.
-    """
-    cmd = [git_bash(), str(launcher)] + [str(a) for a in args]
+
+def run_launcher(plan, args, cwd, timeout=1800, env=None):
+    """Run one job on `plan` through the runner: wait for memory, retry exit 12, and return the final
+    CompletedProcess."""
+    cmd = [sys.executable, RUNNER, str(plan)] + [str(a) for a in args]
     merged = dict(os.environ)
     if env:
         merged.update(env)
-    label = os.path.basename(str(launcher))
-    for index in range(2, len(cmd) - 1):
+    label = str(plan)
+    for index in range(3, len(cmd) - 1):
         if cmd[index] == '-l':
             label = cmd[index + 1]
             break

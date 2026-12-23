@@ -38,6 +38,9 @@ DISPATCH = os.path.join(HOOKS, "prompt_dispatch.py")
 
 sys.path.insert(0, HERE)
 import _settings_probe  # noqa: E402
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+import _hook_entry  # noqa: E402
 
 EXPECTED_CHAIN = (
     ("prompt_memory_loader", 30),
@@ -47,6 +50,7 @@ EXPECTED_CHAIN = (
     ("task_goal_prompt", 10),
     ("budget_posture", 15),
     ("overnight_ask_guard", 5),
+    ("runaway_scan_reaper", 10),
     ("skill_load_marker", 5),
 )
 
@@ -55,6 +59,8 @@ KNOWN_SILENT = {
     "shell_census": "its text comes from a live machine process table that main() lists itself; "
                     "no env seam plants one, and its emission logic is proven with injected process "
                     "lists in test_shell_census.py",
+    "runaway_scan_reaper": "its text comes from an orphaned search process; test_runaway_scan_reaper.py plants "
+                           "one and reads this member's output",
 }
 
 SYNTHESIS = """Compare the existing hook files and summarize how routing decisions flow across
@@ -229,7 +235,7 @@ def machine_env(state, project, tmp, timing):
 
 def run_dispatcher(env, payload, cwd):
     result = subprocess.run([sys.executable, DISPATCH], input=payload.encode("utf-8"), capture_output=True,
-                            env=env, cwd=cwd, timeout=HANG_S)
+                            env=env, cwd=cwd)
     return (result.returncode, result.stdout.decode("utf-8", "replace"),
             result.stderr.decode("utf-8", "replace"))
 
@@ -241,7 +247,7 @@ def run_runner(env, chain, payload, extra_env=None, cwd=None):
     for key in ("PYTHONIOENCODING", "PYTHONUTF8"):
         full.pop(key, None)
     result = subprocess.run([sys.executable, CTX["runner"]], input=payload.encode("utf-8"),
-                            capture_output=True, env=full, cwd=cwd, timeout=HANG_S)
+                            capture_output=True, env=full, cwd=cwd)
     return (result.returncode, result.stdout, result.stderr.decode("utf-8", "replace"))
 
 
@@ -365,16 +371,12 @@ def main():
                                               and "git-state-delta" not in quiet_out
                                               and ran_ok("prompt_git_state_delta"))
 
-        watch_record = os.path.join(root, "watch.record.json")
-        write_file(watch_record + ".pid", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) +
-                   (" winpid=%d" % os.getpid() if os.name == "nt" else "") + " pid=%d\n" % os.getpid())
-        write_file(os.path.join(state, "wat00001.json"), json.dumps({"dispatch_table_pending": [
-            {"kind": "sidecar", "id": watch_record, "record": watch_record,
-             "jobs": [{"label": "watch"}], "launched_at": time.time()}]}))
-        watch_out = run_real(payload_for(
-            "wat00001", "<task-notification><status>killed</status></task-notification>"), plain)
-        controls["sidecar_watch_rearm"] = ("python3 .claude/tools/watch_records.py" in watch_out
-                                             and watch_record in watch_out and ran_ok("sidecar_watch_rearm"))
+        mark = os.path.join(state, "wat00001.json")
+        write_file(mark, json.dumps({"sidecar_wake_inflight": {"at": time.time()}}))
+        run_real(payload_for("wat00001", "an owner prompt"), plain)
+        with open(mark, encoding="utf-8") as fh:
+            controls["sidecar_watch_rearm"] = ("sidecar_wake_inflight" not in json.load(fh)
+                                               and ran_ok("sidecar_watch_rearm"))
 
         # a session driving a task record gets its goal at every prompt, a wake included
         tool = os.path.join(os.path.dirname(DISPATCH), "..", "tools", "task_record.py")
@@ -548,7 +550,7 @@ def main():
         with env_set(HARNESS_PROMPT_DISPATCH_TIMING=os.path.join(root, "absent.jsonl")):
             empty_text = pd.report(5)
         case("case 7: report(N) over a missing log says so instead of raising", "no timing" in empty_text.lower())
-        cli = subprocess.run([sys.executable, DISPATCH, "--report", "5"], capture_output=True, timeout=HANG_S,
+        cli = subprocess.run([sys.executable, DISPATCH, "--report", "5"], capture_output=True,
                              env=dict(os.environ, HARNESS_PROMPT_DISPATCH_TIMING=report_log))
         cli_out = cli.stdout.decode("utf-8", "replace")
         case("case 7: --report N prints the report and exits 0 without dispatching",
@@ -686,7 +688,7 @@ def main():
         case("hardening: a timing log that cannot be written is named on stderr and never changes delivery",
              code == 0 and out == "good-output" and "timing log write failed" in err)
 
-        usage = subprocess.run([sys.executable, DISPATCH, "--reprot"], input=b"{}", capture_output=True, timeout=HANG_S)
+        usage = subprocess.run([sys.executable, DISPATCH, "--reprot"], input=b"{}", capture_output=True)
         case("hardening: an unknown argument prints usage and exits 2 without running the hooks",
              usage.returncode == 2 and b"usage:" in usage.stderr and usage.stdout == b"")
 
@@ -890,20 +892,19 @@ def main():
                 offenders.append(name)
         case("case 9: no CHAIN module writes past the router (sys.__stdout__ / os.write(1) %s" % offenders,
              not offenders)
-        case("case 9: the reaper is not a CHAIN member", "runaway_scan_reaper" not in dict(pd.CHAIN))
+        case("case 9: the reaper runs for every prompt, typed or not",
+             "runaway_scan_reaper" in dict(pd.CHAIN) and pd.AUDIENCE.get("runaway_scan_reaper") == "any")
 
         with open(_settings_probe.settings_path(CLAUDE), encoding="utf-8") as fh:
             settings = json.load(fh)
-        commands = [(hook.get("command", ""), hook.get("timeout"))
+        commands = [(_hook_entry.line(hook), hook.get("timeout"))
                     for group in settings["hooks"]["UserPromptSubmit"] for hook in group.get("hooks", [])]
         dispatcher_rows = [row for row in commands if "prompt_dispatch.py" in row[0]]
         skip = None
         case("case 9: UserPromptSubmit contains prompt_dispatch.py exactly once",
              len(dispatcher_rows) == 1, skip)
-        case("case 9: UserPromptSubmit contains runaway_scan_reaper.py exactly once",
-             sum("runaway_scan_reaper.py" in cmd for cmd, _t in commands) == 1, skip)
-        case("case 9: UserPromptSubmit registers no command outside the dispatcher and the reaper",
-             all("prompt_dispatch.py" in cmd or "runaway_scan_reaper.py" in cmd for cmd, _t in commands), skip)
+        case("case 9: UserPromptSubmit registers no command outside the dispatcher",
+             all("prompt_dispatch.py" in cmd for cmd, _t in commands), skip)
         case("case 9: the registered dispatcher timeout exceeds the largest CHAIN budget",
              bool(dispatcher_rows) and isinstance(dispatcher_rows[0][1], (int, float))
              and dispatcher_rows[0][1] > max(budget for _n, budget in pd.CHAIN), skip)
@@ -920,7 +921,7 @@ def main():
             live_env["CLAUDE_PROJECT_DIR"] = live_project.replace("\\", "/")
             live = subprocess.run([git_bash, "-c", dispatcher_rows[0][0]],
                                   input=payload_for("live0001", "I think we should look", cwd=plain).encode("utf-8"),
-                                  capture_output=True, env=live_env, cwd=plain, timeout=HANG_S)
+                                  capture_output=True, env=live_env, cwd=plain)
             live_out = live.stdout.decode("utf-8", "replace")
             live_ok = live.returncode == 0 and "Traceback" not in live_out and live_out.strip() != ""
         case("case 10: the registered command runs through Git Bash: exit 0, output present",
