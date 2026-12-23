@@ -311,9 +311,9 @@ def _transcript_facts(transcript, candidates):
                 facts.last = stamp if facts.last is None else max(facts.last, stamp)
             attachment = record.get("attachment")
             if (record.get("type") == "attachment" and isinstance(attachment, dict)
-                    and attachment.get("type") == "remote_session_change"
-                    and str(attachment.get("commit", "")).startswith("Claude-Session: ")):
-                facts.trailers.add(attachment["commit"].strip())
+                    and attachment.get("type") == "remote_session_change"):
+                facts.trailers.update(line.strip() for line in str(attachment.get("commit", "")).splitlines()
+                                      if line.startswith("Claude-Session: "))
             message = record.get("message")
             content = message.get("content") if isinstance(message, dict) else None
             if not tool_traffic or not isinstance(content, list):

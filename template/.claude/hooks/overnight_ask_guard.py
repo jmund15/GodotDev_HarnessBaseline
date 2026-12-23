@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """PreToolUse AskUserQuestion guard for the current session's /overnight run.
 
-Homes: commands/overnight.md §Step 2 (the guard); commands/overnight_review.md (--open-questions
+Homes: commands/overnight.md §Step 2 (the guard); commands/reference/overnight_answer.md (--open-questions
 and --archive-closed, which read Close docs and never touch markers). State is active-<session-id>.json under
 .claude/scratch/overnight; legacy anonymous active.json is never claimed.
-Only the owner typing `/overnight off` or running `/overnight_review`
-ends the run: a UserPromptSubmit whose owner text, pasted blocks left out, starts a line with either or
-carries it as the client's `<command-name>` tag (prompt_dispatch CHAIN member) removes the marker; any
+Only the owner typing `/overnight off` turns unattended mode off; the session and its goal go on. A
+UserPromptSubmit whose owner text, pasted blocks left out, starts a line with it or carries it as the client's
+`<command-name>` tag (prompt_dispatch CHAIN member) removes the marker; any
 other owner text, a mention included, keeps it and prints a one-line reminder. The marker has no expiry: its age
 is no sign the owner is back. The model has no disarm command, so work
 after the Close doc (a /session_end the goal names) stays unattended.
-Ending a run writes ended-<session-id>.json with the Q numbers then open in this session's Close doc, and the
-end line names them (home: commands/overnight.md §Step 4). Until the session calls AskUserQuestion, each later
+Turning it off writes ended-<session-id>.json with the Q numbers then open in this session's Close doc, and the
+line it prints names them (home: commands/overnight.md §Step 4). The doc is the one `--validate-close` last accepted,
+wherever it sits, plus any in the Overnight dir; with neither found, the line says so and never "none open".
+Until the session calls AskUserQuestion, each later
 owner prompt names the rows still open. `--validate-close` then refuses a Q row opened after the end (class:
 floor, the owner's stop). The record lapses ENDED_RECORD_HOURS after the end; `--arm` clears it.
 `--validate-close` checks each `Q` row's Park reason and Default, plus Reversibility (clean, residue
@@ -19,7 +21,7 @@ or none) when supplied, requires each open `Q` row's next line to be an `Evidenc
 command item that tools/verify_claims.py VERIFIES, and, when the doc holds a `Q` row, the `Next session: <currency> · <model>`
 line in `## Outcome`. `--open-questions` retains legacy missing-Default rows as open.
 Both Close-doc readers default `<dir>` to `TODO/Overnight` under `adaptation.vault_project_dir` (the lock's
-`VAULT_ROOT` and `PROJECT_NAME` with the `vault_project_dir` key).
+`VAULT_ROOT` and `PROJECT_NAME` with the `vault_project_dir` key) and fail when that dir is not there.
 `--archive-closed <dir>` moves each session's docs to <dir>/archive/ once none holds an open,
 malformed or unreadable row and none of its sessions is armed and still running; it never overwrites an archived file.
 `--arm` also opens a task record holding the goal as its one requirement unless the session holds one; a failure there never unarms.
@@ -55,7 +57,6 @@ _NEXT_SESSION = re.compile(r"^(?:- )?Next session: .+ · .+$", re.MULTILINE)
 _NOT_OWNER = re.compile(r"<(?:cross-session-message|task-notification|agent-message)\b", re.I)
 _OFF = re.compile(r"(?:^[ \t]*/overnight[ \t]+|<command-name>/overnight</command-name>\s*<command-args>\s*)"
                   r"(?:--?)?off\b", re.I | re.M)
-_REVIEW = re.compile(r"(?:^[ \t]*|<command-name>)/overnight_review\b", re.I | re.M)
 _RESUME = re.compile(
     r"^(?:/overnight\s*|"
     r"(?:<command-message>overnight</command-message>\s*)?"
@@ -66,7 +67,7 @@ _RESUME = re.compile(
 REASON = (
     "/overnight is armed — no one is here to answer. Decide or park per commands/overnight.md "
     "§Step 2; the final message lists the Q rows as text. This holds through /session_end and "
-    "every hook that says to ask. Only the owner typing /overnight off or running /overnight_review ends it."
+    "every hook that says to ask. Only the owner typing /overnight off turns it off."
 )
 
 
@@ -135,9 +136,29 @@ def ended_state(root=None, sid=None):
     return doc
 
 
-def _session_open(root, sid):
-    """Numbers of the open and malformed Q rows in this session's docs of the Overnight dir."""
-    rows = open_questions(overnight_dir(root), f"*-{session_id(sid)}.md")
+def _remember_doc(root, sid, target):
+    """Record the accepted Close doc in this session's marker, or in its ended record once the owner is back."""
+    if owned_state(root, sid) is not None:
+        path = marker_path(root, sid)
+    elif ended_state(root, sid) is not None:
+        path = ended_path(root, sid)
+    else:
+        return
+    update_json_locked(path, lambda state: state.update(close_doc=str(target)))
+
+
+def _session_open(root, sid, remembered):
+    """Numbers of the open and malformed Q rows in this session's Close docs. Raises ValueError when it finds no doc."""
+    docs = {Path(remembered)} if remembered and Path(remembered).is_file() else set()
+    folder = None
+    try:
+        folder = overnight_dir(root)
+        docs.update(path.resolve() for path in Path(folder).glob(f"*-{session_id(sid)}.md"))
+    except ValueError:
+        pass
+    if not docs:
+        raise ValueError(f"none in {folder or 'the vault, which no lock names'}, and no validated one is on disk")
+    rows = _route_questions(sorted(docs))
     if rows["unreadable"]:
         raise ValueError(f"unreadable: {rows['unreadable'][0]}")
     return sorted({row["number"] for kind in ("open", "malformed") for row in rows[kind]})
@@ -151,7 +172,7 @@ _LEFT_UNDONE_ROW = re.compile(r"^- .+ — blocked by Q(?P<number>\d+)\b")
 
 
 def _validate_left_undone(text, q_numbers):
-    """Each Left undone row names the Q row of this doc that blocks it; /overnight_review carries it out."""
+    """Each Left undone row names the Q row of this doc that blocks it, so the answer to that row frees the work."""
     section = re.search(r"^## Left undone\s*$(?P<body>.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
     for row in section.group("body").splitlines() if section else []:
         if not row.startswith("- ") or row.strip() == "- None.":
@@ -164,8 +185,8 @@ def _validate_left_undone(text, q_numbers):
 
 
 def validate_close(path, root=None):
-    """Check a Close doc's shape. It needs no armed marker: the owner's return deletes the marker, and a
-    Close doc written or edited after that still owes this check. The filename binds it to the session."""
+    """Check a Close doc's shape and remember where it is. It needs no armed marker: the owner's return deletes the
+    marker, and a Close doc written or edited after that still owes this check. The filename binds it to the session."""
     sid = session_id()
     target = Path(path).resolve()
     if not target.is_file() or not target.name.endswith(f"-{sid}.md"):
@@ -203,17 +224,18 @@ def validate_close(path, root=None):
         parked = sorted(set(still_open) - set(ended["open"]))
         if parked:
             raise ValueError(
-                f"The owner ended this run with {ended.get('ended_by')}, and {_labels(parked)} was opened after "
+                f"The owner turned unattended mode off with /overnight off, and {_labels(parked)} was opened after "
                 "that. Ask it live with AskUserQuestion, then write its Resolved line or record only what was "
                 "delivered (commands/overnight.md §Step 4).")
         if still_open and not ended.get("asked_at"):
-            note = (f" (the owner ended this run and {_labels(sorted(still_open))} is still open: ask it live with "
+            note = (f" (the owner is back and {_labels(sorted(still_open))} is still open: ask it live with "
                     "AskUserQuestion this turn, commands/overnight.md §Step 4)")
     outcome = re.search(r"^## Outcome\s*$(?P<body>.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
     if numbers and not (outcome and _NEXT_SESSION.search(outcome.group("body"))):
         raise ValueError("A Close doc with a Q row needs 'Next session: <currency> · <model>' in ## Outcome "
                          "(overnight.md §Step 4).")
     _validate_left_undone(text, set(numbers))
+    _remember_doc(root, sid, target)
     print(f"VALIDATED {target}{note}")
 
 
@@ -254,10 +276,17 @@ def _check_evidence(lines, index, row, root):
         raise ValueError(f"Q row's Evidence is not VERIFIED ({reason}). {fix}")
 
 
-def open_questions(folder, pattern="*.md"):
-    """Route every question line of every Close doc in `folder` to exactly one list."""
+def open_questions(folder):
+    """`_route_questions` over every Close doc in `folder`. A missing folder raises: it is not one with no questions."""
+    if not Path(folder).is_dir():
+        raise ValueError(f"No Overnight dir at {folder} on this machine, so no Close doc was read; pass the dir.")
+    return _route_questions(sorted(Path(folder).glob("*.md")))
+
+
+def _route_questions(docs):
+    """Route every question line of every Close doc in `docs` to exactly one list."""
     out = {"docs_scanned": 0, "open": [], "malformed": [], "resolved": [], "unreadable": []}
-    for doc in sorted(Path(folder).glob(pattern)):
+    for doc in docs:
         out["docs_scanned"] += 1
         try:
             text = doc.read_text(encoding="utf-8")
@@ -413,16 +442,16 @@ def _context(message):
 
 
 def _remind_open(root, sid):
-    """After the owner's stop, name the rows still open until the session has asked a question."""
+    """Once the owner is back, name the rows still open until the session has asked a question."""
     ended = ended_state(root, sid)
     if ended is None or ended.get("asked_at"):
         return
     try:
-        numbers = _session_open(root, sid)
+        numbers = _session_open(root, sid, ended.get("close_doc"))
     except (ValueError, OSError):
         return
     if numbers:
-        _context(f"The owner ended /overnight with {ended.get('ended_by')} and {_labels(numbers)} is still open in "
+        _context(f"The owner turned unattended mode off with /overnight off and {_labels(numbers)} is still open in "
                  "this session's Close doc: ask it live with AskUserQuestion this turn "
                  "(commands/overnight.md §Step 4).")
 
@@ -443,31 +472,31 @@ def owner_return(payload):
     body = _owner_body(payload.get("prompt"))
     if body is None:
         return
-    if owned_state(root, sid) is None:
+    state = owned_state(root, sid)
+    if state is None:
         _remind_open(root, sid)
         return
-    typed = strip_pasted(body)
-    off = _OFF.search(typed)
-    if off or _REVIEW.search(typed):
-        ended_by = "/overnight off" if off else "/overnight_review"
+    if _OFF.search(strip_pasted(body)):
         os.unlink(marker_path(root, sid))
+        close_doc = state.get("close_doc")
         try:
-            numbers = _session_open(root, sid)
-            rows = (f"ask {_labels(numbers)} of this session's Close doc live with AskUserQuestion this turn"
+            numbers = _session_open(root, sid, close_doc)
+            rows = (f"ask {_labels(numbers)} of this session's Close doc live with AskUserQuestion this turn, and carry "
+                    "out and close each per commands/reference/overnight_answer.md"
                     if numbers else "no Q row is open in this session's Close doc")
         except (ValueError, OSError) as exc:
             numbers = None
-            rows = (f"the Overnight dir could not be read ({exc}), so read this session's Close doc and ask each "
-                    "open Q row live with AskUserQuestion this turn")
+            rows = (f"this session's Close doc was not found or read ({exc}), so whether a Q row is open is unknown; "
+                    "read the doc if you wrote one, and ask each fork you parked live with AskUserQuestion this turn")
         write_json_atomic(ended_path(root, sid), {"session_id": sid, "ended_at": time.time(),
-                                                  "ended_by": ended_by, "open": numbers})
-        _context(f"The owner ended /overnight with {ended_by}, and parking ended with it "
+                                                  "open": numbers, "close_doc": close_doc})
+        _context("The owner is back and turned unattended mode off with /overnight off; the session and its goal go on "
                  f"(commands/overnight.md §Step 4): {rows}. From here ask every fork live and write no new Q row "
                  "or Default; a Close doc written now records only what was delivered.")
         return
     _context("/overnight is still armed: route each fork through commands/overnight.md §Step 2 (decide what you can "
              "defend; a Q row only for a fork that fails a Park test) and keep working. "
-             "The owner ends the run with /overnight off or /overnight_review.")
+             "The owner turns unattended mode off with /overnight off.")
 
 
 def armed(root=None, sid=None):
@@ -498,7 +527,7 @@ def main(argv=None):
             else:
                 raise ValueError("Use --arm <goal>, --status, --validate-close <path>, --open-questions [dir] "
                                  "or --archive-closed [dir]; "
-                                 "only the owner typing /overnight off or running /overnight_review ends a run.")
+                                 "only the owner typing /overnight off turns unattended mode off.")
             return 0
         except (ValueError, OSError) as exc:
             print(str(exc), file=sys.stderr)

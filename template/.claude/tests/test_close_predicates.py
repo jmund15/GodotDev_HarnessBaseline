@@ -109,10 +109,11 @@ def append_record(transcript, record):
 
 
 def attach_trailer(transcript, trailer=TRAILER):
-    """The attachment a remote session writes, whose `commit` line the attribution reminder renders."""
+    """The attachment a remote session writes: `commit` is the whole trailer block the client asks for."""
     url = trailer.split(": ", 1)[1]
+    commit = f"Co-Authored-By: Agent <agent@example.com>\n{trailer}"
     append_record(transcript, {"type": "attachment", "timestamp": WINDOW[0], "attachment": {
-        "type": "remote_session_change", "url": url, "commit": trailer, "pr": url}})
+        "type": "remote_session_change", "url": url, "commit": commit, "pr": url}})
 
 
 def append_shell_result(transcript, text, name="Bash", command="git commit -m x"):

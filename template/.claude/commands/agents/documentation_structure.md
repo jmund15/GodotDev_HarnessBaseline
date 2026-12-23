@@ -2,58 +2,47 @@
 disable-model-invocation: true
 ---
 
-# Documentation Structure — `/doc_*` Framework
+# Documentation Structure
 
-<!-- Folder-structure rules for the /doc_* documentation-command family. -->
-<!-- Referenced by: doc_before_writing, doc_full, doc_start_here_update -->
+<!-- Where docs live: folders, file names and links. -->
+<!-- Read by: doc_before_writing, doc_full, doc_start_here_update -->
 
-> **Universal Obsidian vault conventions** — native-first tooling, vault
-> read/write constraints, wikilink & heading-anchor mechanics, formatting —
-> live in the `obsidian_conventions` skill (auto-loads on any vault work).
-> This doc covers ONLY the `Documentation/` folder structure the `/doc_*`
-> commands operate on.
+Docs live under `DevProjects/{{PROJECT_NAME}}/Claude/Documentation/`. `Start Here.md` at its root lists every subject. The `obsidian_conventions` skill owns vault paths and link syntax.
 
-## Documentation Root
-- **Root:** `DevProjects/{{PROJECT_NAME}}/Claude/Documentation/`
-- **Filesystem path (when Bash needed):** `{{VAULT_ROOT}}\DevProjects\{{PROJECT_NAME}}\Claude\Documentation\`
+## What a subject's folder holds
 
-## Folder Classification
+| File | Who opens it | It exists when |
+|---|---|---|
+| `Quick Reference.md` | Everyone, first | Always |
+| `Designer Usage.md` | Someone using it, tuning it or setting it up | [`doc_before_writing.md`](doc_before_writing.md) §5 splits it from the Quick Reference |
+| `Architecture.md` | Someone changing it | The same |
+| `Retrospective.md` | Someone asking how it came to be this way | A session recorded its choices and dead ends |
+| `{Task}.md`, such as `Report Authoring.md` | Someone doing that one task | The task is long enough to need its own guide |
 
-When doc commands scan the Documentation folder, classify each item by content:
+A folder with only a Quick Reference is complete when that page answers its readers.
 
-1. **Archived** — name contains `(Archived)` → skip (preserved in Archived table)
-2. **Structural** — `Claude/`, `Prototypes/`, `Start Here.md` → skip (not systems or domains)
-3. **Collection folder** — contains per-item `.md` files rather than system-template docs and may contain subfolders of the same kind. Example: `Components/` with individual component docs and an `Examples/` subfolder. Do not hold it to the system templates.
-4. **Domain folder** — contains subfolders that are themselves system folders (may also contain `_Hub.md`)
-5. **System folder** — contains doc-template files directly: `Quick Reference.md`, `Architecture.md`, `Designer Usage.md`, `Retrospective.md`, or any `.md` with "Design Document" in the filename
-6. **Everything else** — ignored
+## Where a new folder goes
+- Put it inside its domain folder: `{Domain}/{Subject}/`. The domains are the folders already there.
+- When no domain fits, put it at the top level and tell the user.
+- A guide that spans a domain's subjects sits in the domain folder itself.
 
-Classification is content-based. Folders transition between types automatically as contents change (e.g., adding system subfolders to an empty folder makes it a domain folder). No per-command exclusion lists.
+## Folder names
+- **PascalCase, no spaces:** `RequestPipeline/`. Normalize what the user typed: "Cache Policy System" becomes `CachePolicy/`.
+- **Guessable:** someone new to the code can tell what it covers. Add a word only when the bare name is unclear (`NetworkTransport`, not `Transport`), and never a routine "System".
+- **No repeated domain:** `Retries/` inside `Networking/`, not `NetworkRetries/`.
+- **No implementation detail:** `RequestQueue/`, not `LockFreeRequestQueueRewrite/`.
 
-## Folder Naming Convention
-Applies to `Documentation/` system and domain folders. (Brainstorm topic folders use a different `YYYY-MM-DD-<kebab-topic>/` convention; `doc_conventions.md §5` owns it where the project ships that file.)
+## Telling folders apart
+Judge a folder by what is in it, because folders change kind as docs move.
 
-- **PascalCase, no spaces:** `RequestPipeline/` not `Request Pipeline/`
-- **Descriptive compound noun** — the name should pass the scan test: "Can someone unfamiliar with the codebase guess what this folder documents?"
-- **No uniform suffix** — don't append "System" to everything. Add a qualifier word only when the bare name is ambiguous (e.g., `NetworkTransport` not `Transport`, but `Caching` is fine alone)
-- **No domain prefix** if inside a domain parent: `Retries/` inside `Networking/`, not `NetworkRetries/`
-- **No implementation details** in names: `RequestQueue/` not `LockFreeRequestQueueRewrite/`
-- Normalize user input before creating: `"Cache Policy System"` → `CachePolicy`
+| Kind | How to tell |
+|---|---|
+| Archived | `Archived` is in its path. Skip it. |
+| Collection | Holds one doc per item, with an `_Overview.md` as its index |
+| Domain | Holds subject folders. It may also hold a `_Hub.md`, which explains how its subjects connect, and guides that span them |
+| Subject | Holds a `Quick Reference.md`, `Designer Usage.md`, `Architecture.md` or `Retrospective.md` |
+| Anything else | Old design documents, checklists or notes. It gets no row in `Start Here.md`; name it to the user. |
 
-## Domain Folder Routing
-New system docs go inside their domain parent folder (read Start Here "By Domain" to determine domain):
-- **Domain exists:** `Documentation/{Domain}/{SystemName}/`
-- **No domain match:** `Documentation/{SystemName}/` (top-level, flag for user review)
-
-## Related Systems Callouts
-Cross-references between system docs are wikilinks (mechanics — literal-text anchors, table-cell pipe escaping — are in the `obsidian_conventions` skill). The doc-template-specific patterns:
-
-- **Related Systems entries:** `> - [[../OtherSystem/Quick Reference|Display Name]] — relationship`
-- **Intra-system links:** `[[Architecture]]`, `[[Designer Usage]]`, `[[Retrospective]]`
-- Use paths relative to the current doc's location.
-
-## Bidirectional Links
-When writing a Related Systems callout that references system B, check if B's QR links back. If not, add a return link. All cross-references must be bidirectional.
-
-## Mermaid Diagrams
-Mermaid conventions — renderer constraints (no click links), the canonical palette, diagram-type selection, generated-vs-hand-authored rules — live in the `mermaid_diagrams` skill. Any doc command that emits a mermaid block cites that skill; do not re-encode mermaid rules here.
+## Links
+- Link where the reader's next question is answered in another doc, and say what they will find there: `[[../Retries/Quick Reference|Retries]] decides when a failed call runs again`.
+- Do not keep "used by" lists or add return links to other docs. Obsidian's backlinks pane already shows what points here, and a hand-kept list goes stale.

@@ -46,6 +46,8 @@ import reap  # noqa: E402
 import text_only_shim  # noqa: E402
 
 ROOT = HERE.parents[1]
+needs_bench = unittest.skipUnless(adaptation.plugin_roots(ROOT / ".claude").get("bench", ROOT / "absent").is_dir(),
+                                  "the `arm` kind belongs to the bench plugin, which this machine does not have")
 BASE, SECOND = "anthropic", "anthropic-secondary"
 CONSOLE, CONSOLE_SECOND = "anthropic-console", "anthropic-console-secondary"
 KEYED, GO = "deepseek", "go"
@@ -369,8 +371,7 @@ class Given(Planted):
                 child = Child.started[0].env
                 self.assertEqual((child["CLAUDE_CODE_PROMPT_CACHE_TTL"], child["BASH_DEFAULT_TIMEOUT_MS"]), want)
 
-    @unittest.skipUnless(adaptation.plugin_roots(ROOT / ".claude").get("bench", ROOT / "absent").is_dir(),
-                     "the `arm` kind belongs to the bench plugin, which this machine does not have")
+    @needs_bench
     def test_an_isolated_job_carries_its_guards_and_runs_outside_the_checkout(self):
         """`bare` runs no hooks, so its rails ride in the appended text; `full` loads them in the checkout."""
         self.launch(BASE, "-D", "bare", "-t", "Read", kind="arm")
@@ -564,7 +565,9 @@ class Refused(Planted):
         self.assertEqual(self.launch(KEYED, "-W", env={"SC_PRICE_AT": ON_PEAK})[0], 0, "-W: peak price")
         self.plant()
         self.assertEqual(self.launch(BASE, "-e", "max", env={"SC_COMPARISON": "arms"})[0], 0, "a declared comparison")
-        self.plant()
+
+    @needs_bench
+    def test_the_owners_override_starts_a_suspended_route(self):
         rows = json.loads(json.dumps(self.data))
         rows["transports"]["deepseek"]["status"] = {"state": "unavailable", "since": "2026-01-01", "reason": "planted"}
         suspended = self.dir / "suspended.json"

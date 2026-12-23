@@ -1,183 +1,57 @@
 ---
-description: Generate the full doc suite for a system — usage, architecture, and retrospective.
+description: Document a subject in full, in the fewest docs that answer its readers.
 disable-model-invocation: true
-allowed-tools: Workflow, Skill, Read, Write
+allowed-tools: Workflow, Skill, Read, Write, Edit
 ---
 
-Generate the full documentation suite for a system (usage + architecture + retrospective).
+Document a subject in full, in the fewest docs that answer its readers.
 
-## Arguments
-- `$ARGUMENTS` — The system/feature name to document. If omitted, infer from this session's development history.
+`$ARGUMENTS` names the subject. With none given, it is what this session built.
 
-## Workflow Overview
+## 1. Choose the docs
+Read [`doc_before_writing.md`](agents/doc_before_writing.md) and [`documentation_structure.md`](agents/documentation_structure.md). Look over the source far enough to see how big the subject is and who works with it. Then choose:
 
-```
-Phase 1: SETUP             (identify system)
-Phase 2: PARALLEL DOCS     (delegate usage + architecture; write the retrospective here)
-Phase 3: QUICK REFERENCE   (consolidate into hub document)
-Phase 4: START HERE UPDATE  (reconcile Start Here.md with folder structure)
-```
+| Doc | Write it when |
+|---|---|
+| Quick Reference | Always. It is the way in. |
+| Designer Usage ([`doc_usage.md`](doc_usage.md)) | People set it up, tune it or run it, and `doc_before_writing.md` §5 splits it off |
+| Architecture ([`doc_architecture.md`](doc_architecture.md)) | People will change it, and `doc_before_writing.md` §5 splits it off |
+| Retrospective ([`doc_retrospective.md`](doc_retrospective.md)) | This conversation holds the history: options weighed, dead ends, corrections |
 
----
+- **Usage and design start as sections of the Quick Reference.** Each gets its own doc only when `doc_before_writing.md` §5 says to split. Often one doc is the whole set.
+- **It is a kind of subject that another `/doc_*` command covers:** a project can add a command for one kind of page, so look through `.claude/commands/doc_*.md` before choosing. That command gives the page, in place of the Quick Reference, Designer Usage and Architecture. Write it by §2, then go on from §3.
+- **It is several systems that stand apart:** each gets its own folder and docs.
+- **It is a flow that crosses systems:** that is one subject with its own docs. They follow the flow and link to each system's docs for the rest.
 
-## Phase 1 — Setup
+Tell the user in one line what you chose and why, and carry on.
 
-### 1a. Identify the System
-Determine the system name from `$ARGUMENTS` or the session's development history. This becomes `{SystemName}` for all subagent prompts and file paths.
+## 2. Write them
+**One writer does all of them from one reading of the source**, in this order: Architecture, Designer Usage, Quick Reference. Separate writers each read everything again and repeat each other's facts.
 
-### 1b. Apply Obsidian Conventions
-Read `agents/documentation_structure.md` (folder structure) and the `obsidian_conventions` skill (vault tooling), and apply:
-- **Normalize name** — PascalCase, no spaces, strip redundant domain prefixes
-- **Determine domain folder** — read Start Here "By Domain", route to `{Domain}/{SystemName}/`
-- **Check doc folder** — check if doc folder exists (pass to agents as context)
+- If this session already read or wrote the source, write them here.
+- Otherwise send one `author` job through [`/delegate`](delegate.md), pinned at the executor tier. Its brief gives the subject, the folder, the chosen docs, any existing docs to update, and the paths of `doc_before_writing.md`, this file and each chosen command file. Tell it to write and check the docs only: the fact check (§3) and the index (§4) are yours.
+- Write the Retrospective here in either case, because only this session has the conversation.
 
----
+### The Quick Reference
+Its reader wants to know what this is and where to go next. Beside other docs it is only the way in, so keep it short and leave the answers to them. For a part that has no doc of its own, answer that reader's questions here too, with the sections it needs from their table and at the length that takes.
 
-## Phase 2 — Parallel Documentation
+| Section | What it gives the reader |
+|---|---|
+| *(opening)* | What it is, what it does, and the one idea that explains the rest |
+| Which doc to open | "I want to…" and a link, one row per doc that exists. When the only other doc is a Retrospective, link it in a sentence instead |
+| Where things live | A table of the parts a reader will look for: part, its job, its file |
+| Connects to | The systems it works with, and what passes between them |
 
-Dispatch the Usage and Architecture agents as one fan-out through `/delegate`: write each brief to `.claude/scratch/doc_full/prompt_<label>.md` and pass `jobs: [{ label, promptPath, model: "<executor>", effort: "<resolved effort>", kind: "author", tools: { add: ["mcp:ai-worker"] } }, …]` (the add carries `write_doc`). Pin the executor tier for creative and technical depth, at its ladder cell for directed work: the folder structure is supplied and the prose is not. Results return together when the run completes; never poll.
+## 3. Have the facts checked by someone else
+A writer's own check misses what they misread the first time. Send one `author` job through [`/delegate`](delegate.md), pinned at the executor tier, to an agent that did not write the docs. Its brief gives the docs and these orders:
+- For each claim, open the code, scene or data line that decides it. A comment, a tooltip or a test's name is not proof, and a value the project sets beats the default in the code.
+- Fix a wrong claim in the doc with the smallest change that makes it true. Cut one that nothing shows. A reason, a planned intent or a past event has no code line: check it against the record that states it, such as a commit or a design doc, keep it unless the code contradicts it, and cut one that no record states. In a retrospective, check only what the code or a commit can show: past entries stay as written, and only the writing session saw what its new entry says was tried and decided.
+- Return each wrong claim with the line that decided it, and rule on each fault the writer reported in the source.
 
-**`write_doc` availability:** Check it live. If unavailable, drop the `tools` add, because a job naming an unregistered server is refused; agents author the prose natively per `obsidian_conventions`, still following their command file's structure and voice rules.
+Skip this only when an update changed so few claims that you rechecked each one yourself.
 
-### Usage Agent
+## 4. Add it to the index
+Follow [`doc_start_here_update.md`](doc_start_here_update.md).
 
-> You are writing documentation for the **{SystemName}** system in the {{PROJECT_NAME}} project (stack per `.claude/reference/project_stack.md`).
->
-> Read `.claude/commands/doc_usage.md` for the complete documentation procedure, then execute it step by step for this system.
->
-> **System name:** `{SystemName}`
-> **Doc folder:** `{resolved doc folder path from Phase 1b}`
-> **Folder exists:** {yes/no}
->
-> You have full access to the codebase, the Obsidian vault, and the ai-worker `write_doc` tool. Explore the source files independently — focus on exported/configurable properties, configuration points, authored data resources, and editor-facing interfaces relevant to this system.
-
-### Architecture Agent
-
-> You are writing documentation for the **{SystemName}** system in the {{PROJECT_NAME}} project (stack per `.claude/reference/project_stack.md`).
->
-> Read `.claude/commands/doc_architecture.md` for the complete documentation procedure, then execute it step by step for this system.
->
-> **System name:** `{SystemName}`
-> **Doc folder:** `{resolved doc folder path from Phase 1b}`
-> **Folder exists:** {yes/no}
->
-> You have full access to the codebase, the Obsidian vault, and the ai-worker `write_doc` tool. Deep-read ALL source files for this system — map class hierarchies, signal connections, dependency chains, design patterns, and extension points. Read relevant tests to understand behavioral contracts.
-
-### Retrospective (this session)
-
-After dispatching, read `.claude/commands/doc_retrospective.md` and execute it yourself for `{SystemName}`: its richest tier needs this conversation, which a new agent does not have.
-
-### 2b. Collect Results
-After both agents complete and your retrospective is written, note which docs succeeded:
-- Usage: written / updated / failed
-- Architecture: written / updated / failed
-- Retrospective: written / updated / aborted (Tier 3) / failed
-
-Proceed to Phase 3 regardless of retrospective outcome.
-
----
-
-## Phase 3 — Quick Reference Hub
-
-After all three docs are settled, create or update `Quick Reference.md` in the system folder.
-
-### 3a. Read the completed docs
-Use `Read` to read the Usage, Architecture, and Retrospective docs that were just written. Extract:
-- Key types and their roles (from Architecture)
-- Key configurable properties (from Usage)
-- File paths (from Architecture)
-- Last-updated dates (from each doc's Changelog)
-
-### 3b. Write Quick Reference
-
-Place at: `{resolved doc folder path}/Quick Reference.md`
-
-```markdown
-# {SystemName} — Quick Reference
-
-> [!abstract] System Overview
-> 3-5 sentence high-level summary of what this system is, what it does, and its role in the project.
-> Written for someone who has never seen this system and needs to decide which doc to read.
-
-## Document Index
-
-| Document | Description | Last Updated |
-|----------|-------------|--------------|
-| [[Designer Usage]] | Editor workflow, configuration, and in-game behavior | YYYY-MM-DD |
-| [[Architecture]] | Code structure, design decisions, and extension points | YYYY-MM-DD |
-| [[Retrospective]] | Development history and decision journal | YYYY-MM-DD |
-
-## Key Reference
-
-### Core Types
-| Type | Role | File |
-|------|------|------|
-| {ClassName} | {One-line responsibility} | `{file_path}` |
-| ... | ... | ... |
-
-### Key Properties / Exports
-| Property | Type | Where | Description |
-|----------|------|-------|-------------|
-| {PropertyName} | {Type} | {ClassName} | {What it controls} |
-| ... | ... | ... | ... |
-
-### Pure Static Methods (if applicable)
-If the system exposes testable pure static methods (Logic Domain), list them here:
-| Method | Purpose |
-|--------|---------|
-| `{MethodName}()` | {One-line description} |
-| ... | ... |
-
-Omit this section entirely if the system has no pure static methods.
-
-### File Map
-Source files belonging to this system:
-- `Scripts/{path}` — {brief description}
-- `Resources/{path}` — {brief description}
-- `Scenes/{path}` — {brief description}
-- `Tests/{path}` — {brief description}
-
-> [!info] Related Systems
-> - [[{OtherSystem}/Quick Reference|{OtherSystem}]] — How it relates
-> - ...
-```
-
-### Quick Reference Update Rules
-- **New:** Create the full structure above, populated from the three docs just written.
-- **Existing:** Read it first. Update the Document Index dates, refresh the Key Reference tables based on current codebase state, and update the File Map if files were added/removed/moved.
-- Curate the Key Reference table — include only the 5-10 most essential types and properties. This is a quick reference, not an exhaustive list.
-
-### 3c. Enforce Bidirectional Links
-
-After writing the Quick Reference, ensure every system referenced in the Related Systems callout links back to this system.
-
-For each system `B` listed in this system's (`A`) Related Systems:
-1. Read `B`'s Quick Reference (native `Read` on the vault path)
-2. Check if `B`'s Related Systems callout already mentions `A`
-3. If not, use `Edit` to append a return link entry to `B`'s Related Systems callout
-
-All cross-references must be bidirectional.
-
----
-
-## Phase 4 — Start Here Reconciliation
-
-After the Quick Reference is written, read `.claude/commands/doc_start_here_update.md` and execute it as an inline procedure (not a subagent). This ensures the newly documented system appears in `Start Here.md` with correct:
-- Domain table entry (By Domain)
-- Role table entries (By Role: Designer and/or Developer)
-- Entry point link pointing to the Quick Reference created in Phase 3
-
-If the system was already in Start Here with up-to-date links, the command will detect no diff and exit without rewriting.
-
----
-
-## Constraints
-
-- **Delegate usage and architecture; write the retrospective in the main session** — this command orchestrates, does not define document structure or templates
-- **Each agent reads its own command file** — template updates propagate automatically without changing this orchestrator
-- **Write the Quick Reference yourself, never via `write_doc`** — it needs cross-doc synthesis the subagents lack, and it is a structured landing page (tables + wikilinks + a 3–5 sentence overview), not free prose
-
-## Formatting & Writing Rules
-All formatting, wikilink, and vault-tooling rules are in the `obsidian_conventions` skill.
-- Keep Quick Reference SHORT — it's a 1-page landing page, not a comprehensive doc.
-- Tables over prose. Links over descriptions.
+## 5. Report
+Link each doc. Name any doc you left out and why, any old doc you suggest deleting, and anything in the source that looked wrong.

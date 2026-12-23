@@ -1127,11 +1127,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/commands/overnight_review.md",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/commands/part_drive.md",
       "layer": "coding",
       "sync": "auto"
@@ -1238,6 +1233,11 @@
     },
     {
       "path": ".claude/commands/reference/metrics_reports.md",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/commands/reference/overnight_answer.md",
       "layer": "pure",
       "sync": "auto"
     },

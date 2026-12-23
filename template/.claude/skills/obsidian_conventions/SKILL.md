@@ -1,6 +1,6 @@
 ---
 description: >-
-  Use when reading, writing, editing, linking or moving Obsidian vault files. SKIP documentation-folder classification and system templates; use agents/documentation_structure.md.
+  Use when reading, writing, editing, linking or moving Obsidian vault files. SKIP documentation-folder structure; use agents/documentation_structure.md.
 ---
 
 # Obsidian Vault Conventions
@@ -39,7 +39,7 @@ The vault is a normal filesystem path: `{{VAULT_ROOT}}\DevProjects\{{PROJECT_NAM
 All cross-doc references **MUST** be wikilinks — never plain text, bold, or inline code.
 
 - **Inline body references:** `[[../OtherDoc|Display Name]]`
-- **Sibling / intra-doc links:** `[[Architecture]]`, `[[arch]]` — Obsidian resolves by note name; add path segments (`[[folder/note]]`) when the bare name is ambiguous vault-wide.
+- **Links to a doc in the same folder:** the bare name, `[[Architecture]]`. Obsidian looks beside the linking note before other folders, so it holds when those have a note of that name. Only one at the vault root would win over it. To a doc elsewhere, add path segments (`[[folder/note]]`) when the bare name is ambiguous vault-wide.
 - Use paths relative to the current doc's location.
 
 **Heading-anchor links** (targeting a specific `##`/`###` heading, not just a file):
@@ -63,20 +63,21 @@ Two questions pick it: does the content inform **action** (doing) or **understan
 | **Action** | tutorial | how-to |
 | **Understanding** | explanation | reference |
 
-Don't mix modes: no reference tables inside a tutorial, no tutorial hand-holding inside reference, no arguing inside a how-to. Split and link instead. Every `write_doc` spec states the mode.
+Don't mix modes: no reference tables inside a tutorial, no tutorial hand-holding inside reference, no arguing inside a how-to. Split and link instead. When one reader needs two modes together, such as setup steps and the table of settings they use, one doc gives each its own section. Every `write_doc` spec states the mode.
 
 ## Revising a doc
 Rewrite the body so the doc reads as one continuous, current account, as if written that way first. Put no callout, banner, "superseded" marker, rulings list or addendum into the body to announce the change. What changed and why goes in the commit or the session. It goes in the doc only when the doc's type keeps a log: a roadmap's revision log, or a plan's decision record.
 
 ## Formatting
-- Use `> [!type]- Collapsible Title` for subsections within `##` categories.
+- Use plain headings for what every reader needs, and a folded callout (`> [!type]- Title`) only for detail most readers skip, because a page of closed boxes hides its answer.
 - Keep examples concrete — "set ProjectileCount to 3" not "configure the count property".
 - No screenshots. Focus on textual descriptions.
 - Search Obsidian first — do not guess file paths.
 - Formulas: the repo's `CLAUDE.md` design-source section. Read them from the vault. If missing, ask the user.
 
 ## Cross-references
-- [`agents/documentation_structure.md`](../../commands/agents/documentation_structure.md) — `/doc_*` documentation-folder structure: folder classification, the 4-doc system template, domain routing, Related Systems callouts
+- [`agents/documentation_structure.md`](../../commands/agents/documentation_structure.md) — where `/doc_*` docs live: the files in a subject's folder, folder names, domains, links between docs
+- [`agents/doc_before_writing.md`](../../commands/agents/doc_before_writing.md) — what goes in a `/doc_*` doc, how it reads and how it stays true
 - `mermaid_diagrams` skill — mermaid conventions for any diagram emitted into a vault doc
 - The repo's `CLAUDE.md` design-source section — always-loaded summary of this convention
 - `ai-worker prompts/modifier.obsidian.md` — worker-side output-affecting subset, auto-applied to vault `write_doc` calls. Lives with the ai-worker server (separate host, not in this repo — provenance/availability: `environment_bootstrap` skill); sync when either changes *and* the server is reachable

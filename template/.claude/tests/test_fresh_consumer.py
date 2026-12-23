@@ -18,6 +18,7 @@ CLAUDE = ROOT / ".claude"
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(CLAUDE / "tools"))
 import _lock_rows  # noqa: E402
+import layer_closure  # noqa: E402
 
 FAILURES = []
 SKIPS = []
@@ -132,12 +133,10 @@ def case4(lock):
     label = "4 every 100755 baseline entry is executable"
     if os.name != "posix":
         return skip(label, "not POSIX")
-    clone = CLAUDE / ".cache" / "baseline-repo"
-    sha = lock.get("synced_commit")
-    if not sha or not clone.is_dir():
-        return skip(label, "no pinned baseline clone")
-    tree = subprocess.run(["git", "-C", str(clone), "ls-tree", "-r", sha], capture_output=True, text=True,
-                          encoding="utf-8")
+    if layer_closure.pinned_manifest(ROOT, lock) is None:
+        return skip(label, "the pinned baseline cannot be reached")
+    tree = subprocess.run(["git", "-C", str(layer_closure._cache_clone(ROOT)), "ls-tree", "-r",
+                           lock["synced_commit"]], capture_output=True, text=True, encoding="utf-8")
     if tree.returncode != 0:
         return skip(label, "pinned tree unreadable")
     bad = []
@@ -148,10 +147,10 @@ def case4(lock):
     check(label, not bad, ", ".join(bad[:10]))
 
 
-def case5(lock_path):
+def case5(lock_path, lock):
     label = "5 layer_closure --lock reports 0 findings"
-    if not (CLAUDE / ".cache" / "baseline-repo").is_dir():
-        return skip(label, "no pinned baseline clone")
+    if layer_closure.pinned_manifest(ROOT, lock) is None:
+        return skip(label, "the pinned baseline cannot be reached")
     code, out = run([str(CLAUDE / "tools" / "layer_closure.py"), "--lock", str(lock_path), "--root", str(ROOT)])
     check(label, code == 0, out.strip()[-400:])
 
@@ -206,8 +205,9 @@ def main():
             skip("%d needs the lock" % n, "no baseline.lock.json")
     else:
         case3(rows)
-        case4(json.loads(lock_path.read_text(encoding="utf-8")))
-        case5(lock_path)
+        lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        case4(lock)
+        case5(lock_path, lock)
     case8()
     case9()
     print("%d failure(s), %d skip(s)" % (len(FAILURES), len(SKIPS)))

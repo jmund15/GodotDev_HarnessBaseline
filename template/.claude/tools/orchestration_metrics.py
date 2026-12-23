@@ -64,6 +64,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'hooks'))
 import _checkout_root  # noqa: E402
+import _claude_scope  # noqa: E402
 from _file_lock import locked  # noqa: E402
 from _hook_state import replace_path  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -343,7 +344,8 @@ def _atomic_replace_bytes(path, content):
 
 
 def _archive_rows_atomic(rows):
-    """Idempotently append each (run, label), preserving partial-run recovery."""
+    """Idempotently append each (run, label), preserving partial-run recovery. A cloud session never rotates: git
+    ignores a rotated file, so its rows would go with the container."""
     rows = [dict(row) for row in rows if isinstance(row, dict) and row.get('run')]
     with _archive_lock():
         rated_pairs, rated_runs, ignored_runs = set(), set(), set()
@@ -388,7 +390,7 @@ def _archive_rows_atomic(rows):
             for _, payload in encoded:
                 separator = b'' if not current or current.endswith(b'\n') else b'\n'
                 candidate = current + separator + payload
-                if current and len(candidate) > ARCHIVE_MAX_BYTES:
+                if current and len(candidate) > ARCHIVE_MAX_BYTES and not _claude_scope.is_cloud():
                     _rotate_archive()
                     candidate = payload
                 _atomic_replace_bytes(ARCHIVE, candidate)

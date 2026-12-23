@@ -157,7 +157,8 @@ A denial fails its guard's purpose when it blocks work the owner clearly wants d
 created by this work, untracked, not a peer's checkout or evidence) or demands an artifact nothing
 needs (a proof for an edit that changes no behavior). Never comply with the busywork, route around
 the denial with another tool, or hand the chore to the owner. When the task cannot finish without
-the blocked step, fix the guard in its owner file now, RED-first, and run the work through it: narrow
+the blocked step, or would finish only through a stand-in that gives up what the step was for (your own work in place of
+a delegated job, a check left unrun), fix the guard in its owner file now, RED-first, and run the work through it: narrow
 it to a simpler fact it observes, or remove it, never add parsing (`reference/mechanism_litmus.md`
 *A fix re-asks the litmus*). That fact is never a reason, class or quote field the agent fills in, an
 owner quote included (`instruction_quality` §3); a deny that protects another session's process or

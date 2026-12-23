@@ -54,8 +54,12 @@ class BoundedRunTimingTests(unittest.TestCase):
     def test_deadline_holds_when_a_grandchild_holds_the_output(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ended = Path(tmp) / "grandchild.ended"
-            result = _bounded_run.run_bounded([sys.executable, "-c", _holder(ended)], timeout=3)
-            self.assertIsNone(result.returncode, "the timeout path did not run")
+            # A deadline that fell before the child printed ended no grandchild, so a longer one asks again.
+            for deadline in (3, 12, 30):
+                result = _bounded_run.run_bounded([sys.executable, "-c", _holder(ended)], timeout=deadline)
+                self.assertIsNone(result.returncode, "the timeout path did not run")
+                if "started" in result.stdout:
+                    break
             self.assertIn("started", result.stdout)
             self.assertFalse(ended.exists(), "the run waited for the grandchild's own end")
             grandchild = int(result.stdout.split()[1])
