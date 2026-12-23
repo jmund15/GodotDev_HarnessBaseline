@@ -134,7 +134,7 @@ def live_layers():
     lock = Path(REPO, ".claude", "baseline.lock.json")
     if lock.exists():
         data = json.loads(lock.read_text(encoding="utf-8"))
-        manifest = lc.pinned_manifest(Path(REPO), data, fetch=False)
+        manifest = lc.pinned_manifest(Path(REPO), data)
         return None if manifest is None else lc.consumer_layers(data, manifest)
     manifest = Path(REPO, "..", "baseline.manifest.json")
     return lc.manifest_layers(json.loads(manifest.read_text(encoding="utf-8"))) if manifest.exists() else {}
