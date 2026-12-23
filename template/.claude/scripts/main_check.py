@@ -24,7 +24,8 @@ close     Fetches `origin/main` and the state branch, resets the worktree to the
           `gate` and `finalize` treat that range exactly as a land's stages do. The record's `pass` is `range` or `full`, and `selection` its counts and reasons.
           It runs one pytest pass (`pytest -n $MAIN_CHECK_WORKERS`, half the machine's logical cores when the env sets
           none (`close_workers`), so the sessions sharing the machine keep the other half). The pass first holds its
-          machine lanes (`close_lanes`, its worker count capped to the lanes granted), writes a junit file and runs at
+          machine lanes (`close_lanes`, its worker count capped to the lanes granted; past the time its proofs take one
+          after another it stops waiting and runs in one process), writes a junit file and runs at
           the priority the close was started at; the close prints its command and its exit with its last line. The record's
           `laneWait` keeps the seconds the close queued for its lanes before the pass, and the seconds per queue phase. The junit
           file becomes the close record: a file with a failing case is a red proof row (its failure line (`first_failure_line`), or `timeout` for a case that
@@ -90,7 +91,7 @@ import adaptation  # noqa: E402
 import gate_cadence  # noqa: E402
 import machine_slots  # noqa: E402
 from _proof_runner import excerpt as _excerpt  # noqa: E402
-from _proof_runner.passes import pytest_pass, targets_path, write_targets  # noqa: E402
+from _proof_runner.passes import alone_seconds, pytest_pass, targets_path, write_targets  # noqa: E402
 
 REMOTE = "origin"
 STATE_BRANCH = "main-check-state"
@@ -542,21 +543,23 @@ def land_selection(repo, range_start, tip, rows, dispatched):
 
 
 @contextlib.contextmanager
-def close_lanes(planned, deadline, split=None):
+def close_lanes(planned, deadline, split=None, alone=None):
     """The machine lanes the close's pytest pass holds (`machine_slots`, the pool every project on this machine shares).
     `planned` is `pytest_pass`'s (command, junit), or None. Yields `(loan, command)`: the environment additions that
     loan the lanes to the pass's proofs, so nothing inside queues for one, and the command with its worker count capped
-    to the grant; `(None, command)` when the lanes did not come before `deadline`. `split`, a dict, receives the seconds the take
-    spent per queue phase (`machine_slots.take`)."""
+    to the grant; `(None, command)` when the lanes did not come before `deadline`. After `alone` seconds in the queue the
+    pass runs in one process instead, with no lane and no loan (`alone_seconds`). `split`, a dict, receives the seconds
+    the take spent per queue phase (`machine_slots.take`)."""
     command = planned[0] if planned else None
     count = (machine_slots.pytest_workers(command) or 1) if command else 1
     if count == 1:  # one process: no lane, so no loan (`machine_slots`)
         yield {}, command
         return
-    held = machine_slots.take(False, count, deadline=deadline, notice=True, split=split, half=True)
+    leave = deadline if alone is None else min(deadline, time.time() + alone)
+    held = machine_slots.take(False, count, deadline=leave, notice=True, split=split, half=True)
     try:
         if held is None:
-            yield None, command
+            yield (None, command) if leave == deadline else ({}, machine_slots.with_workers(command, 1))
             return
         sized = machine_slots.with_workers(command, len(held)) if held else command
         yield {"HARNESS_SLOT_BUDGET": "1", "HARNESS_MACHINE_ROOT": machine_slots.machine_root()}, sized
@@ -644,12 +647,13 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES, f
     code, text, junits = 0, "", []
     planned = pytest_pass(run_dir(repo, run_id), close_workers(env), proofs)
     queued, phases = time.time(), {}
-    with close_lanes(planned, deadline, phases) as (loan, command):
+    with close_lanes(planned, deadline, phases, alone_seconds(claude, proofs)) as (loan, command):
         lane_wait = time.time() - queued
         if command:
             junit = planned[1]
             say("pytest pass (%s): %s" % (selection["pass"], " ".join(command)))
-            say("pytest pass lanes: %s after %ds" % ("none before the cap" if loan is None else "held", lane_wait))
+            say("pytest pass lanes: %s after %ds" % ("none before the cap" if loan is None else "held" if loan else
+                                                     "none, one process", lane_wait))
             if loan is None:
                 code, out = None, "pytest pass: no machine lanes before the cap\n"
             else:

@@ -5352,7 +5352,7 @@ def test_move_pin_follows_an_upstream_relayer_and_keeps_a_local_one() -> None:
             followed: {"status": "tracked", "layer": "coding"},
             kept: {"status": "tracked", "layer": "godot"},
         }}
-        engine.move_pin(lock, baseline, pins[1], set())
+        engine.move_pin(path, lock, baseline, pins[1], set())
         assert lock["files"][followed]["layer"] == "pure", lock["files"][followed]
         assert lock["files"][kept]["layer"] == "godot", lock["files"][kept]
 
@@ -5379,9 +5379,37 @@ def test_move_pin_keeps_a_row_whose_upstream_relayer_leaves_the_profile() -> Non
             stays: {"status": "tracked", "layer": "coding"},
             moves: {"status": "tracked", "layer": "coding"},
         }}
-        engine.move_pin(lock, baseline, pins[1], set())
+        engine.move_pin(path, lock, baseline, pins[1], set())
         assert lock["files"][stays]["layer"] == "coding", lock["files"][stays]
         assert lock["files"][moves]["layer"] == "pure", lock["files"][moves]
+
+
+def test_move_pin_starts_a_row_that_already_equals_upstream_at_the_new_pin() -> None:
+    # Two publishes from two lanes: the second moves this lock past the first, whose bytes the local copy already
+    # holds. An old base there reads the project's own publish as another's change at the row's next edit.
+    engine = _load_engine()
+    same, held, behind = (f".claude/tools/{name}.py" for name in ("same", "held", "behind"))
+    with _fixture() as path:
+        baseline, root = path / "baseline", path / "project"
+        _init_repo(baseline)
+        pins = []
+        for value in (b"v = 1\n", b"v = 2\n"):
+            for rel in (same, held, behind):
+                _write(baseline / "template" / rel, value)
+            manifest = {"version": 2, "files": [{"path": rel, "layer": "pure", "sync": "auto"} for rel in (same, held, behind)]}
+            _write(baseline / "baseline.manifest.json", (json.dumps(manifest, indent=2) + "\n").encode())
+            _commit(baseline, "publish")
+            pins.append(_branch_sha(baseline))
+        for rel, value in ((same, b"v = 2\n"), (held, b"v = 2\n"), (behind, b"v = 1\n")):
+            _write(root / rel, value)
+        lock = {"schema": 2, "synced_commit": pins[0], "files": {
+            same: {"status": "tracked", "layer": "pure"},
+            held: {"status": "tracked", "layer": "pure", "base": "0" * 40},
+            behind: {"status": "tracked", "layer": "pure"},
+        }}
+        engine.move_pin(root, lock, baseline, pins[1], set())
+        assert "base" not in lock["files"][same] and "base" not in lock["files"][held], lock["files"]
+        assert lock["files"][behind]["base"] == pins[0], lock["files"]
 
 
 def test_a_row_upstream_moved_is_still_retired_after_a_named_pull_of_another_row() -> None:

@@ -1527,6 +1527,32 @@ class CloseLanes(unittest.TestCase):
                 self.assertEqual(machine_slots.pytest_workers(sized), 5, sized)
             self.assertEqual(machine_slots.busy_lanes(tmp, 5, []), 0, 'the close returns its lanes')
 
+    def test_a_pass_waits_for_lanes_no_longer_than_it_takes_alone(self):
+        import machine_slots
+        command = [sys.executable, '-m', 'pytest', '-q', '-n', '8', '.claude/tests']
+        with tempfile.TemporaryDirectory(prefix='close_lanes_', ignore_cleanup_errors=True) as tmp, \
+                patch.dict(os.environ, {'HARNESS_SLOT_DIR': tmp, 'HARNESS_MACHINE_SLOTS': '5',
+                                        'HARNESS_MACHINE_ROOT': tmp}):
+            os.environ.pop('HARNESS_SLOT_BUDGET', None)
+            held = machine_slots.take(False, 5)
+            try:
+                for alone, cap, runs in ((0.5, 30, True), (30, 0.5, False), (None, 0.5, False)):
+                    with self.subTest(alone=alone, cap=cap), \
+                            main_check.close_lanes((command, 'x.xml'), time.time() + cap, alone=alone) as (loan, sized):
+                        self.assertEqual(loan, {} if runs else None)
+                        self.assertEqual(machine_slots.pytest_workers(sized), 1 if runs else 8)
+            finally:
+                machine_slots.release_all(held)
+
+    def test_a_pass_alone_takes_the_sum_of_its_recorded_times(self):
+        from _proof_runner import passes
+        known = {'test_a.py': 10.0, 'test_b.py': 30.0}
+        with patch.object(passes, 'read_known', lambda claude_dir: known):
+            for proofs, expected in ((['.claude/tests/test_a.py', '.claude/tests/test_b.py'], 40.0),
+                                     (['.claude/tests/test_a.py', '.claude/tests/test_b.py', '.claude/tests/test_new.py'], 60.0),
+                                     (['.claude/tests/test_new.py'], None), (None, None)):
+                self.assertEqual(passes.alone_seconds('.claude', proofs), expected, proofs)
+
 
 def priority_of(proc):
     """The Windows priority class (a nice value elsewhere) of `proc`, or of this process for None."""

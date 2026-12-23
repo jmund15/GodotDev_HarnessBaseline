@@ -394,6 +394,25 @@ class MachineSlots(unittest.TestCase):
         self.assertIsNone(granted(pytest_run, 3))
         self.assertIsNone(granted(counted, 1))
 
+    def test_a_pytest_run_past_its_alone_time_runs_in_one_process_and_leaves_the_queue(self):
+        os.environ['HARNESS_MACHINE_SLOTS'] = '4'
+        argv = ['machine_slots.py', 'run', '--alone-after', '0.5', '--', sys.executable, '-m', 'pytest', '-q', '-n', '4']
+        for inside_a_job, free in ((False, 0), (True, 0), (False, 4)):
+            with self.subTest(inside_a_job=inside_a_job, free=free):
+                seen = []
+                held = slots.take(False, 4 - free) if free < 4 else []
+                try:
+                    with patch.object(slots, '_spawn', lambda command, env=None: seen.append((command, env)) or 0), \
+                            patch.object(slots, 'job_deadline', lambda: time.time() + 60 if inside_a_job else None), \
+                            patch.object(sys, 'argv', argv):
+                        self.assertEqual(slots.main(), 0)
+                finally:
+                    slots.release_all(held)
+                (command, env), = seen
+                self.assertEqual(slots.pytest_workers(command), free or 1)
+                self.assertEqual(env is None, not free, 'a run that holds no lane loans none')
+                self.assertEqual(slots.busy_lanes(slots.slot_dir(), 4, []), 0)
+
     def test_a_tag_added_inside_a_tagged_run_leaves_both_callers_seeing_the_wait(self):
         os.environ['HARNESS_MACHINE_SLOTS'] = '1'
         held = slots.take(True)
