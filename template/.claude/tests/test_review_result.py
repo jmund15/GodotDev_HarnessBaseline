@@ -331,6 +331,12 @@ class ReviewIngestionTests(unittest.TestCase):
             self.assertEqual((mixed["status"], mixed["uncoveredMandates"]), ("completed", []),
                              "a map naming both a lens and its catalog keys covers the lens")
             self.assertEqual(review_result.mandate_map(checked, lenses), {"lens-a": "findings", "lens-b": "clean"})
+            checked["mandates"] = {'"m.A1"': "clean", "`m.A2`": "findings", '"m.B"': "clean"}
+            quoted = review_result.ingest([seat("merged", body, mandates=lenses)])["coverage"][0]
+            self.assertEqual((quoted["status"], quoted["uncoveredMandates"]), ("completed", []),
+                             "a key the seat wrote with its quote marks names the same mandate")
+            self.assertEqual(quoted["checked"]["mandates"], {"m.A1": "clean", "m.A2": "findings", "m.B": "clean"},
+                             "every later reader gets the bare keys")
             checked["mandates"] = {"lens-a": "clean", "m.A1": "clean", "m.B": "clean", "dup-scan-3": "clean"}
             self.assertIsNone(review_result.mandate_map(checked, lenses), "an unknown key still voids the map")
             checked["mandates"] = {"m.A1": "clean", "m.B": "clean"}

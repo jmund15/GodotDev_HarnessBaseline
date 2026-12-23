@@ -287,7 +287,7 @@ class Run:
         self.state = self.launch = self.label = self.pid = self.stamp = self.began = None
         self.code = self.reason = self.waiting = self.stalled = self.usage = self.ended = None
         self.limit_until = self.traffic = None
-        self.ran, self.child = True, False
+        self.ran, self.child, self.stall_after = True, False, 0
 
     def _step(self, row):
         event = row.get("event")
@@ -299,7 +299,7 @@ class Run:
             self.stamp = epoch(row.get("ts"))
             self.began = began if waited else self.stamp  # a job's age counts its wait for room
         elif event == "child-started":
-            self.child = True
+            self.child, self.stall_after = True, row.get("stall") or 0
         elif event == "ended":
             self.state, self.code, self.ended = "ended", str(row.get("code", "")), epoch(row.get("ts"))
             self.reason, self.ran = row.get("reason"), row.get("ran", True)

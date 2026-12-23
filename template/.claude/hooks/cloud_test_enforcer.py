@@ -15,7 +15,8 @@ Xvfb daemon without XAUTHORITY management causes auth failures.
 This hook rewrites executing bare `dotnet test` segments on cloud to put
 `xvfb-run --auto-servernum` directly before `dotnet test`, adding `--settings .runsettings`
 when that invocation has none, and to import the checkout first (`scripts/engine_import.py`):
-the import goes ahead of the whole command, so its prefixes stay on the test. A shell wrapper
+the import goes ahead of the whole command, so its prefixes stay on the test. After `||` the two share
+one brace group, so the test still runs only when the command before it failed. A shell wrapper
 before it, for example `time`, `sudo`, `env -i` or `!`, together with that wrapper's flag
 arguments, does not hide the test. Quoted mentions, non-shell heredoc bodies and `dotnet test`
 named as another command's argument stay unchanged.
@@ -55,7 +56,9 @@ def main():
     command = tool_input.get("command", "")
 
     replacements = []
+    before = None
     for segment in lex(command):
+        fallback, before = before == '||', segment.op
         words = segment.words
         values = [word.value for word in words]
         head = command_index(values, through=tuple(OPAQUE_WRAPPERS))
@@ -66,7 +69,15 @@ def main():
         start, end = words[head].start, words[head + 1].end
         first = next(word.start for word in words if word.value not in OPENERS)
         replacements.append((start, end, 'xvfb-run --auto-servernum ' + command[start:end] + settings))
-        replacements.append((first, first, IMPORT))
+        groups = [i for i in range(head) if values[i] == '{']
+        if not fallback:
+            replacements.append((first, first, IMPORT))
+        elif groups:  # the command's own group already holds the test: the import joins it inside
+            inside = words[groups[-1] + 1].start
+            replacements.append((inside, inside, IMPORT))
+        else:
+            replacements.append((first, first, '{ ' + IMPORT))
+            replacements.append((segment.end, segment.end, '; }'))
     if not replacements:
         print('{}')
         sys.exit(0)

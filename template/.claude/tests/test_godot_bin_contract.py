@@ -124,6 +124,19 @@ class GodotBinContract(unittest.TestCase):
         self.assertRegex(seen["userdir"].replace("\\", "/"), r"/[Gg]odot/app_userdata/[^/]+$")
         self.assertIn("USERDIR=", done.stderr)
 
+    def test_each_project_has_its_own_userdata_whichever_checkout_holds_the_launcher(self):
+        seen = {}
+        for name in ("one", "two"):
+            self.project(self.temp / name, stamped=True)
+            done = self.run_script((self.temp / "stub.js").as_posix(), "--path", (self.temp / name).as_posix())
+            self.assertEqual(done.returncode, 0, done.stderr)
+            seen[name] = Path(json.loads(self.out.read_text(encoding="utf-8"))["userdir"])
+        self.assertNotEqual(seen["one"], seen["two"])
+        # The folder names the project it serves, so it goes when that project does.
+        record = next(parent / "harness_checkouts.txt" for parent in seen["one"].parents
+                      if (parent / "harness_checkouts.txt").is_file())
+        self.assertTrue(os.path.samefile(record.read_text(encoding="utf-8").strip(), self.temp / "one"))
+
 
 if __name__ == "__main__":
     sys.exit(0 if unittest.main(exit=False).result.wasSuccessful() else 1)

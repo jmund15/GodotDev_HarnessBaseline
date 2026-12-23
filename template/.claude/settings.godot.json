@@ -24,7 +24,7 @@
             "type": "command"
           }
         ],
-        "matcher": "mcp__godot__run_project|mcp__godot__render_movie|mcp__godot__get_scene_tree|mcp__godot__get_node_properties|mcp__godot__get_node_signals"
+        "matcher": "mcp__godot__run_project|mcp__godot__render_movie|mcp__godot__get_scene_tree|mcp__godot__get_node_properties|mcp__godot__get_node_signals|mcp__godot__validate"
       },
       {
         "hooks": [

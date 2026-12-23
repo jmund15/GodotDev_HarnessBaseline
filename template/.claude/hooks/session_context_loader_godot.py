@@ -229,7 +229,7 @@ def setup_import_cache(root: Path) -> str:
         if outcome == "IMPORT=TIMEOUT":
             return _outran("import")
         if outcome == "IMPORT=NOT_BUILT":
-            return "SKIPPED (C# not built; the first launch imports)"
+            return "SKIPPED (C# not built; the first test run or engine_run.ps1 launch imports)"
         if outcome == "IMPORT=LIVE_EDITOR":
             return "SKIPPED (an editor owns the cache)"
         return {"IMPORT=BUSY": "IN PROGRESS", "IMPORT=CURRENT": "PRESENT"}.get(outcome, "SKIPPED") + (f" ({detail})" if detail else "")

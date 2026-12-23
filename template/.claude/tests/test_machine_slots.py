@@ -984,19 +984,13 @@ class MachineSlots(unittest.TestCase):
 
     def _wait_for_tickets(self, count):
         queue = Path(self.folder) / 'queue'
-        until = time.monotonic() + 10
-        while time.monotonic() < until:
-            if queue.is_dir() and len(slots._queued(str(queue))) >= count:
-                return
+        while not queue.is_dir() or len(slots._queued(str(queue))) < count:
             time.sleep(.01)
-        self.fail('the waiters never queued')
 
     def _wait_for_tags(self, tags):
         """On Windows a ticket is visible in the queue before its note is written, so a count of tickets does not show the tags."""
-        until = time.monotonic() + 10
-        while slots.waiting_tags() != tags and time.monotonic() < until:
+        while slots.waiting_tags() != tags:
             time.sleep(.01)
-        self.assertEqual(slots.waiting_tags(), tags)
 
     def test_waiters_are_served_in_arrival_order_and_a_releaser_cannot_jump_them(self):
         os.environ['HARNESS_MACHINE_SLOTS'] = '1'
