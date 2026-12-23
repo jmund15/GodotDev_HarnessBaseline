@@ -79,7 +79,7 @@ DOC_SUFFIXES = (".md", ".json") + SCRIPT_SUFFIXES
 # consumer owns its own copy (CLAUDE.md). Citing them is not a dangling reference.
 GENERATED = (
     "CLAUDE.md", "baseline.lock.json", "settings.json", "settings.local.json", "worklog-pending.md",
-    "orchestration_verdicts.json", "orchestration_candidates.json", "eval_history.json",
+    "orchestration_candidates.json", "eval_history.json",
     "self_evaluate_archive.json", "logs/*", "scratch/*", ".cache/*", "cache/*", "worktrees/*",
     "sessions/*", "state/*", "generated/*", "reference/godot_class_index.md", "plugins/*", "__*__/*",
     "tools/*.project.json",

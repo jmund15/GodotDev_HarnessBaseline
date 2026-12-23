@@ -461,7 +461,7 @@ class Catalog:
     def open(cls, view, policy=None, *, proofs=None):
         return cls(view, Policy.read(view) if policy is None else policy,
                    view.discover() if proofs is None else list(proofs),
-                   floor_rows(view.files) if proofs is None else ())
+                   [rel for rel in floor_rows(view.files) if view.exists(rel)] if proofs is None else ())
 
     def _names(self, proof, name):
         """Whether `proof`'s code (comments and docstrings blanked) holds the file name `name` as a whole name."""
