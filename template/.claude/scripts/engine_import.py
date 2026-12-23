@@ -112,16 +112,17 @@ def _scan(repo):
         rows, dirty, scripts = _listing(repo, pool)
     names = set(rows) | dirty
     kinds = {os.path.splitext(path[:-len(".import")])[1].lower() for path in names if path.endswith(".import")}
-    declared = {}
+    declared, folders = {}, {}
 
     def mark(path):
         """What of `path` an import reads, or "" for nothing."""
-        if path == "project.godot":  # no import reads the autoloads, and the Godot MCP bridge adds one while attached
+        if path == "project.godot":  # no import output depends on the autoloads, and the Godot MCP bridge adds one
             settings = _AUTOLOADS.sub(b"", (Path(repo) / path).read_bytes())
             return hashlib.sha1(b"\n".join(settings.split())).hexdigest()
         if (path.endswith((".import", ".uid")) or path + ".import" in names
                 or ("/" not in path and path.endswith(".csproj"))
-                or (path in dirty and os.path.splitext(path)[1].lower() in kinds)):  # a new asset with no .import yet
+                # An asset with no .import yet: the engine writes one, so a checkout that has the asset is not imported.
+                or (os.path.splitext(path)[1].lower() in kinds and _scanned(repo, path, folders))):
             return _blob(Path(repo) / path) if path in dirty else rows[path]
         if path.endswith((".tres", ".tscn")):
             with open(os.path.join(repo, path), "rb") as resource:

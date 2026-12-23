@@ -796,6 +796,8 @@ def _coverage(body, mandates):
     checked = body.get("checked")
     if not isinstance(checked, dict):
         return None, ["checked provenance missing"], list(mandates)
+    if isinstance(checked.get("mandates"), dict):  # a seat may copy the brief's code marks into a key: `"cq.C"`
+        checked = {**checked, "mandates": {str(k).strip("\"'` "): v for k, v in checked["mandates"].items()}}
     tools = checked.get("toolsUsed")
     basis = checked.get("basis")
     stop = checked.get("stoppedAt")

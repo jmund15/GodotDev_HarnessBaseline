@@ -126,6 +126,19 @@ class EngineImport(unittest.TestCase):
         self.commit()
         self.assertEqual(self.outcome(), "IMPORT=CURRENT", "a commit changes no content")
 
+    def test_a_new_asset_with_no_import_file_imports_wherever_git_has_it(self):
+        self.write("art/.gdignore", "")
+        self.write("pics/b.png.import", "[remap]\n")
+        self.outcome()
+        self.write("pics/c.png", "c")
+        self.git("add", "-A")
+        self.assert_imports_once("staged")
+        self.write("pics/d.png", "d")
+        self.commit()
+        self.assert_imports_once("committed")
+        self.write("art/unread.png", "u")
+        self.assertEqual(self.outcome(), "IMPORT=CURRENT", "the engine skips a .gdignore folder")
+
     def test_an_autoload_edit_keeps_the_import_and_any_other_project_setting_does_not(self):
         project = '[application]\n\n[autoload]\n\nGame="*res://g.gd"\n%s\n[input]\n%s'
         self.write("project.godot", project % ("", ""))

@@ -113,7 +113,7 @@ function Get-SuiteChildArgv {
 }
 
 # The one child launcher: run_test_suite.ps1 for one unit under -ResultsRoot, always -IgnoreEditor (the pool's owner
-# owns editor policy through -OnPoll). -Held makes it a gate's held child; -RecompilePass is the single held child
+# owns editor policy through -OnPoll). -Held makes it a held child, the gate's or verify's; -RecompilePass is the single held child
 # admitted before the checkout is stamped recompiled. Without -Held it is an ordinary lock-taking run.
 function Start-SuiteChild {
     param([Parameter(Mandatory)] $Unit, [Parameter(Mandatory)] [string] $ResultsRoot, [switch] $Held, [switch] $RecompilePass,

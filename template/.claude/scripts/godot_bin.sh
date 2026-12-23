@@ -5,7 +5,8 @@
 # (simple_expansion -> cannot delegate to the auto-approval classifier -> manual prompt).
 # Invocation: bash .claude/scripts/godot_bin.sh <engine args...> (e.g. --headless --path <dir> --script res://x.gd)
 # Args pass through as discrete argv elements — no shell re-parse.
-# Agent runs isolate APPDATA under LOCALAPPDATA/{{PROJECT_NAME}}/agent-appdata/<checkout>-<path hash>.
+# Agent runs isolate APPDATA under LOCALAPPDATA/{{PROJECT_NAME}}/agent-appdata/<checkout>-<path hash>, by the checkout
+# the engine opens, so runs on two checkouts never share a log or a save.
 # ENGINE_OWNER_USERDATA=1 explicitly opts into inherited owner data. USERDIR on stderr
 # names the actual user:// folder (including Godot/app_userdata/{{PROJECT_NAME}}), once per run.
 # Doctrine home: CLAUDE.md §Shell Discipline "Auto mode fails closed" + gotcha_auto_mode_classifier_fail_closed.md.
@@ -40,7 +41,7 @@ for ARG in "$@"; do
   esac
   PREV="$ARG"
 done
-ISOLATION="$(python3 "$SCRIPT_DIR/engine_userdata.py" --repo "$SCRIPT_DIR/../.." --engine "$ENGINE" --project "$PROJECT" --shell)"
+ISOLATION="$(python3 "$SCRIPT_DIR/engine_userdata.py" --repo "$PROJECT" --engine "$ENGINE" --shell)"
 eval "$ISOLATION"
 printf 'USERDIR=%s\n' "$USERDIR" >&2
 if [ -z "$IMPORTED$OWN_IMPORT" ] && [ -f "$PROJECT/project.godot" ]; then

@@ -212,15 +212,15 @@ class WhatWakes(Base):
         call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}]}}
         answer = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}
         past_request = watch.WORKFLOW_STALL_SECONDS + 60
-        for rows, quiet, cause in (([call], past_request, None),
-                                   ([call], past_request + watch.SHELL_CALL_SECONDS, "its Bash call has not returned"),
-                                   ([call, answer], past_request, "its request has not returned")):
+        for rows, quiet, wakes in (([call], past_request, False),
+                                   ([call], past_request + watch.SHELL_CALL_SECONDS, True),
+                                   ([call, answer], past_request, True)):
             with self.subTest(rows=len(rows), quiet=quiet), JobPlant() as plant:
                 run = plant.workflow(agents=[("y", "two", False, rows)])
                 old = time.time() - quiet
                 os.utime(os.path.join(run, "agent-y.jsonl"), (old, old))
-                heads = [item.head for item in watch.news(watch.View(plant.jobs()))]
-                self.assertEqual([cause in head for head in heads], [True] if cause else [])
+                self.assertEqual([item.head.split(" ")[0] for item in watch.news(watch.View(plant.jobs()))],
+                                 ["STALLED"] if wakes else [])
 
     def test_a_native_hand_off_nobody_issued_wakes(self):
         job_state.opened(SID, "native", "n1", file="native.args.json", labels=["a"])

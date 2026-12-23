@@ -102,7 +102,7 @@ class RuntimeMcpWorktreeGuardTests(unittest.TestCase):
     def test_a_stale_project_is_denied_with_the_import_command(self):
         stale = self.project("stale")
         for tool in ("mcp__godot__run_project", "mcp__godot__render_movie", "mcp__godot__get_scene_tree",
-                     "mcp__godot__get_node_properties", "mcp__godot__get_node_signals"):
+                     "mcp__godot__get_node_properties", "mcp__godot__get_node_signals", "mcp__godot__validate"):
             decision, reason = self.decide(tool, {"projectPath": str(stale)})
             self.assertEqual("deny", decision, tool)
             for token in ("engine_run.ps1", "-Exec", "engine_import.py", "--require-import", stale.as_posix()):
@@ -128,7 +128,7 @@ class RuntimeMcpWorktreeGuardTests(unittest.TestCase):
                        if "runtime_mcp_worktree_guard" in json.dumps(entry["hooks"])
                        for tool in entry["matcher"].split("|")]
             self.assertEqual(sorted("mcp__godot__" + t for t in ("get_node_properties", "get_node_signals",
-                             "get_scene_tree", "render_movie", "run_project")), sorted(matched), name)
+                             "get_scene_tree", "render_movie", "run_project", "validate")), sorted(matched), name)
 
     def test_an_importer_that_cannot_load_denies(self):
         hooks = Path(self.temp.name) / "lone" / "hooks"

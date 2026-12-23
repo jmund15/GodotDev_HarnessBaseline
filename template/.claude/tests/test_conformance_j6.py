@@ -47,6 +47,10 @@ class TerminalStatusTests(unittest.TestCase):
             started = json.dumps(
                 {"event": "started", "launchId": "L-1", "pid": os.getpid(), "winpid": os.getpid()}) + "\n"
             stalled = json.dumps({"event": "stalled", "idle": 900}) + "\n"
+
+            def watched(stall):
+                return json.dumps({"event": "child-started", "stall": stall}) + "\n"
+
             stream = Path(temp) / 'seat.stream'
             stream.write_text('{"type": "assistant"}\n')
             os.utime(stream, (0, 0))
@@ -61,7 +65,11 @@ class TerminalStatusTests(unittest.TestCase):
 
             self.assertEqual(state({machine_slots.job_wait_tag('L-1')}, started + stalled), 'waiting-lane')
             self.assertEqual(state(set(), started + stalled), 'stalled')
-            self.assertEqual(state(set(), started), 'working', 'the runner sees CPU work the stream does not show')
+            self.assertEqual(state(set(), started + watched(900)), 'working',
+                             'the runner, past its own limit, journaled no stall: it sees CPU work')
+            for rows, why in ((started, 'the child never started'), (started + watched(0), 'nobody watches for a stall'),
+                              (started + watched(3600), 'the runner has not waited its own limit yet')):
+                self.assertEqual(state(set(), rows), 'stalled', why)
 
 
 if __name__ == '__main__':

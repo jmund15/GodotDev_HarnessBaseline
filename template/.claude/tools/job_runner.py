@@ -511,7 +511,9 @@ def run_child(job, files, resume="", helpers=()):
                                 env=env, start_new_session=os.name != "nt")
         job.child_started, began = True, time.time()
         seen = began
-        files.journal("child-started")  # past every check and the wait for room: the model is being called
+        # Past every check and the wait for room: the model is being called. `stall` is the quiet time after which this
+        # runner journals a stall, 0 when it watches for none.
+        files.journal("child-started", stall=stall if watched else 0)
         tree = hold_child(proc)
         follower = client.follow(job, proc, path)
         try:

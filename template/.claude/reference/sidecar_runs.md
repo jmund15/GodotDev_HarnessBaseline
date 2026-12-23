@@ -10,7 +10,7 @@ A launcher resumes a run itself after an auto-compaction that ended it or a drop
 
 ## Provider usage limit
 
-A `usage-limit` journal row (`USAGE-LIMIT` at the next wake) means the run is still retrying, and a run of 429 retries alone is a throttle. A usage-limit rejection ends the run: the launcher kills the child, never resumes it, records `stopReason: provider-usage-limit` with `usageLimitResetsAt` and `rateLimitInfo` when the stream carries them, and exits 10.
+A `usage-limit` journal row (`USAGE-LIMIT` at the next wake) means the run met a limit, and the job's own state says whether it still retries. A run of 429 retries alone is a throttle. A usage-limit rejection ends the run: the launcher kills the child, never resumes it, records `stopReason: provider-usage-limit` with `usageLimitResetsAt` and `rateLimitInfo` when the stream carries them, and exits 10.
 
 The first stop writes the exhausted marker `~/.claude/sidecar-exhausted/<transport>.json`. While it is live, every launch and `--check` on that transport exits 10, a native Workflow dispatch on it is refused, the fan-out's ranking drops it, and `-U` does not override it. It expires at the stream's reset time, or at a fallback time when no reset is reported, and a launch lifts it early when a later reading says the plan has room. Expiry is not evidence that provider capacity recovered. An auth marker and a pool member's are not lifted this way; deleting one is the owner's word.
 

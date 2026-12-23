@@ -75,6 +75,17 @@ def test_shell_prefixes_do_not_hide_the_test():
     assert rewritten(run('if dotnet test; then echo ok; fi')) == 'if ' + IMPORT + xvfb + '; then echo ok; fi'
 
 
+def test_a_fallback_test_still_runs_only_when_the_command_before_it_failed():
+    # Without the braces, `a || import && test` runs the test when `a` succeeded.
+    assert rewritten(run('make check || dotnet test > out.log; echo done')) == \
+        'make check || { ' + XVFB + ' --settings .runsettings > out.log; }; echo done'
+    # A group the command opened keeps its braces, and the import goes inside it.
+    for group in ('{ ', 'time { ', 'time { CI=1 '):
+        opened = group[:group.index('{') + 2]
+        assert rewritten(run('make check || ' + group + 'dotnet test; }')) == \
+            'make check || ' + opened + IMPORT + group[len(opened):] + BARE + ' --settings .runsettings; }', group
+
+
 def test_prefix_words_elsewhere_are_not_prefixes():
     for command in ('echo dotnet test', 'echo time dotnet test', 'time printf dotnet test',
                     'env CI=1 printf dotnet test', 'command -p printf dotnet test'):
@@ -130,5 +141,6 @@ if __name__ == "__main__":
     test_cloud_read_only_mentions()
     test_assignment_mentions_are_data()
     test_shell_prefixes_do_not_hide_the_test()
+    test_a_fallback_test_still_runs_only_when_the_command_before_it_failed()
     test_prefix_words_elsewhere_are_not_prefixes()
     sys.exit(rc)

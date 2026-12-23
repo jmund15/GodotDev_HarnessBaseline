@@ -3201,7 +3201,7 @@ def print_status(out_dir):
                 run = job_state.Run(record)
                 if machine_slots.job_wait_tag(run.launch) in machine_slots.waiting_tags():
                     live, live_detail = "waiting-lane", "a process of the job waits for a machine lane"
-                elif state == "running" and not run.stalled:
+                elif state == "running" and not run.stalled and 0 < run.stall_after <= stall_sec:
                     live, live_detail = "working", f"{live_detail}; its runner, which also reads its CPU, sees no stall"
             state, detail = live, f"{live_detail}  {detail}"
         if record is not None:
