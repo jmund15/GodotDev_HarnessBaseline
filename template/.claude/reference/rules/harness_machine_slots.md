@@ -18,7 +18,8 @@ and any other several-process command names its count (`run --count N`), because
 A planted CPU load that fills every core holds them all (`run --count every`, also spelled `--exclusive`), since a
 several-process run admitted beside it measures the load, not its own code. That hold keeps out lane takes only: a run
 that takes no lane, an engine run included, starts beside it, so a timing red or a timing read on either side may be the
-other's load. `broker` with no `--count` holds nothing and answers at once; `broker --count N` holds N. `run` and the
+other's load. `broker` with no `--count` holds nothing and answers at once with the core share its
+workers may use beside the lanes held now; `broker --count N` holds N. `run` and the
 main check loan their lanes to the run (`HARNESS_SLOT_BUDGET=1`), and each proof in it meets a private pool under its own
 temp root, so nothing inside a charged run queues for a lane its parent holds.
 

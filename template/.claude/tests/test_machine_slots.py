@@ -276,7 +276,8 @@ class MachineSlots(unittest.TestCase):
             run = subprocess.run([sys.executable, tool, 'broker', '--deadline', str(time.time() + 2)],
                                  stdin=subprocess.DEVNULL, capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            self.assertEqual(json.loads(run.stdout), {'held': 0, 'cores': os.cpu_count()})
+            self.assertEqual(json.loads(run.stdout), {'held': 0, 'cores': max(1, os.cpu_count() // 2)},
+                             'its workers get the share a lane beside the held one would')
         finally:
             slots.release_all(held)
             wide.wait()

@@ -14,7 +14,8 @@ Usage:
   machine_slots.py broker [--count N|every] [--holder J]
                                         print a JSON ready line {held, cores}, then hold until stdin closes;
                                         J (a holder note) names the work the broker holds for. With no --count
-                                        it holds nothing and answers at once: one heavy run
+                                        it holds nothing and answers at once: one heavy run, whose `cores` is
+                                        its share beside the lanes held now
   machine_slots.py holders [--json] [--folder D]
                                         print the live lane holders of pool D (default: `slot_dir`)
   machine_slots.py root                 print the common pool path
@@ -956,8 +957,10 @@ def main():
         count, half = workers or count or 1, bool(workers)
         if count <= 1:
             return _spawn(command)  # one process: no lane, no wait, and no loan to what it starts
-    if count is None:  # `broker` for one heavy run: nothing to hold, so every core is its own
-        print(json.dumps({'held': 0, 'cores': os.cpu_count() or 1}), flush=True)
+    if count is None:  # `broker` for one heavy run: nothing to hold, and a share beside the runs that hold lanes
+        width = args.width or capacity(args.folder)
+        busy = busy_lanes(args.folder or slot_dir(), width, []) + 1
+        print(json.dumps({'held': 0, 'cores': lane_cores(1, width, busy)}), flush=True)
         sys.stdin.read()
         return 0
     held = None
