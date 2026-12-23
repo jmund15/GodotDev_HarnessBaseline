@@ -8,11 +8,13 @@ Bring `Start Here.md` in line with the docs that exist. It takes no argument. `/
 `Start Here.md` is where a reader goes when they know what they need but not where it is. Each subject has **one row**, so a reader finds everything about it in one place.
 
 ## 1. Compare
-1. List the docs folder. Sort it into subjects, domains and collections by [`documentation_structure.md`](agents/documentation_structure.md) §Telling folders apart.
-2. Read `Start Here.md`, then run `python3 .claude/tools/doc_sync.py`. Its last two lists are the links that go nowhere and the docs `Start Here.md` does not link. It leaves out the pages inside a collection, because the collection's `_Overview.md` lists them.
+Do §1 to §3 for each folder `python3 .claude/tools/doc_sync.py --folders` prints, because each has its own `Start Here.md`. A library page takes a row in the library's index and in the project's.
+
+1. List the folder. Sort it into subjects, domains and collections by [`documentation_structure.md`](agents/documentation_structure.md) §Telling folders apart.
+2. Read `Start Here.md`, then run `python3 .claude/tools/doc_sync.py`. Its `dead links` list holds the links that go nowhere, and its `not linked` list the docs `Start Here.md` does not link. It leaves out the pages inside a collection, because the collection's `_Overview.md` lists them.
 3. Note any description that no longer matches its doc, and test each row against its domain's sentence by [`documentation_structure.md`](agents/documentation_structure.md) §Which domain it goes in.
 
-If nothing is wrong, and the page has the layout below, say it is up to date and stop.
+If nothing is wrong, and the page has the layout below, say it is up to date and go to the next folder.
 
 ## 2. Fix the rows
 
@@ -31,7 +33,7 @@ One sentence on what this domain covers. [[Networking/_Hub|How it fits together]
 - **Collection:** one row, linked to its `_Overview.md`.
 - **Leftovers** (old design documents, checklists, session notes): give them no row. List them in your report, so the user can delete or archive them.
 - **Domain:** the folder the subject sits in. For a subject at the top level, use the heading that fits it best. When the page has no domains yet, use the domain folders, then `content_domains` in `adaptation.json` for what they leave out. Ask the user only when two domains fit equally well.
-- **Hub:** link `_Hub.md` when the domain has one. When a new subject changes how the domain fits together, update the hub too.
+- **Hub:** link `_Hub.md` when the domain has one. When a new subject changes how the domain fits together, update the hub too, by [`doc_architecture.md`](doc_architecture.md), *For a whole domain*.
 - **A subject that is gone:** remove its row.
 
 ## 3. Keep the rest

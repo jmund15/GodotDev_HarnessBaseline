@@ -24,6 +24,7 @@ import _git_objects
 import citers
 import close_predicates
 import deleted_origins
+import doc_sync
 import drift_scan
 import mechanism_census
 import review_ledger
@@ -109,6 +110,9 @@ class NestedRoot(unittest.TestCase):
     def test_per_path_diffs_attribute_each_block_to_its_root_relative_subject(self):
         texts = inputs.per_path_diffs(self.root, ["--no-renames", f"{self.base}..{self.head}"], [RULE])
         self.assertIn("+two", texts[RULE])
+
+    def test_the_docs_drift_log_names_root_relative_files(self):
+        self.assertEqual([paths for _, paths in doc_sync.Docs._log(self.root, self.base, self.head, "")], [[RULE]])
 
     def test_citers_read_a_path_at_a_revision(self):
         self.assertEqual(citers.head_text(self.root, RULE), "two\n")

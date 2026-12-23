@@ -12,7 +12,9 @@ is no sign the owner is back. The model has no disarm command, so work
 after the Close doc (a /session_end the goal names) stays unattended.
 Turning it off writes ended-<session-id>.json with the Q numbers then open in this session's Close doc, and the
 line it prints names them (home: commands/overnight.md §Step 4). The doc is the one `--validate-close` last accepted,
-wherever it sits, plus any in the Overnight dir; with neither found, the line says so and never "none open".
+wherever it sits, plus any in the Overnight dir or in BRANCH_DIR, where a session that cannot write the vault keeps it;
+with none found, the line says so and never "none open", and the record holds no Q number. `/overnight off`, with a run
+armed or not, also brings the text of commands/reference/overnight_answer.md, the steps its session follows next.
 Until the session calls AskUserQuestion, each later
 owner prompt names the rows still open. `--validate-close` then refuses a Q row opened after the end (class:
 floor, the owner's stop). The record lapses ENDED_RECORD_HOURS after the end; `--arm` clears it.
@@ -21,7 +23,9 @@ or none) when supplied, requires each open `Q` row's next line to be an `Evidenc
 command item that tools/verify_claims.py VERIFIES, and, when the doc holds a `Q` row, the `Next session: <currency> · <model>`
 line in `## Outcome`. `--open-questions` retains legacy missing-Default rows as open.
 Both Close-doc readers default `<dir>` to `TODO/Overnight` under `adaptation.vault_project_dir` (the lock's
-`VAULT_ROOT` and `PROJECT_NAME` with the `vault_project_dir` key) and fail when that dir is not there.
+`VAULT_ROOT` and `PROJECT_NAME` with the `vault_project_dir` key). Whatever `<dir>` is, they read this checkout's
+BRANCH_DIR too, never another branch's. A `<dir>` that is not there fails, or, beside a BRANCH_DIR that is, is listed as
+unread.
 `--archive-closed <dir>` moves each session's docs to <dir>/archive/ once none holds an open,
 malformed or unreadable row and none of its sessions is armed and still running; it never overwrites an archived file.
 `--arm` also opens a task record holding the goal as its one requirement unless the session holds one; a failure there never unarms.
@@ -43,6 +47,8 @@ from _hook_state import replace_path, update_json_locked, write_json_atomic
 from _owner_text import ENVELOPE_RE, LEADING_INJECTION_RE, strip_pasted
 
 ENDED_RECORD_HOURS = 16
+BRANCH_DIR = ".claude/work/overnight"
+ANSWER_STEPS = Path(__file__).resolve().parents[1] / "commands/reference/overnight_answer.md"
 _ALLOWED_HEADINGS = {"Outcome", "Decisions made", "Decisions for you", "Left undone"}
 _REQUIRED_HEADINGS = {"Outcome", "Decisions for you", "Left undone"}
 _Q_ROW = re.compile(
@@ -147,17 +153,24 @@ def _remember_doc(root, sid, target):
     update_json_locked(path, lambda state: state.update(close_doc=str(target)))
 
 
+class NoCloseDoc(ValueError):
+    """This session has no Close doc on this machine."""
+
+
 def _session_open(root, sid, remembered):
-    """Numbers of the open and malformed Q rows in this session's Close docs. Raises ValueError when it finds no doc."""
-    docs = {Path(remembered)} if remembered and Path(remembered).is_file() else set()
+    """Numbers of the open and malformed Q rows in this session's Close docs. Raises NoCloseDoc when it finds none, and
+    ValueError when it cannot read one."""
+    mine = f"*-{session_id(sid)}.md"
+    docs = {Path(remembered).resolve()} if remembered and Path(remembered).is_file() else set()
+    docs.update(path.resolve() for path in Path(root, BRANCH_DIR).glob(mine))
     folder = None
     try:
         folder = overnight_dir(root)
-        docs.update(path.resolve() for path in Path(folder).glob(f"*-{session_id(sid)}.md"))
+        docs.update(path.resolve() for path in Path(folder).glob(mine))
     except ValueError:
         pass
     if not docs:
-        raise ValueError(f"none in {folder or 'the vault, which no lock names'}, and no validated one is on disk")
+        raise NoCloseDoc(f"none in {folder or 'the vault, which no lock names'}, and no validated one is on disk")
     rows = _route_questions(sorted(docs))
     if rows["unreadable"]:
         raise ValueError(f"unreadable: {rows['unreadable'][0]}")
@@ -281,6 +294,22 @@ def open_questions(folder):
     if not Path(folder).is_dir():
         raise ValueError(f"No Overnight dir at {folder} on this machine, so no Close doc was read; pass the dir.")
     return _route_questions(sorted(Path(folder).glob("*.md")))
+
+
+def _with_branch_docs(read, folder):
+    """`read(folder)` with `read(BRANCH_DIR)` added, list by list and count by count, when this checkout has one. An
+    absent `folder` is then listed as unread, because its docs may hold rows no one saw."""
+    folder, kept = Path(folder), Path(_root(), BRANCH_DIR)
+    if not kept.is_dir() or kept.resolve() == folder.resolve():
+        return read(folder)
+    out = read(kept)
+    if folder.is_dir():
+        return {key: value + out[key] for key, value in read(folder).items()}
+    if "unreadable" in out:
+        out["unreadable"].append(str(folder))
+    else:
+        out["kept"].append({"doc": str(folder), "reason": "not-on-this-machine"})
+    return out
 
 
 def _route_questions(docs):
@@ -441,6 +470,15 @@ def _context(message):
                                              "additionalContext": f"[overnight] {message}"}}))
 
 
+def _answer_steps():
+    """The steps the session follows once the owner is back, without the file's frontmatter."""
+    try:
+        text = ANSWER_STEPS.read_text(encoding="utf-8")
+    except OSError as exc:
+        return f"\n\n{ANSWER_STEPS.name} could not be read ({exc}): read it before asking a row."
+    return "\n\n" + re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S).strip()
+
+
 def _remind_open(root, sid):
     """Once the owner is back, name the rows still open until the session has asked a question."""
     ended = ended_state(root, sid)
@@ -466,6 +504,20 @@ def _mark_asked(root, sid):
     update_json_locked(ended_path(root, sid), stamp)
 
 
+def _rows_to_ask(root, sid, close_doc):
+    """(the open Q numbers of this session's Close doc, the sentence that hands them over). The numbers are None when
+    a doc could not be read, and empty when there is none: every Q row written later was opened after the owner's return."""
+    try:
+        numbers = _session_open(root, sid, close_doc)
+    except (ValueError, OSError) as exc:
+        return ([] if isinstance(exc, NoCloseDoc) else None,
+                f"this session's Close doc was not found or read ({exc}), so whether a Q row is open is unknown; "
+                "read the doc if you wrote one, and ask each fork you parked live with AskUserQuestion this turn")
+    return numbers, (f"ask {_labels(numbers)} of this session's Close doc live with AskUserQuestion this turn, and carry "
+                     "out and close each per commands/reference/overnight_answer.md"
+                     if numbers else "no Q row is open in this session's Close doc")
+
+
 def owner_return(payload):
     sid = payload.get("session_id", "")
     root = checkout_root(payload.get("cwd") or _root())
@@ -473,26 +525,25 @@ def owner_return(payload):
     if body is None:
         return
     state = owned_state(root, sid)
+    off = _OFF.search(strip_pasted(body))
     if state is None:
-        _remind_open(root, sid)
+        if off:
+            ended = ended_state(root, sid)
+            run = ("No run of this session is armed" if ended is None else "This session's unattended run ended earlier: "
+                   + _rows_to_ask(root, sid, ended.get("close_doc"))[1])
+            _context(f"{run}. The steps for /overnight off:" + _answer_steps())
+        else:
+            _remind_open(root, sid)
         return
-    if _OFF.search(strip_pasted(body)):
+    if off:
         os.unlink(marker_path(root, sid))
         close_doc = state.get("close_doc")
-        try:
-            numbers = _session_open(root, sid, close_doc)
-            rows = (f"ask {_labels(numbers)} of this session's Close doc live with AskUserQuestion this turn, and carry "
-                    "out and close each per commands/reference/overnight_answer.md"
-                    if numbers else "no Q row is open in this session's Close doc")
-        except (ValueError, OSError) as exc:
-            numbers = None
-            rows = (f"this session's Close doc was not found or read ({exc}), so whether a Q row is open is unknown; "
-                    "read the doc if you wrote one, and ask each fork you parked live with AskUserQuestion this turn")
+        numbers, rows = _rows_to_ask(root, sid, close_doc)
         write_json_atomic(ended_path(root, sid), {"session_id": sid, "ended_at": time.time(),
                                                   "open": numbers, "close_doc": close_doc})
         _context("The owner is back and turned unattended mode off with /overnight off; the session and its goal go on "
                  f"(commands/overnight.md §Step 4): {rows}. From here ask every fork live and write no new Q row "
-                 "or Default; a Close doc written now records only what was delivered.")
+                 "or Default; a Close doc written now records only what was delivered." + _answer_steps())
         return
     _context("/overnight is still armed: route each fork through commands/overnight.md §Step 2 (decide what you can "
              "defend; a Q row only for a fork that fails a Park test) and keep working. "
@@ -515,9 +566,9 @@ def main(argv=None):
             elif argv[1] == "--validate-close" and len(argv) == 3:
                 validate_close(argv[2])
             elif argv[1] == "--open-questions" and len(argv) in (2, 3):
-                print(json.dumps(open_questions(argv[2] if len(argv) == 3 else overnight_dir())))
+                print(json.dumps(_with_branch_docs(open_questions, argv[2] if len(argv) == 3 else overnight_dir())))
             elif argv[1] == "--archive-closed" and len(argv) in (2, 3):
-                print(json.dumps(archive_closed(argv[2] if len(argv) == 3 else overnight_dir())))
+                print(json.dumps(_with_branch_docs(archive_closed, argv[2] if len(argv) == 3 else overnight_dir())))
             elif argv[1] == "--status" and len(argv) == 2:
                 sid = session_id()
                 active = armed(sid=sid)

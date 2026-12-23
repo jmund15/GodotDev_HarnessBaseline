@@ -4,11 +4,11 @@ disable-model-invocation: true
 
 # `/overnight off` — the owner is back
 
-Read when the owner types `/overnight off`. Entrypoint: [`../overnight.md`](../overnight.md).
+Injected by `hooks/overnight_ask_guard.py` when the owner types `/overnight off`. Entrypoint: `commands/overnight.md`.
 
 `/overnight` parks what it cannot decide as `Q` rows in its Close docs. This procedure closes the rows whose premise has lapsed, asks the rest in one sitting and applies the answers. Then the session goes on with its goal, asking each new fork live.
 
-**Rows in reach.** Work this session's own rows when it ran unattended, and the rows of any Close doc or session the owner's notes name. Leave every other doc's rows unasked and untouched, because they belong to the session that works their subject. A session with no run of its own and no such notes works every doc in the Overnight dir. Carry out the owner's other notes beside these steps, and ask no question an answer in them already settles.
+**Rows in reach.** Work this session's own rows when it ran unattended, and the rows of any Close doc or session the owner's notes name. Leave every other doc's rows unasked and untouched, because they belong to the session that works their subject, and tell the owner in one line how many are open there, so they can have those asked too. A session with no run of its own and no such notes works every doc the scan reads. Carry out the owner's other notes beside these steps, and ask no question an answer in them already settles.
 
 ## Step 1 — Collect
 
@@ -18,9 +18,9 @@ For this session's own doc, the guard's `[overnight]` line names the open rows; 
 python3 .claude/hooks/overnight_ask_guard.py --open-questions
 ```
 
-It prints `{docs_scanned, open, malformed, resolved, unreadable}`. Report every `unreadable` doc by path; it is never clean. No-op: `open`, `malformed` and `unreadable` all empty → tell the owner no overnight question is open, then run Step 5.
+It also reads `.claude/work/overnight/` in this checkout, where a session that cannot write the vault keeps its doc (a doc still on another branch is not read), and prints `{docs_scanned, open, malformed, resolved, unreadable}`. Report every `unreadable` doc by path; it is never clean. No-op: `open`, `malformed` and `unreadable` all empty → tell the owner no overnight question is open, then run Step 5.
 
-An error that names a missing dir means this machine holds no vault, never that nothing is open. Where it has a read-only mirror, pass that mirror's Overnight dir. Apply the answers, write and archive nothing in the mirror, and name each row that stays open there in the final message, so a session that can write the vault closes it.
+An error that names a missing dir, or the Overnight dir itself listed as `unreadable`, means this machine holds no vault, never that nothing is open. Where it has a read-only mirror, pass that mirror's Overnight dir. Apply the answers, write and archive nothing in the mirror, and name each row that stays open there in the final message, so a session that can write the vault closes it.
 
 ## Step 2 — Close lapsed rows
 
@@ -48,6 +48,6 @@ After the last apply, move every doc that needs no owner action out of the Overn
 python3 .claude/hooks/overnight_ask_guard.py --archive-closed
 ```
 
-It moves each session's Close doc and same-session packets to `archive/` when none holds an open, malformed or unreadable row and that session is not armed, and prints `{archived, kept}` with a reason per kept doc. A kept `archive-target-exists` doc is a name collision: report it.
+It moves each session's Close doc and same-session packets to `archive/` when none holds an open, malformed or unreadable row and that session is not armed, and prints `{archived, kept}` with a reason per kept doc. A kept `archive-target-exists` doc is a name collision: report it. Commit what it moved under `.claude/work/overnight/`.
 
 Report the counts of resolved-obsolete, answered-and-applied, still-open, unreadable and archived rows and docs, plus each failed apply, and go on with the session's goal where it is still open.

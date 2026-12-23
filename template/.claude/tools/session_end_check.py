@@ -622,7 +622,8 @@ def docs_readout(repo):
     tool = os.path.join(repo, '.claude', 'tools', 'doc_sync.py')
     if not os.path.isfile(tool):
         return []
-    done = subprocess.run([sys.executable, tool, '--line'], capture_output=True, text=True, encoding='utf-8', errors='replace')
+    done = subprocess.run([sys.executable, tool, '--line'], stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, encoding='utf-8', errors='replace')
     return done.stdout.splitlines() or ['docs: unknown (doc_sync.py exited %d)' % done.returncode]
 
 

@@ -10,25 +10,30 @@ usage: python3 .claude/tools/doc_sync.py [<text> ...]      every list, or only t
 
 The lists:
 - behind: commits since the page's `checked_at` that touched its `sources`, a submodule's commits included.
-- unread: pages with no `checked_at` or `sources`, whose commit this clone does not hold, or whose file is not on this
-  machine (`vault_read.py`). While a file is not here, every other list misses what that page says.
+- unread: pages with no `checked_at` or `sources`, whose commit or submodule history this clone does not hold, or whose
+  file is not on this machine (`vault_read.py`). While a file is not here, every other list misses what that page says.
 - gone: a page's source that git no longer lists.
-- no page: a code folder no page lists as a source, or none of whose files any page names. A hub, an index and a
-  collection's overview cover nothing, because they describe other pages.
+- no page: a code folder no page lists as a source. A hub, an index and a collection's overview cover nothing, because
+  they describe other pages, and neither does a retrospective, because it describes the past.
+- listed, never named: a code folder a page lists, though no page names one of its files. The page may cover it in its
+  own words, so a row here asks for nothing by itself.
 - dead links, and pages the index (`Start Here.md`) does not link.
+- not there: a docs folder `adaptation.json` names that the vault does not hold.
 
 `adaptation.json` `documentation` holds the project's part, every key optional:
-  folders   [{"docs": "<path under the vault root>", "source": "<path prefix, '' for the whole project>"}]. Default:
-            `Documentation` in the project's vault folder, for the whole project. Where `source` is a submodule, its
-            pages serve every project that uses it, so their `checked_at` is a commit of the submodule and their
-            `sources` start at its root.
+  folders   [{"docs": "<path under the vault root>", "source": "<a submodule's path, '' for the whole project>"}].
+            Default: `Documentation` in the project's vault folder, for the whole project. A submodule's pages serve
+            every project that uses it, so their `checked_at` is a commit of the submodule and their `sources` start
+            at its root.
   code      the extensions that count as code. Default: `source_extensions`.
   no_page   {"<path prefix>": "<why it needs no page>"}. `tests_root` and `.claude/` never need one.
 
-Exit 0 with the lists printed, whatever they hold; 2 when no docs folder can be read.
+Exit 0 with the lists printed, whatever they hold; 2 when no docs folder can be read or the settings name no submodule.
 """
 import argparse
 import collections
+import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -45,8 +50,18 @@ LINK = re.compile(r"\[\[([^\]]+)\]\]")
 
 
 def git(repo, *args):
-    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    done = subprocess.run(["git", "-C", str(repo), "-c", "core.quotepath=off", *args], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
     return done.stdout if done.returncode == 0 else None
+
+
+def default_vault(repo):
+    """The vault the lock names, else the usual place, where a machine without that folder keeps its mirror."""
+    try:
+        named = adaptation.vault_root(repo)
+    except ValueError:
+        return vault_read.DEFAULT_VAULT
+    return named if named.is_dir() else vault_read.DEFAULT_VAULT
 
 
 def config(repo):
@@ -96,38 +111,46 @@ class Docs:
     def __init__(self, repo, vault):
         self.repo, self.vault, self.config = Path(repo), Path(vault), config(repo)
         self.modules = [line.split("\t", 1)[1] for line in (git(repo, "ls-files", "-s") or "").splitlines() if line.startswith("160000 ")]
-        self.pages, self.away = [], []
+        self.pages, self.away, self.absent = [], [], []
         for row in self.config["folders"]:
             root = self.vault / row["docs"]
             module = row["source"].rstrip("/")
-            module = module if module in self.modules else ""
+            if module and module not in self.modules:
+                raise ValueError(f"documentation.folders names the source {row['source']}, which is no submodule here")
             texts, counts = vault_read.read_vault(self.vault, row["docs"])
+            self.absent += [row["docs"]] if counts["absent"] else []
             self.away += [Path(p).relative_to(self.vault).as_posix() for p in counts["unreadPaths"]]
             self.pages += [Page(Path(p), text, root, self.vault, module) for p, text in texts if "Archived" not in Path(p).relative_to(root).as_posix()]
         self.files = [f for f in (git(repo, "ls-files", "--recurse-submodules", "-z") or "").split("\0") if f]
+        self.empty = {m for m in self.modules if not any(f.startswith(m + "/") for f in self.files)}
         self.histories = {}
         self._notes = None
 
     # What changed since a commit
 
     def history(self, stamp, inside=""):
-        """[(commit, [path])] from `stamp` to HEAD, a submodule's between the two commits it is recorded at; None
-        when this clone does not hold the commit. With `inside`, `stamp` is a commit of that submodule."""
-        if (inside, stamp) in self.histories:
-            return self.histories[inside, stamp]
-        rows = [] if inside else self._log(self.repo, stamp, "HEAD", "")
+        """([(commit, [path])] from `stamp` to HEAD, {submodule whose part this clone cannot read}). A submodule's part
+        runs between the two commits it is recorded at. The rows are None when the clone does not hold `stamp`. With
+        `inside`, `stamp` is a commit of that submodule."""
+        if (inside, stamp) not in self.histories:
+            self.histories[inside, stamp] = self._history(stamp, inside)
+        return self.histories[inside, stamp]
+
+    def _history(self, stamp, inside):
+        rows, blind = [] if inside else self._log(self.repo, stamp, "HEAD", ""), set()
         for module in ([inside] if inside else self.modules) if rows is not None else ():
-            then = stamp if inside else (git(self.repo, "rev-parse", f"{stamp}:{module}") or "").strip()
-            now = (git(self.repo, "rev-parse", f"HEAD:{module}") or "").strip()
-            if then and now and then != now:
-                more = self._log(self.repo / module, then, now, module + "/")
-                rows = None if more is None and inside else rows + (more or [])
-        self.histories[inside, stamp] = rows
-        return rows
+            then = stamp if inside else (git(self.repo, "rev-parse", f"{stamp}:./{module}") or "").strip()
+            now = (git(self.repo, "rev-parse", f"HEAD:./{module}") or "").strip()
+            more = [] if then and then == now else self._log(self.repo / module, then, now, module + "/") if then and now else None
+            if more is None:
+                blind.add(module)
+            else:
+                rows += more
+        return (None if inside and blind else rows), blind
 
     @staticmethod
     def _log(repo, old, new, prefix):
-        out = git(repo, "log", "--no-merges", "--format=%x01%h", "--name-only", f"{old}..{new}")
+        out = git(repo, "log", "--no-merges", "--format=%x01%h", "--name-only", "--no-renames", "--relative", f"{old}..{new}")
         if out is None:
             return None
         rows = []
@@ -145,9 +168,14 @@ class Docs:
             if not page.stamp or not page.sources:
                 unread.append((page.shown, "no `checked_at`" if not page.stamp else "no `sources`"))
                 continue
-            rows = self.history(page.stamp, page.module)
-            if rows is None:
-                unread.append((page.shown, f"commit {page.stamp} is not in this clone"))
+            inside = {m for m in self.modules if any(holds(m, s) for s in page.sources)}
+            if inside & self.empty:
+                unread.append((page.shown, f"{min(inside & self.empty)} is not checked out here"))
+                continue
+            rows, blind = self.history(page.stamp, page.module)
+            if rows is None or inside & blind:
+                unread.append((page.shown, f"commit {page.stamp} is not in this clone" if rows is None else
+                               f"this clone lacks the history of {min(inside & blind)} since {page.stamp}"))
                 continue
             hits = [(c, [p for p in paths if any(holds(s, p) for s in page.sources)]) for c, paths in rows]
             hits = [(c, paths) for c, paths in hits if paths]
@@ -160,11 +188,13 @@ class Docs:
     def gone(self):
         have = set(self.files) | set(self.modules)
         have |= {"/".join(f.split("/")[:i]) for f in self.files for i in range(1, f.count("/") + 1)}
-        return [(page, s) for page in self.pages if not page.past for s in page.sources if s.rstrip("/") not in have]
+        return [(page, s) for page in self.pages if not page.past for s in page.sources
+                if s.rstrip("/") not in have and not any(holds(m, s) for m in self.empty)]
 
     def uncovered(self):
-        """[(folder, lines, listed, lines in files no page names, [unnamed file])] for code no page covers, largest first."""
-        about = [p for p in self.pages if not p.guide]
+        """[(folder, lines, listed, lines in files no page names, [unnamed file])], largest first, for each code folder
+        no page lists and each one that is listed while no page names a file of it."""
+        about = [p for p in self.pages if not (p.guide or p.past)]
         words = set()
         for page in about:
             words.update(re.findall(r"\w+", page.body))
@@ -191,19 +221,24 @@ class Docs:
     # Links and names
 
     def notes(self):
-        """Every note under the vault root, by its path without `.md`, lower case, and by each tail of that path."""
+        """Every file a link can reach under the vault root, by its path (a note's without `.md`), lower case, and by
+        each tail of that path."""
         if self._notes is None:
             self._notes = set()
-            for p in self.vault.rglob("*.md"):
-                parts = p.relative_to(self.vault).as_posix().removesuffix(".md").lower().split("/")
-                self._notes.update("/".join(parts[i:]) for i in range(len(parts)))
+            for folder, inner, names in os.walk(self.vault):
+                inner[:] = [d for d in inner if not d.startswith(".")]
+                above = Path(folder).relative_to(self.vault).parts
+                for name in names:
+                    parts = [part.lower() for part in (*above, name.removesuffix(".md"))]
+                    self._notes.update("/".join(parts[i:]) for i in range(len(parts)))
         return self._notes
 
     def dead_links(self, page):
         dead = []
         for target in page.links():
             beside = Path(*page.path.parent.parts, *target.split("/"))
-            if not (beside.resolve().with_name(beside.name + ".md").is_file() or target.lower() in self.notes()):
+            near = (beside.resolve().with_name(beside.name + ".md"), beside)
+            if not (any(p.is_file() for p in near) or target.lower() in self.notes()):
                 dead.append(target)
         return sorted(set(dead))
 
@@ -213,9 +248,10 @@ class Docs:
         for root in {p.root for p in self.pages}:
             mine = [p for p in self.pages if p.root == root]
             index = next((p for p in mine if p.key == INDEX.removesuffix(".md")), None)
-            linked = set(index.links()) if index else set()
+            top = root.relative_to(self.vault).as_posix()
+            linked = {path for t in (index.links() if index else ()) for path in (t, posixpath.normpath(f"{top}/{t}"))}
             collections_ = {p.path.parent for p in mine if p.path.name == "_Overview.md"}
-            rows += [p for p in mine if p is not index and not p.past and p.key not in linked
+            rows += [p for p in mine if p is not index and not p.past and p.shown.removesuffix(".md") not in linked
                      and (p.path.name == "_Overview.md" or p.path.parent not in collections_)]
         return sorted(rows, key=lambda p: p.shown)
 
@@ -243,7 +279,7 @@ def main(argv=None):
     mode.add_argument("--page", nargs="+", type=Path)
     args = parser.parse_args(argv)
     try:
-        docs = Docs(REPO, args.vault or vault_read.DEFAULT_VAULT)
+        docs = Docs(REPO, args.vault or default_vault(REPO))
     except ValueError as error:
         print(f"docs: unknown ({error})")
         return 2
@@ -268,7 +304,7 @@ def main(argv=None):
     if args.line:
         folders = sum(not listed for _, _, listed, _, _ in uncovered)
         print(f"docs: {len(behind)} of {len(docs.pages)} pages behind the code, {len(unread)} that cannot be compared, "
-              f"{folders} code folders no page lists")
+              f"{folders} code folders no page lists" + "".join(f", {folder} not there" for folder in docs.absent))
         return 0
 
     def keep(text):
@@ -279,11 +315,13 @@ def main(argv=None):
          [f"{p.shown}: {c} commits, {f} files, {p.stamp}" for p, c, f in behind if keep(p.shown)])
     show("unread (page: why)", [f"{path}: {why}" for path, why in unread if keep(path)])
     show("gone (page: source)", [f"{p.shown}: {s}" for p, s in docs.gone() if keep(p.shown)])
-    show("no page (folder: lines, whether a page lists it, lines in files no page names, largest of those)",
-         [f"{folder}: {lines}, {'listed' if listed else 'not listed'}, {free}, {' '.join(names[:5])}"
-          for folder, lines, listed, free, names in uncovered if keep(folder)])
+    show("no page (folder: lines, lines in files no page names, largest of those)",
+         [f"{folder}: {lines}, {free}, {' '.join(names[:5])}" for folder, lines, listed, free, names in uncovered if not listed and keep(folder)])
+    show("listed, never named (folder: lines, largest files)",
+         [f"{folder}: {lines}, {' '.join(names[:5])}" for folder, lines, listed, _, names in uncovered if listed and keep(folder)])
     show("dead links (page: target)", [f"{p.shown}: {t}" for p in docs.pages for t in docs.dead_links(p) if keep(p.shown)])
     show("not linked from " + INDEX, [p.shown for p in docs.unlisted() if keep(p.shown)])
+    show("not there (docs folder)", docs.absent)
     return 0
 
 
