@@ -150,8 +150,9 @@ class OvernightTests(unittest.TestCase):
                 self.assertEqual("allow", self.decision())
 
     def test_overnight_off_with_no_armed_run_changes_nothing(self):
-        self.assertEqual("", self.prompt("/overnight off").strip())
+        self.prompt("/overnight off")
         self.assertFalse(self.marker().exists())
+        self.assertFalse(self.ended().exists())
 
     def test_overnight_off_from_a_runtime_envelope_does_not_end_the_run(self):
         self.arm()
@@ -232,7 +233,6 @@ class OvernightTests(unittest.TestCase):
         self.assertFalse(self.marker().exists())
         self.assertIn("AskUserQuestion", context)
         self.assertNotIn("no Q row is open", context)
-        self.assertIsNone(json.loads(self.ended().read_text(encoding="utf-8"))["open"])
 
     def branch_doc(self, *rows):
         """This session's Close doc outside the vault, where a session that cannot write the vault keeps it."""
@@ -259,6 +259,40 @@ class OvernightTests(unittest.TestCase):
                     self.EVIDENCE, self.EVIDENCE + "\n" + self.RESOLVED), encoding="utf-8")
                 self.assertEqual("", self.prompt("and now?").strip())
 
+    def test_a_close_doc_kept_on_the_branch_is_found_by_its_own_session_and_by_any_other(self):
+        self.arm()
+        doc = self.vault_doc(rows=[self.new_row(), self.EVIDENCE])
+        vault_folder, kept = doc.parent, self.root / ".claude/work/overnight" / doc.name
+        kept.parent.mkdir(parents=True)
+        doc.replace(kept)
+        self.assertIn("Q1", self.context(self.prompt("/overnight off")))
+        self.assertEqual([1], json.loads(self.ended().read_text(encoding="utf-8"))["open"])
+        for folder in ((), (str(vault_folder),)):
+            found = json.loads(self.call("--open-questions", *folder, sid="two").stdout)
+            self.assertEqual([kept.name], [Path(row["doc"]).name for row in found["open"]])
+            self.assertEqual(0, self.call("--archive-closed", *folder, sid="two").returncode)
+            self.assertTrue(kept.exists(), "a doc with an open row was archived")
+        (self.root / "vault").rename(self.root / "gone")
+        found = json.loads(self.call("--open-questions", sid="two").stdout)
+        self.assertEqual([kept.name], [Path(row["doc"]).name for row in found["open"]])
+        self.assertEqual([vault_folder], [Path(path) for path in found["unreadable"]], "an absent vault read as clean")
+        archived = json.loads(self.call("--archive-closed", sid="two").stdout)
+        self.assertIn(vault_folder, [Path(row["doc"]) for row in archived["kept"]])
+        (self.root / "gone").rename(self.root / "vault")
+        kept.write_text(kept.read_text(encoding="utf-8").replace(self.EVIDENCE, self.EVIDENCE + "\n" + self.RESOLVED), encoding="utf-8")
+        with _planted_table.machine():
+            self.call("--archive-closed", sid="two")
+        self.assertTrue((kept.parent / "archive" / kept.name).exists())
+
+    def test_the_owners_return_brings_the_answering_steps_whether_or_not_a_run_was_armed(self):
+        for armed in (True, False):
+            with self.subTest(armed=armed):
+                if armed:
+                    self.arm()
+                self.assertIn("--archive-closed", self.context(self.prompt("/overnight off")))
+        self.arm()
+        self.assertNotIn("--archive-closed", self.context(self.prompt("how is it going?")))
+
     def test_ending_a_run_that_finds_no_close_doc_never_reports_none_open(self):
         for case in ("vault folder empty", "vault folder absent", "validated doc gone"):
             with self.subTest(case=case):
@@ -272,7 +306,31 @@ class OvernightTests(unittest.TestCase):
                 context = self.context(self.prompt("/overnight off"))
                 self.assertNotIn("no Q row is open", context)
                 self.assertIn("AskUserQuestion", context)
-                self.assertIsNone(json.loads(self.ended().read_text(encoding="utf-8"))["open"])
+                if case != "vault folder absent":
+                    late = self.call("--validate-close", str(self.vault_doc(rows=[self.new_row(), self.EVIDENCE])))
+                    self.assertEqual(2, late.returncode, "a Q row written after the owner's return passed")
+                    self.assertIn("Q1", late.stderr)
+
+    def test_a_close_doc_that_cannot_be_read_leaves_the_open_rows_unknown(self):
+        self.arm()
+        doc = self.vault_doc()
+        doc.write_text("", encoding="utf-8")
+        context = self.context(self.prompt("/overnight off"))
+        self.assertNotIn("no Q row is open", context)
+        self.assertIsNone(json.loads(self.ended().read_text(encoding="utf-8"))["open"])
+        kept = self.call("--validate-close", str(self.vault_doc(rows=[self.new_row(), self.EVIDENCE])))
+        self.assertEqual(0, kept.returncode, kept.stderr)
+
+    def test_a_second_overnight_off_names_the_rows_the_ended_run_left_open(self):
+        self.arm()
+        self.vault_doc(rows=[self.new_row(), self.EVIDENCE])
+        self.prompt("/overnight off")
+        ended = self.ended().read_text(encoding="utf-8")
+        again = self.context(self.prompt("/overnight off"))
+        self.assertIn("Q1", again.split("# `/overnight off`")[0])
+        self.assertIn("--archive-closed", again)
+        self.assertEqual(ended, self.ended().read_text(encoding="utf-8"))
+        self.assertNotIn("Q1", self.context(self.prompt("/overnight off", sid="two")).split("# `/overnight off`")[0])
 
     def test_an_open_row_is_named_on_each_owner_prompt_until_a_question_is_asked_or_it_resolves(self):
         self.arm()

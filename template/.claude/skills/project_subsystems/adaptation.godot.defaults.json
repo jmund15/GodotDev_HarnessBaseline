@@ -15,6 +15,9 @@
   },
   "gate_cadence": {
   },
+  "proof_corpus": {
+    "test_frozen_blob_ids.py": [".claude/hooks", ".claude/tools", ".claude/scripts", ".claude/workflows"]
+  },
   "proof_bindings": {
     ".claude/hooks/_gate_code.py": ["test_module_closure.py"],
     ".claude/cloud-setup.sh": ["test_setup_surface_parity.py"],

@@ -76,7 +76,7 @@ sources:                      # what the doc describes; folders where they fit
    git log --oneline <checked_at>..HEAD -- <sources>
    git -C <submodule> log --oneline $(git rev-parse <checked_at>:<submodule>)..HEAD -- <paths inside it>
    ```
-   If that commit is gone, use `--since=<updated>`. A doc with no `checked_at` gets every claim checked. Then check again that it still runs (§3), because a change outside `sources` can retire it. When every claim still holds and the doc meets this standard, change only its `checked_at`.
+   A page in a library's docs folder ([`documentation_structure.md`](documentation_structure.md) §Which docs folder) already records the library's commit and paths, so it needs one command: `git -C <submodule> log --oneline <checked_at>..HEAD -- <sources>`. If that commit is gone, use `--since=<updated>`. A doc with no `checked_at` gets every claim checked. Then check again that it still runs (§3), because a change outside `sources` can retire it. When every claim still holds and the doc meets this standard, change only its `checked_at`.
 2. **Rewrite in place**, so the doc reads as if written today. Leave no changelog, strikethrough or "updated" note.
 3. **Bring an older doc up to this standard as you go.** Before you cut its text, carry over each reason, decision or trap that the source cannot show. That is the part nobody can recover.
 4. **Fewer docs may now do.** Move what still matters into the docs that stay, then ask the user before deleting the rest.

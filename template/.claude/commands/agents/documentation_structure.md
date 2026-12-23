@@ -62,6 +62,6 @@ Judge a folder by what is in it, because folders change kind as docs move.
 | Anything else | Old design documents, checklists or notes. It gets no row in `Start Here.md`; name it to the user. |
 
 ## How subjects connect
-- **A domain gets a `_Hub.md` once its subjects hand work to each other.** It follows one real case through them in order, then lists what must stay true between them. Neither fits on one subject's page.
+- **A domain gets a `_Hub.md` once its subjects hand work to each other.** It says how they hand work to each other, which fits on no one subject's page; [`doc_architecture.md`](../doc_architecture.md), *For a whole domain*, says what it holds.
 - Link where the reader's next question is answered in another doc, and say what they will find there: `[[../Retries/Quick Reference|Retries]] decides when a failed call runs again`.
 - Do not keep "used by" lists or add return links to other docs. Obsidian's backlinks pane already shows what points here, and a hand-kept list goes stale.

@@ -225,7 +225,9 @@ def case_layer_defaults_reach_every_view(root):
     return {**{f"the {name} view reads the layer defaults and the project rows together": value == want
                for name, value in got.items()},
             "a workflow edit selects the proof that reads every workflow: its corpus row ships in the catalog":
-            catalog_in_corpus(".claude/workflows/dispatch.js", "test_native_caller_contracts.py")}
+            catalog_in_corpus(".claude/workflows/dispatch.js", "test_native_caller_contracts.py"),
+            "a program file no proof names selects the proof that reads every program file":
+            all(catalog_in_corpus(f".claude/{folder}/new_one.py", "test_spawn_stdin.py") for folder in ("hooks", "tools", "scripts"))}
 
 
 def catalog_in_corpus(rel, proof):

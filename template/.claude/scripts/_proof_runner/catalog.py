@@ -61,6 +61,8 @@ CORPUS = {
     "test_drive_phase_links.py": (".claude/CLAUDE*.md", ".claude/commands", ".claude/skills", ".claude/rules",
                                   ".claude/guards"),
     "test_fresh_consumer.py": (".claude/commands", _SUBSYSTEMS, ".claude/baseline.lock.json"),
+    # It reads every program file, so a new one is its business before any test names it.
+    "test_spawn_stdin.py": (".claude/hooks", ".claude/tools", ".claude/scripts"),
     # The census reads the CLAUDE chain, memory index, settings and loaded doctrine, reads every tools/*.py for
     # a selector CATALOG, and runs the hooks, which read guards/ and reference/ data files.
     "test_load_census_live_budgets.py": (".claude/CLAUDE*.md", ".claude/settings*.json", ".claude/auto-memory/MEMORY.md",
