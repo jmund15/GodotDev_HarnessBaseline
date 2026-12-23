@@ -136,6 +136,21 @@ def _hook_payload(event: str, target: Path) -> str:
     })
 
 
+def _hook_argv(hook: dict, target: Path) -> list[str]:
+    """How the client starts a hook: `command` with its `args` list and no shell, or `command` alone through the shell."""
+    if "args" not in hook:
+        return [BASH, "-c", hook["command"]]
+    return [arg.replace("${CLAUDE_PROJECT_DIR}", str(target)) for arg in (hook["command"], *hook["args"])]
+
+
+def _hook_text(hook: dict) -> str:
+    return " ".join([hook.get("command") or "", *hook.get("args", [])])
+
+
+def _registered(settings: dict) -> set[str]:
+    return {_hook_text(h) for groups in settings.get("hooks", {}).values() for g in groups for h in g["hooks"]}
+
+
 def _hook_crashes(target: Path) -> list[str]:
     """Run every hook the composed settings.json registers once, with a minimal payload for its
     event; name each one that crashes (traceback, missing module or missing script)."""
@@ -145,11 +160,11 @@ def _hook_crashes(target: Path) -> list[str]:
     for event, groups in sorted(settings.get("hooks", {}).items()):
         for group in groups:
             for hook in group.get("hooks", []):
-                command = hook.get("command")
-                if hook.get("type") != "command" or not command:
+                if hook.get("type") != "command" or not hook.get("command"):
                     continue
+                command = _hook_text(hook)
                 try:
-                    run = subprocess.run([BASH, "-c", command], cwd=target, env=env, input=_hook_payload(event, target),
+                    run = subprocess.run(_hook_argv(hook, target), cwd=target, env=env, input=_hook_payload(event, target),
                                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
                 except subprocess.TimeoutExpired:
                     crashes.append(f"{event}: {command} (timeout)")
@@ -219,8 +234,9 @@ def test_each_layer_prefix_installs_only_its_layers_and_imports_their_doctrine()
             assert (target / ".claude" / "output-styles" / "terse.md").is_file(), f"{layers}: terse.md not installed"
             stack_rows = [row for row in json.dumps(composed).split('"') if "csharp" in row or "mcp__godot__" in row]
             assert bool(stack_rows) == ("godot" in adopted), f"{layers}: stack rows {stack_rows[:3]}"
-            registered = {h["command"] for groups in composed["hooks"].values() for g in groups for h in g["hooks"]}
-            assert any("dispatch_table.py" in c for c in registered), f"{layers}: dispatch_table not registered"
+            base = json.loads((baseline / "template" / ".claude" / "settings.base.json").read_text(encoding="utf-8"))
+            unregistered = _registered(base) - _registered(composed)
+            assert _registered(base) and not unregistered, f"{layers}: base hooks not registered: {sorted(unregistered)}"
     finally:
         removed = baseline is None or subprocess.run(
             ["git", "worktree", "remove", "--force", str(baseline)], cwd=ROOT, capture_output=True
