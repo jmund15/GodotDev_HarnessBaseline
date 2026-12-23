@@ -25,10 +25,7 @@ The producer-side contract for `JmoLogger` calls. Pairs with `/analyze_godot_log
 - **`Info` is not free.** It is what a normal play session pays for, so the Info/Debug litmus below is the one that governs runtime cost — not the debug toggle.
 - **A `Debug` call site costs nothing at the default threshold.** Diagnostics no longer have to be deleted to stop being load; demoting is a legitimate terminal state for instrumentation worth keeping. What must never ship is a diagnostic at `Info`, which the debug toggle cannot reach and no default silences.
 
-**Hard rule on `Error`:** `JmoLogger.Error(...)` fails GdUnit4 tests at the call site, before any assertion (see `archive_jmologger_gotcha.md` in auto-memory). Two consequences:
-
-- Logic-Domain tests cannot cover Error-path guards — those are integration/playtest verified only.
-- Never demote a Warning to Error to "make it louder." That turns every test exercising the path into a failure.
+**`Error` fails no test by itself.** A test goes red on it only when its suite installs a logger spy and asserts on it (`.claude/reference/rules/csharp_patterns_examples.md` §Logging failure semantics).
 
 **Litmus when unsure Info vs Debug:** Will this matter in typical play sessions, or become noise? Noise → Debug. Meaningful events → Info.
 
@@ -102,7 +99,6 @@ What the `/analyze_godot_logs` flag does depends on what the call site emits.
 3. **Narrative / developer talk** — `Info("checking branch A because foo")`. Either it is a decision point (→ Debug with `[Subsystem]`) or noise (delete).
 4. **Unprefixed Info** — the single biggest source of analyzer blind spots.
 5. **Info catch-all for what should be Debug** — repeated per-operation narrative at Info. Demote to Debug; let `DebugEnabled=true` + `--target [Inventory]` retrieve when needed.
-6. **Demoting Warning to Error to be louder** — fails tests. See `archive_jmologger_gotcha.md`.
 
 ## Workflow recipes
 
@@ -155,7 +151,6 @@ Beyond the description's SKIP clauses, skip pure log-reading tasks where no new 
 ## Cross-references
 
 - **`Debugging` skill** — Phase 4 references this skill for `[DIAG-<id>]` composition; Phase 6 references `archive_diagnostic_log_cleanup_discipline.md` (auto-memory) for cleanup tracking.
-- **`archive_jmologger_gotcha.md` (auto-memory)** — Error-fails-test semantics; namespace clarification.
 - **`archive_debugging_discipline.md` (auto-memory)** — consumer-side reading rules (verify-don't-speculate, absence ≠ negation, `/analyze_godot_logs` as distrust signal).
 - **`archive_diagnostic_log_cleanup_discipline.md` (auto-memory)** — worklog enforcement for `[DIAG-]` removal.
 - **`.claude/commands/analyze_godot_logs.md`** — consumer side. The flag table above mirrors its surface; if the command grows new flags, update the pairing table here.

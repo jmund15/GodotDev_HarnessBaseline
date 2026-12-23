@@ -11,7 +11,6 @@ Since v5, tests run **WITHOUT the Godot runtime by default** (10x faster). Add `
 | `[TestSuite]` | Mark test class |
 | `[TestCase]` | Mark test method (default timeout: 5 min) |
 | `[TestCase(Timeout = 10000)]` | Custom timeout in ms |
-| `[TestCase(DoSkip = true, SkipReason = "...")]` | Skip test with reason |
 | `[RequireGodotRuntime]` | Any Godot type: GD.Load, Nodes, scenes, value types (`Vector2`/`Vector3`/`StringName`); GdUnit0501 enforces it |
 | `[Before]`/`[After]` | Suite-level setup/teardown (once) |
 | `[BeforeTest]`/`[AfterTest]` | Per-test setup/teardown (each test) |
@@ -23,7 +22,6 @@ Since v5, tests run **WITHOUT the Godot runtime by default** (10x faster). Add `
 AssertThat(actual).IsEqual(expected);
 AssertThat(actual).IsNotNull();
 AssertThat(list).Contains(item);
-// Note: No IsGreaterOrEqual() - use AssertThat(x >= y).IsTrue()
 ```
 **Pin exact values for deterministic pure functions.** Known-constant inputs + a pure function (no randomness/state) ⇒ assert the exact result (`IsEqual(15.5f)`), not a range (`IsGreater(0f)`). Weak assertions mask constant drift silently. A production data value is never pinned: `rules/test_authoring.md` #12 owns that boundary, and #6 owns sweeping a derivation instead of pinning its shipped value.
 
@@ -119,6 +117,8 @@ await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
 await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
 ```
 
+**A paused tree freezes GdUnit4**, so a suite that pauses it sets `((SceneTree)Engine.GetMainLoop()).Paused = false` in `[AfterTest]`, or later tests hang.
+
 **Programmatic nodes need explicit setup:**
 - `AddChild()` does NOT set `Owner` — set `hurtbox.Owner = target` explicitly.
 - An `Initialize()` call using `SetDeferred` (Monitorable, etc.), and a bare `SetDeferred` write, need the node in the scene tree and the channel timing `godot_architecture/reference/component_initialization.md` §Init-Timing & Data-Source Readiness names.
@@ -150,6 +150,10 @@ bool flag = value is Variant v && v.AsBool();
 | Resource / RefCounted (loaded `.tres`, `new SomeResource()`) | Drop references — no Free/QueueFree call at all |
 
 At process exit Godot prints one engine ERROR per leaked Node (`Cannot get path of node...` in the ObjectDB leak dump), so `TestResults/godot_test.log` error counts scale with orphan count, not bug count — and exit code `-1073740791` correlates with accumulation. The same dump prints one `Leaked instance:` line per leaked object, and the engine emits that ERROR text itself, so no code site exists to hunt; `/analyze_godot_logs` parses the log.
+
+**GdUnit4's per-test `Detected <N> orphan nodes` warning is not leak evidence.** It is counted when the test body ends, before `[AfterTest]` runs. Leak evidence is `Performance.GetMonitor(Performance.Monitor.ObjectOrphanNodeCount)` read at the end of `[BeforeTest]` and again at the end of `[AfterTest]`; a rise is a leak. It sees only unparented nodes, so a release test for a parented holder also asserts the released node is no longer valid.
+
+**A node parented beside a runner's scene outlives the runner.** `ISceneRunner.Load` puts the scene under `tree.Root`, so `scene.GetParent().AddChild(x)` leaves `x` in every later suite's tree. Free it in `[AfterTest]`.
 
 ```csharp
 // 1. Use 'using' with ISceneRunner (auto-cleanup)

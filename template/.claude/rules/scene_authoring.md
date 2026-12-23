@@ -34,6 +34,10 @@ The Inspector and scene tree are an API surface: exports and node structure carr
 
 **Resource diagnosis:** when a `.tres` loses properties, compare the removed values with the C# defaults, then check writer and DLL provenance and autoload closure before blaming the last build. Dictionary-export and uid-less picker traps: `design_litmus.md` #10.
 
+## Which authored content sets the pattern
+
+Before citing "N scenes do X" as evidence, check that those scenes are production. Placeholder conventions are migration cleanup, never precedent. Only the owner promotes or demotes a surface; when a design would lean on an unlisted one, ask once and record the answer.
+
 ## Clip, orientation or intent? (animation-vs-facing routing)
 
 Disjoint authoring surfaces answer "what does the sprite look like while moving/aiming" — route the concern before touching any of them:
