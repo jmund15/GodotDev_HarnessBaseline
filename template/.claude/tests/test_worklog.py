@@ -1033,6 +1033,21 @@ check("wrapped block: completes", r.returncode == 0, r.stdout + r.stderr)
 check("wrapped block: sub-bullets and continuation leave", "a continuation line" not in wl and "a long sub-bullet" not in wl)
 check("wrapped block: the next block survives", "Probe the runner retries" in wl)
 
+# --- a new project's worklog holds only its heading: an add makes the section it needs, in the order the tiers stand ---
+NEW = "---\nlast_updated: %s\n---\n\n# Worklog\n" % OLD
+for label, start in (("a bare heading", NEW), ("no final newline", NEW.rstrip("\n")),
+                     ("Active and Linked Docs only", NEW + "\n## Active\n\n## Linked Docs\n")):
+    p = stage(tempfile.mkdtemp(prefix="wl_new_"), worklog=start, mirror="Last synced: (never)\n\n## Active\n")
+    codes = [run_add(p, title, "--class", "chore", "--scope", "1", "--domain", "Alpha", "--context", "c", *when).returncode
+             for title, when in (("Later thing", ("--when", "future")), ("Waiting thing", ("--when", "after x")), ("Ready thing", ()))]
+    wl = read(p, "Worklog.md")
+    at = [wl.find(text) for text in ("## Active", "**Ready thing**", "## Ledger", "**Waiting thing**", "## Future Scope", "Later thing")]
+    check("new worklog (%s): three adds land, each under its own section" % label,
+          codes == [0, 0, 0] and -1 not in at and at == sorted(at), (codes, wl))
+    check("new worklog (%s): the title list takes both open tiers" % label, read(p, "worklog-titles.md").endswith(
+        "## Active\n\n### Alpha\n- chore · 1 · Ready thing\n\n## Ledger\n\n### Alpha\n- chore · 1 · Waiting thing [after: x]\n"),
+        read(p, "worklog-titles.md"))
+
 print("\n%d checks, %d failed" % (ran, len(failures)))
 for f in failures:
     print("FAILED:", f)

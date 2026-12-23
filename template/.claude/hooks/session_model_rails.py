@@ -152,10 +152,6 @@ UNKNOWN_RAILS = """\
 """
 
 # Injected when the session runs on an Anthropic endpoint (orchestrator sessions).
-# Mirror of DEEPSEEK_RAILS: pin translation is a deepseek-session mechanism, so an
-# Anthropic session's role-name pins dispatch claude-* agents — expected, not a
-# failure. External-model work needs a separate transport; the sidecar script is
-# the deepseek one. Canon: orchestration §0 (Workflow and Agent stay on the current endpoint).
 ANTHROPIC_RAILS = (
     "[anthropic session] Workflow reach claude-* models only; every other model runs "
     "through its sidecar launcher (`reference/sidecar_dispatch.md`).\n"
@@ -412,9 +408,8 @@ def build_text(payload: dict) -> str:
         if payload.get("source") == "compact":
             out.extend(compaction_lines(payload))
     if shape:
-        # DELEGATE, not orchestrator: DEEPSEEK_RAILS opens "You ARE the orchestrator
-        # this session", which is actively wrong for a child that cannot even spawn
-        # (the runner disallows Task/Agent by default).
+        # DELEGATE, not orchestrator: the transport rails below brief a top-level session, which is wrong for a
+        # child that cannot even spawn (the runner disallows Task/Agent by default).
         try:
             rails = guard_text(shape, tier) if guard_text else ""
             if rails:

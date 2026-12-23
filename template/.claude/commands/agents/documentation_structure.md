@@ -23,7 +23,7 @@ When doc commands scan the Documentation folder, classify each item by content:
 
 1. **Archived** — name contains `(Archived)` → skip (preserved in Archived table)
 2. **Structural** — `Claude/`, `Prototypes/`, `Start Here.md` → skip (not systems or domains)
-3. **Collection folder** — contains per-item `.md` files rather than system-template docs and may contain subfolders of the same kind. Example: `Components/` with individual component docs and an `Examples/` subfolder. Skip template compliance checks (S1-S4).
+3. **Collection folder** — contains per-item `.md` files rather than system-template docs and may contain subfolders of the same kind. Example: `Components/` with individual component docs and an `Examples/` subfolder. Do not hold it to the system templates.
 4. **Domain folder** — contains subfolders that are themselves system folders (may also contain `_Hub.md`)
 5. **System folder** — contains doc-template files directly: `Quick Reference.md`, `Architecture.md`, `Designer Usage.md`, `Retrospective.md`, or any `.md` with "Design Document" in the filename
 6. **Everything else** — ignored

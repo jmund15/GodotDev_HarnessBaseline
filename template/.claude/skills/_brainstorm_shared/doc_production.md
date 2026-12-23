@@ -17,7 +17,7 @@ If any check fails on a worker-written doc, refine the spec with explicit Must-i
 
 ## §3. write_doc Offline Policy
 
-Brainstorm-doc reads (`Read`) and saves (`Write`/`Edit`) hit the vault filesystem directly. Full convention: CLAUDE.md §3 / `obsidian_conventions` skill.
+Brainstorm-doc reads (`Read`) and saves (`Write`/`Edit`) hit the vault filesystem directly. Full convention: the `obsidian_conventions` skill.
 
 **`write_doc` offline:** the substitute executor follows `CLAUDE.core.md` §9 *Search/fetch and every shell read* and `orchestration` §5. Author directly with a native `Write` from the calling skill's template; the §2 rationale checks still apply. Provenance and per-machine availability: `environment_bootstrap`.
 

@@ -47,10 +47,22 @@ class GodotBinContract(unittest.TestCase):
             "GODOT_BIN": self.engine.as_posix(),
         }
 
-    def run_script(self, *args, env=None):
+    def run_script(self, *args, env=None, cwd=None):
         return subprocess.run([BASH, (self.temp / ".claude" / "scripts" / "godot_bin.sh").as_posix(), *args],
-                              cwd=self.temp, env=env or self.env, capture_output=True, text=True,
+                              cwd=cwd or self.temp, env=env or self.env, capture_output=True, text=True,
                               encoding="utf-8", errors="replace")
+
+    def project(self, folder, stamped):
+        """A git checkout with a project, imported when `stamped`."""
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "project.godot").write_text("", encoding="utf-8")
+        (folder / ".gitignore").write_text(".godot/\n*\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(folder)], check=True)
+        if stamped:
+            code = ("import sys; sys.path.insert(0, sys.argv[1]); import engine_import as e; "
+                    "from pathlib import Path; stamp = Path(sys.argv[2]) / e.STAMP; "
+                    "stamp.parent.mkdir(parents=True); stamp.write_text(e._scan(sys.argv[2])[0])")
+            subprocess.run([sys.executable, "-c", code, str(ROOT / ".claude" / "scripts"), str(folder)], check=True)
 
     def test_missing_engine_is_refused(self):
         env = dict(self.env, GODOT_BIN=(self.temp / "missing.exe").as_posix())
@@ -66,13 +78,42 @@ class GodotBinContract(unittest.TestCase):
         self.assertIn("4.8.0", done.stderr)
         self.assertFalse(self.out.exists())
 
-    def test_a_launch_stops_when_the_project_cannot_be_imported(self):
-        (self.temp / "project.godot").write_text("", encoding="utf-8")
-        subprocess.run(["git", "init", "-q", str(self.temp)], check=True)
-        done = self.run_script("stub.js", "--headless")  # node refuses the import's own arguments
+    def test_a_stale_checkout_is_refused_and_nothing_is_written(self):
+        self.project(self.temp / "proj", stamped=False)
+        done = self.run_script("stub.js", "--headless", "--path", "proj")
         self.assertNotEqual(done.returncode, 0, done.stderr)
-        self.assertIn("IMPORT=FAILED reason=the engine import exited", done.stderr)
+        self.assertIn("IMPORT=STALE", done.stderr)
+        self.assertIn("engine_run.ps1", done.stderr)
         self.assertFalse(self.out.exists())
+        self.assertFalse((self.temp / "proj" / ".godot").exists())
+
+    def test_an_imported_checkout_runs_once_with_the_given_arguments(self):
+        self.project(self.temp / "proj", stamped=True)
+        done = self.run_script("stub.js", "--headless", "--path", "proj")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(self.out.read_text(encoding="utf-8"))["argv"], ["--headless", "--path", "proj"])
+
+    def test_the_project_checked_is_the_one_the_engine_opens(self):
+        self.project(self.temp / "proj", stamped=False)
+        stub = (self.temp / "stub.js").as_posix()
+        for args, cwd in ((["--path=proj"], self.temp), ([], self.temp / "proj")):
+            done = self.run_script(stub, "--headless", *args, cwd=cwd)
+            self.assertIn("IMPORT=STALE", done.stderr, args)
+            self.assertFalse(self.out.exists(), args)
+
+    def test_a_caller_that_has_just_imported_is_not_checked_again(self):
+        self.project(self.temp / "proj", stamped=False)
+        done = self.run_script("--harness-imported", "stub.js", "--headless", "--path", "proj")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(self.out.read_text(encoding="utf-8"))["argv"], ["--headless", "--path", "proj"])
+
+    def test_a_launch_that_imports_or_opens_no_project_is_not_checked(self):
+        self.project(self.temp / "proj", stamped=False)
+        for flag in ("--import", "--editor", "--build-solutions"):
+            done = self.run_script("stub.js", flag, "--path", "proj")
+            self.assertEqual(done.returncode, 0, flag + done.stderr)
+        done = self.run_script("stub.js", "--headless", "--path", "proj", "--", "--import")
+        self.assertIn("IMPORT=STALE", done.stderr, "a user argument is not the engine's")
 
     def test_engine_receives_forwarded_args_and_isolated_userdata(self):
         done = self.run_script("stub.js", "--headless", "--path", "proj")

@@ -17,7 +17,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOKS_DIR = os.path.normpath(os.path.join(HERE, "..", "hooks"))
 REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
-DISPATCH = os.path.join(HOOKS_DIR, "pre_bash_dispatch.py")
+DISPATCH = os.path.join(HOOKS_DIR, "pre_bash.py")
 LIMIT = 8191
 
 BT = "`"

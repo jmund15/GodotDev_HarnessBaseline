@@ -14,6 +14,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import _hook_call  # noqa: E402
 HOOK = os.path.join(HERE, "..", "hooks", "cloud_test_enforcer.py")
+# The rewrite imports the checkout first, then runs the test under a virtual display.
+IMPORT = 'python3 .claude/scripts/engine_import.py . --require-import --timeout 360 --wait 360 && '
+BARE = 'xvfb-run --auto-servernum dotnet test'
+XVFB = IMPORT + BARE
 
 
 def run(command, cloud=True, tool="Bash", flag=None, spawned=False):
@@ -37,7 +41,7 @@ def rewritten(result):
 
 def test_cloud_test_rewrite():
     result = run('cd /repo && dotnet test --filter Tests.Logic')
-    assert rewritten(result) == 'cd /repo && xvfb-run --auto-servernum dotnet test --settings .runsettings --filter Tests.Logic'
+    assert rewritten(result) == 'cd /repo && ' + XVFB + ' --settings .runsettings --filter Tests.Logic'
     assert 'additionalContext' in json.loads(result.stdout)['hookSpecificOutput']
 
 
@@ -47,26 +51,28 @@ def test_cloud_read_only_mentions():
         assert result.returncode == 0
         assert 'updatedInput' not in json.loads(result.stdout).get('hookSpecificOutput', {})
     result = run("printf '%s' 'dotnet test'; dotnet test")
-    assert rewritten(result) == "printf '%s' 'dotnet test'; xvfb-run --auto-servernum dotnet test --settings .runsettings"
+    assert rewritten(result) == "printf '%s' 'dotnet test'; " + XVFB + ' --settings .runsettings'
 
 
 def test_assignment_mentions_are_data():
     for prefix in ("NOTE='abc dotnet test xyz' ", 'NOTE="run dotnet test" ', "NOTE='dotnet test' "):
         command = prefix + 'dotnet test > result.log # dotnet test'
-        assert rewritten(run(command)) == prefix + 'xvfb-run --auto-servernum dotnet test --settings .runsettings > result.log # dotnet test'
+        assert rewritten(run(command)) == IMPORT + prefix + BARE + ' --settings .runsettings > result.log # dotnet test'
     command = "cat > message <<'EOF'\ndotnet test\nEOF\nNOTE='dotnet test' dotnet test"
-    assert rewritten(run(command)) == command.rsplit(' dotnet test', 1)[0] + ' xvfb-run --auto-servernum dotnet test --settings .runsettings'
+    assert rewritten(run(command)) == command.rsplit("NOTE=", 1)[0] + IMPORT + "NOTE='dotnet test' " + BARE + ' --settings .runsettings'
     captured = 'NOTE="$(printf dotnet)" dotnet test'
-    assert rewritten(run(captured)) == 'NOTE="$(printf dotnet)" xvfb-run --auto-servernum dotnet test --settings .runsettings'
+    assert rewritten(run(captured)) == IMPORT + 'NOTE="$(printf dotnet)" ' + BARE + ' --settings .runsettings'
 
 
 def test_shell_prefixes_do_not_hide_the_test():
-    xvfb = 'xvfb-run --auto-servernum dotnet test --settings .runsettings'
+    # The import goes before the prefix, which stays on the test it was written for.
+    xvfb = BARE + ' --settings .runsettings'
     for prefix in ('time ', 'time { ', 'exec ', 'nohup ', 'env ', 'env CI=1 ', 'time env CI=1 ',
                    'command ', 'sudo ', 'builtin ', '! ', 'nice ', 'nice -n 10 ', 'stdbuf -oL ',
                    'env -i ', 'sudo -u root ', 'sudo -E '):
-        assert rewritten(run(prefix + 'dotnet test --filter X')) == prefix + xvfb + ' --filter X', prefix
-    assert rewritten(run('time { dotnet test --filter X; }')) == 'time { ' + xvfb + ' --filter X; }'
+        assert rewritten(run(prefix + 'dotnet test --filter X')) == IMPORT + prefix + xvfb + ' --filter X', prefix
+    assert rewritten(run('time { dotnet test --filter X; }')) == IMPORT + 'time { ' + xvfb + ' --filter X; }'
+    assert rewritten(run('if dotnet test; then echo ok; fi')) == 'if ' + IMPORT + xvfb + '; then echo ok; fi'
 
 
 def test_prefix_words_elsewhere_are_not_prefixes():
@@ -80,13 +86,13 @@ def main():
     cases = (
         ("cloud bare dotnet test cites Quick Start and names xvfb-run",
          run("dotnet test --settings .runsettings --filter Tests.Logic"),
-         lambda r: rewritten(r) == 'xvfb-run --auto-servernum dotnet test --settings .runsettings --filter Tests.Logic'),
+         lambda r: rewritten(r) == XVFB + ' --settings .runsettings --filter Tests.Logic'),
         ("cloud compound command: the rewrite puts xvfb-run in front of dotnet test, not the whole line",
          run("cd /repo && dotnet test --filter Tests.Logic"),
-         lambda r: rewritten(r) == 'cd /repo && xvfb-run --auto-servernum dotnet test --settings .runsettings --filter Tests.Logic'),
+         lambda r: rewritten(r) == 'cd /repo && ' + XVFB + ' --settings .runsettings --filter Tests.Logic'),
         ("cloud rewrite keeps the caller's own --settings",
          run("dotnet test --settings custom.runsettings --filter Tests.Logic"),
-         lambda r: rewritten(r) == 'xvfb-run --auto-servernum dotnet test --settings custom.runsettings --filter Tests.Logic'),
+         lambda r: rewritten(r) == XVFB + ' --settings custom.runsettings --filter Tests.Logic'),
         ("cloud xvfb-run test is allowed",
          run("xvfb-run --auto-servernum dotnet test --settings .runsettings"),
          lambda r: r.returncode == 0 and r.stdout.strip() == "{}"),
@@ -97,14 +103,14 @@ def main():
         ("non-Bash bare test is allowed", run("dotnet test", tool="PowerShell"),
          lambda r: r.returncode == 0 and r.stdout.strip() == "{}"),
         ("cloud flag 1 counts as cloud (the shared truthy set)", run("dotnet test", flag="1"),
-         lambda r: rewritten(r).startswith("xvfb-run --auto-servernum dotnet test")),
+         lambda r: rewritten(r).startswith(XVFB)),
         ("cloud flag YES counts as cloud (case-insensitive)", run("dotnet test", flag="YES"),
-         lambda r: rewritten(r).startswith("xvfb-run --auto-servernum dotnet test")),
+         lambda r: rewritten(r).startswith(XVFB)),
         ("cloud flag 0 does not count as cloud", run("dotnet test", flag="0"),
          lambda r: r.returncode == 0 and r.stdout.strip() == "{}"),
         ("spawned as its own interpreter, the hook imports and rewrites a cloud bare test",
          run("dotnet test --filter Tests.Logic", spawned=True),
-         lambda r: rewritten(r).startswith("xvfb-run --auto-servernum dotnet test")),
+         lambda r: rewritten(r).startswith(XVFB)),
     )
     for label, result, predicate in cases:
         ok = predicate(result) and "Traceback (most recent call last)" not in result.stderr

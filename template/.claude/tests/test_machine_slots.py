@@ -398,12 +398,11 @@ class MachineSlots(unittest.TestCase):
         held = slots.take(True)
         out = {}
         env = slots.add_wait_tag(slots.add_wait_tag({}, 'job-a'), 'consume-b')
-        with patch.dict(os.environ, env):
-            worker = threading.Thread(target=lambda: out.update(held=slots.take(deadline=time.time() + 30)))
-            worker.start()
-            self._wait_for_tickets(1)
+        worker = threading.Thread(target=lambda: out.update(held=slots.take(deadline=time.time() + 30)))
         try:
-            self.assertEqual(slots.waiting_tags(), {'job-a', 'consume-b'})
+            with patch.dict(os.environ, env):
+                worker.start()
+                self._wait_for_tags({'job-a', 'consume-b'})
         finally:
             slots.release_all(held)
             worker.join(30)
@@ -421,8 +420,7 @@ class MachineSlots(unittest.TestCase):
             with patch.dict(os.environ, {slots.WAIT_TAG_ENV: 'tag-a'}):
                 worker = threading.Thread(target=queued)
                 worker.start()
-                self._wait_for_tickets(1)
-            self.assertEqual(slots.waiting_tags(), {'tag-a'})
+                self._wait_for_tags({'tag-a'})
             slots.release_all(held)
             worker.join(30)
             self.assertIsNotNone(out.get('held'), 'the queued take was served')
@@ -992,6 +990,13 @@ class MachineSlots(unittest.TestCase):
                 return
             time.sleep(.01)
         self.fail('the waiters never queued')
+
+    def _wait_for_tags(self, tags):
+        """On Windows a ticket is visible in the queue before its note is written, so a count of tickets does not show the tags."""
+        until = time.monotonic() + 10
+        while slots.waiting_tags() != tags and time.monotonic() < until:
+            time.sleep(.01)
+        self.assertEqual(slots.waiting_tags(), tags)
 
     def test_waiters_are_served_in_arrival_order_and_a_releaser_cannot_jump_them(self):
         os.environ['HARNESS_MACHINE_SLOTS'] = '1'

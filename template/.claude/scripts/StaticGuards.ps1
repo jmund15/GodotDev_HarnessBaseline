@@ -37,9 +37,7 @@ function Invoke-StaticGuards {
     param([Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Hooks, [Parameter(Mandatory)] [string] $Py,
           [switch] $FullGate)
     $guards = [ordered]@{
-        nullstrip      = 'tres_nullstrip_guard.py'
         tool_cascade   = 'tool_cascade_audit.py'
-        script_strip   = 'tres_script_strip_guard.py'
         gate_coverage  = 'test_suite_gate_coverage_guard.py'
         dup_double     = 'duplicate_test_double_guard.py'
         refcount_free  = 'refcounted_free_guard.py'

@@ -14,9 +14,11 @@ Xvfb daemon without XAUTHORITY management causes auth failures.
 
 This hook rewrites executing bare `dotnet test` segments on cloud to put
 `xvfb-run --auto-servernum` directly before `dotnet test`, adding `--settings .runsettings`
-when that invocation has none. A shell wrapper before it, for example `time`, `sudo`, `env -i`
-or `!`, together with that wrapper's flag arguments, does not hide the test. Quoted mentions,
-non-shell heredoc bodies and `dotnet test` named as another command's argument stay unchanged.
+when that invocation has none, and to import the checkout first (`scripts/engine_import.py`):
+the import goes ahead of the whole command, so its prefixes stay on the test. A shell wrapper
+before it, for example `time`, `sudo`, `env -i` or `!`, together with that wrapper's flag
+arguments, does not hide the test. Quoted mentions, non-shell heredoc bodies and `dotnet test`
+named as another command's argument stay unchanged.
 """
 
 import json
@@ -25,6 +27,10 @@ import sys
 
 from _claude_scope import is_cloud
 from _shell_lex import OPAQUE_WRAPPERS, command_index, lex
+
+IMPORT = 'python3 .claude/scripts/engine_import.py . --require-import --timeout 360 --wait 360 && '
+# Words that must stay ahead of the command list the import joins.
+OPENERS = ('if', 'then', 'else', 'elif', 'do', 'while', 'until', '{')
 
 def main():
     try:
@@ -58,17 +64,20 @@ def main():
         settings = '' if any(w == '--settings' or w.startswith('--settings=') for w in values[head:]) \
             else ' --settings .runsettings'
         start, end = words[head].start, words[head + 1].end
+        first = next(word.start for word in words if word.value not in OPENERS)
         replacements.append((start, end, 'xvfb-run --auto-servernum ' + command[start:end] + settings))
+        replacements.append((first, first, IMPORT))
     if not replacements:
         print('{}')
         sys.exit(0)
     corrected = command
-    for start, end, replacement in reversed(replacements):
+    # From the end, so earlier offsets hold; at one offset the insertion goes in after the replacement.
+    for start, end, replacement in sorted(replacements, key=lambda r: (r[0], r[1]), reverse=True):
         corrected = corrected[:start] + replacement + corrected[end:]
     print(json.dumps({'hookSpecificOutput': {
         'hookEventName': 'PreToolUse',
         'updatedInput': dict(tool_input, command=corrected),
-        'additionalContext': '[cloud-test] Added xvfb-run and any missing .runsettings for the authenticated display (testing §Quick Start).',
+        'additionalContext': '[cloud-test] Added the checkout import, xvfb-run and any missing .runsettings for the authenticated display (testing §Quick Start).',
     }}))
     sys.exit(0)
 

@@ -116,22 +116,17 @@ def process_started(pid):
             pass
         return _linux_start(pid) or 0.0
     import ctypes
-    from ctypes import wintypes
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.OpenProcess.restype = wintypes.HANDLE
-    handle = kernel.OpenProcess(0x1000, False, pid)
+    import _win_processes as win
+    handle = win.open_process(pid)
     if not handle:
-        return 0.0 if ctypes.get_last_error() == 5 else None
+        return 0.0 if ctypes.get_last_error() == 5 else None  # access denied: it lives, its start is unread
     try:
-        code = wintypes.DWORD()
-        if kernel.GetExitCodeProcess(wintypes.HANDLE(handle), ctypes.byref(code)) and code.value != 259:
+        if win.exit_code(handle) is not None:
             return None
-        times = [wintypes.FILETIME() for _ in range(4)]
-        if not kernel.GetProcessTimes(wintypes.HANDLE(handle), *[ctypes.byref(t) for t in times]):
-            return 0.0
-        return ((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime) / 1e7 - 11644473600
+        read = win.times(handle)
+        return read[0] / 1e7 - 11644473600 if read else 0.0
     finally:
-        kernel.CloseHandle(wintypes.HANDLE(handle))
+        win.close(handle)
 
 
 def process_gone(pid, stamp):

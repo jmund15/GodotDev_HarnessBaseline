@@ -2,11 +2,11 @@
 """Shape proof for hooks/tres_script_strip_guard.py: which commits lose a script binding, and which only move it.
 
 A real git repository is built once and copied per case. Each case stages one commit shape against a HEAD
-holding scripted sub-resources, then asks the guard in two modes: the commit judge on the staged index and
-`--range HEAD~1..HEAD` on the commit just made. A shape that removes a `script = ExtResource(...)` line
-without losing a binding must pass in both (extraction to its own file, a move between files, a standalone
-file inlined, a sub-resource deleted, id churn). A strip must be denied in both (the editor resave that keeps
-the section and drops the script line, with or without renamed ids, with an unrelated binding added beside it).
+holding scripted sub-resources, then asks the commit judge about the staged index. A shape that removes a
+`script = ExtResource(...)` line without losing a binding must pass (extraction to its own file, a move between
+files, a standalone file inlined, a sub-resource deleted, id churn). A strip must be denied (the editor resave
+that keeps the section and drops the script line, with or without renamed ids, with an unrelated binding added
+beside it).
 Mode cases cover a separate commit index (`GIT_INDEX_FILE`) and the working-tree scan with `--repair-inplace`.
 
     python3 .claude/tests/test_tres_script_strip_guard_shapes.py
@@ -212,13 +212,6 @@ def judged(repo, git_env=None):
         return guard.judge(repo, git_env)
 
 
-def range_decision(repo, rng="HEAD~1..HEAD"):
-    code, out, err, _ = call(HOOK, "{}", env=ENV, cwd=repo, argv=["--range", rng])
-    if code not in (0, 1) or "Traceback" in err:
-        return "CRASH"
-    return "deny" if code == 1 else "allow"
-
-
 def run_cases(template):
     failures = 0
     for name, expect, changes, _ in CASES:
@@ -227,13 +220,11 @@ def run_cases(template):
         write(repo, changes)
         git(repo, "add", "-A")
         staged = "deny" if judged(repo) else "allow"
-        git(repo, "commit", "-q", "-m", "shape")
-        ranged = range_decision(repo)
         want = "allow" if expect == "allow" else "deny"
-        ok = staged == want and ranged == want
+        ok = staged == want
         failures += 0 if ok else 1
         print("%-4s %-5s %s%s" % ("ok" if ok else "FAIL", expect, name,
-                                  "" if ok else "  [staged=%s range=%s]" % (staged, ranged)))
+                                  "" if ok else "  [staged=%s]" % staged))
     return failures
 
 

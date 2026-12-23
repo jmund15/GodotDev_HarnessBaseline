@@ -511,12 +511,10 @@ case("a brief written after the run start is HELD: nothing runs, exit 1",
 _no_fence = consume(plant_consume("nofence", 'result\nchangedPaths: ["inside.txt"]\n', None)[0], "w1",
                     "--root", QUIET_ROOT)
 _no_fence_spill = os.path.join(TMP, "nofence", "spill")
-case("a brief with no task block still prints the digest, the deliverable, the manifest and a NO TASK BLOCK line, and exits 1",
+case("a brief with no task block still prints the digest, the deliverable and a NO TASK BLOCK line, and exits 1",
      lambda: _no_fence[0] == 1 and "DIGEST" in _no_fence[1] and "NO TASK BLOCK" in _no_fence[1]
      and any(l.startswith("DELIVERABLE ") for l in _no_fence[1].splitlines())
-     and any(l.startswith("MANIFEST ") and "refused" not in l for l in _no_fence[1].splitlines())
-     and read(os.path.join(_no_fence_spill, "w1.md")) is not None
-     and os.path.isfile(os.path.join(_no_fence_spill, "w1.manifest.json")))
+     and read(os.path.join(_no_fence_spill, "w1.md")) is not None)
 case("a brief with no task block runs no check and flags no path as outside a writeSet it does not have",
      lambda: "CHECK " not in _no_fence[1] and "outside-writeSet" not in _no_fence[1]
      and any(l.startswith("CHANGED ") and "inside.txt" in l for l in _no_fence[1].splitlines()))
@@ -659,14 +657,11 @@ _sc_nobrief = cli("consume", _sc_record, "--label", "w1", "--check-timeout", "20
 case("a sidecar -R record with --brief runs its checks: CHECK PASS, exit 0",
      lambda: _sc_pass[0] == 0 and "CHECK 1 PASS" in _sc_pass[1])
 case("a sidecar -R record without --brief prints its facts, names NO TASK BLOCK with --brief and exits 1",
-     lambda: _sc_nobrief[0] == 1 and "DIGEST" in _sc_nobrief[1] and "MANIFEST" in _sc_nobrief[1]
+     lambda: _sc_nobrief[0] == 1 and "DIGEST" in _sc_nobrief[1]
      and any(line.startswith("NO TASK BLOCK") and "--brief" in line and "amendment" in line
              for line in _sc_nobrief[1].splitlines()))
 case("a sidecar deliverable is <label>.md beside its record, from the captured final message",
      lambda: read(os.path.join(_sc_dir, "w1.md")) == "sidecar final")
-case("consume writes <label>.manifest.json for a sidecar source, requested fields from its record",
-     lambda: json.loads(read(os.path.join(_sc_dir, "w1.manifest.json")) or "{}")
-     .get("jobs", [{}])[0].get("requested", {}).get("model") == "proof-model-a")
 open(os.path.join(_sc_dir, "w1.out.json"), "w", encoding="utf-8").write('{"type":"result","result":"sidecar final"}\n')
 _fan_side = cli("consume", _sc_dir, "--label", "w1", "--brief", _sc_brief, "--check-timeout", "20")
 _mv_dir = plant_sidecar("sc_moved", {"check": [PY_OK]})[2]

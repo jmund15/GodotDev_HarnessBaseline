@@ -583,30 +583,6 @@ def floor_refusal(reading, now=None):
             (reading["transport"], name, row["usedPercent"], row["dispatchFloorPercent"], when, minutes))
 
 
-def capacity_fields(reading):
-    """The amount gate's facts: `{status, band, amount, source, unreadable, detail}`.
-
-    `detail` is the floor refusal's evidence or the unreadable meter's own reason; a malformed
-    reading raises so the caller can name that, rather than reading a missing key as empty.
-    """
-    status = reading["status"]
-    source = reading["sourceKind"]
-    quota = reading.get("quota") or {}
-    balance = reading.get("balance") or {}
-    unreadable = 1 if status in UNREADABLE else 0
-    detail = ""
-    if status == "dispatch-floor":
-        detail = floor_refusal(reading)
-    elif unreadable:
-        detail = (reading.get("error") or {}).get("message") or ""
-    amount = balance.get("amount")
-    # One line per read: a provider message that carried a newline would otherwise cut the line
-    # protocol, and the launcher prints this text into one refusal line anyway.
-    detail = " ".join(str(detail).split())
-    return {"status": status, "band": quota.get("dispatchBand") or "", "amount": "" if amount is None else amount,
-            "source": source, "unreadable": unreadable, "detail": detail}
-
-
 def _cache_fallback(cached, kind, now, message=None):
     """The cached reading served where a live probe failed, typed with that failure."""
     fallback = copy.deepcopy(cached)
@@ -914,10 +890,9 @@ def write_capacity_cache(path, data=None):
 
 def _transport_parser():
     ap = ShapeParser(prog="provider_capacity.py", add_help=False)
-    ap.accepts = "<transport> [--fields]"
-    ap.example = "provider_capacity.py anthropic --fields"
+    ap.accepts = "<transport>"
+    ap.example = "provider_capacity.py anthropic"
     ap.add_argument("transport")
-    ap.add_argument("--fields", action="store_true")
     return ap
 
 
@@ -928,14 +903,6 @@ def main(argv):
     except CapacityError as exc:
         print("provider capacity failed: %s" % exc, file=sys.stderr)
         return 2
-    if args.fields:
-        try:
-            row = capacity_fields(value)
-        except (KeyError, AttributeError, TypeError) as exc:
-            print("provider capacity output is malformed: %s" % exc, file=sys.stderr)
-            return 3
-        model_registry.print_launch_facts(row)
-        return 0
     print(json.dumps(value, separators=(",", ":")))
     return 0
 

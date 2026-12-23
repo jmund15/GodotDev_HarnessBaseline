@@ -5,8 +5,10 @@
 2. TOTALITY. Every `// PROVISIONAL(<slug>)` marker staged in a `.cs` file must have a registry entry (documented
    home: `.claude/skills/prototype/SKILL.md` -> `## PROVISIONAL`). The guard sees `.cs` markers only: a scene-only
    provisional surface has no marker to key on, so its registry obligation is author discipline plus the promotion
-   sweep (SKILL.md -> `## Promotion`). Registry presence is read from the commit's own tree (index first, HEAD
-   fallback), so a marker backfill onto an existing slug needs no registry restage.
+   sweep (SKILL.md -> `## Promotion`).
+
+Both checks read the registry from the commit's own tree (index first, HEAD fallback), so a row left in the working
+tree registers nothing, and a marker backfill onto an existing slug needs no registry restage.
 
 Both checks run on every commit and a deny from either blocks it; two denies share one reason. Each is fail-open on
 its own, so a fault in one never silences the other.
@@ -54,7 +56,6 @@ made from any tool. On a `prototype/*` branch it refuses no path and prints a no
 land only there and die at parking (SKILL.md -> ## Extraction).
 """
 import os
-import pathlib
 import re
 import sys
 
@@ -102,19 +103,13 @@ def staged_paths(repo=None):
 
 
 def registered_slugs(repo=None):
-    """Slugs the registry currently ships, i.e. every non-`absorbed` row.
+    """Slugs the commit's registry ships, i.e. every non-`absorbed` row.
 
-    An unreadable or absent registry returns the empty set, which denies every
-    prototype path -- the pre-registry behaviour. That is the safe direction: a
-    missing allowlist must not read as "allow everything".
+    No registry in the commit's tree returns the empty set, which denies every prototype path: a missing allowlist
+    must not read as "allow everything".
     """
-    root = pathlib.Path(repo) if repo else pathlib.Path.cwd()
-    try:
-        text = (root / REGISTRY_PATH).read_text(encoding="utf-8")
-    except Exception:
-        return set()
     slugs = set()
-    for line in text.splitlines():
+    for line in (_registry_text(repo) or "").splitlines():
         match = REGISTRY_ROW.match(line.strip())
         if match and match.group(2) in SHIPPING_STATUSES:
             slugs.add(match.group(1))

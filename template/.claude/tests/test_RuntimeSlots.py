@@ -41,6 +41,7 @@ def main(tmp):
     batch.add("$n = @(Get-RuntimeSlotNames); \"count=$($n.Count) unique=$(@($n | Sort-Object -Unique).Count)\"",
               lambda rc, out, _: check("slot names are distinct", rc == 0 and "count=8 unique=8" in out, f"rc={rc} {out!r}"))
     isolation(tmp, batch)
+    orphan_data(tmp, batch)
     trim = ("$script:LeaseLogCapBytes = 1; $script:LeaseLogKeepRows = 1; $d = Join-Path $env:PROOF_TMP 'trim'; "
             "foreach ($n in 0..2) { Add-LeaseRow -RecordDir $d -Row ([ordered]@{ id = \"r$n\" }) }; "
             "'ROWS=' + ((Get-Content -LiteralPath (Join-Path $d 'leases.jsonl') | ForEach-Object { ($_ | ConvertFrom-Json).id }) -join ',')")
@@ -196,6 +197,86 @@ def isolation(tmp, batch):
         check("the slot record dir sits under the host's temp root",
               rc == 0 and got == os.path.join(tmp, "t", "harness-activity", "runtime-slots").replace("\\", "/"), f"rc={rc} {out!r}")
     batch.add("'R=' + (Get-RuntimeSlotRecordDir)", record_dir, {"TEMP": temp, "TMPDIR": temp})
+
+
+def orphan_data(tmp, batch):
+    """Engine data is removed only when it names its checkouts and none of them is left."""
+    local, checkout = os.path.join(tmp, "data"), os.path.join(tmp, "checkout-live")
+    os.makedirs(checkout)
+    gone = os.path.join(tmp, "checkout-gone")
+    test, agent = (os.path.join(local, "{{PROJECT_NAME}}", tree) for tree in ("test-appdata", "agent-appdata"))
+
+    def plant(tree, name, record):
+        os.makedirs(os.path.join(tree, name, "Godot", "logs"))
+        if record is not None:
+            with open(os.path.join(tree, name, "harness_checkouts.txt"), "w", encoding="utf-8", newline="\n") as f:
+                f.write(record)
+
+    plant(test, "bare", gone + "\n")
+    plant(test, "bare-tag", gone + "\n" + gone + "-too\n")
+    plant(agent, "wt-gone", gone + "\n")
+    plant(agent, "one-live", gone + "\n" + checkout + "\n")
+    plant(test, "unrecorded", None)
+    plant(test, "blank", "\n")
+    plant(test, "not-a-path", "checkout-gone\n")
+    plant(test, "unreadable", None)
+    os.makedirs(os.path.join(test, "unreadable", "harness_checkouts.txt"))
+
+    def verify(rc, out, err):
+        left = sorted(os.listdir(test)) + sorted(os.listdir(agent))
+        check("a data folder whose recorded checkouts are all gone is removed, a tagged one and an agent one too",
+              rc == 0 and not {"bare", "bare-tag", "wt-gone"} & set(left), f"rc={rc} left={left} {out!r} {err[-300:]!r}")
+        check("a folder with one recorded checkout left stays", "one-live" in left, f"left={left}")
+        listed = sorted(os.path.basename(l[2:]) for l in out.splitlines() if l.startswith("U="))
+        want = ["blank", "not-a-path", "unreadable", "unrecorded"]
+        check("a folder with no record, a blank one, a relative one or an unreadable one stays and is listed",
+              set(want) <= set(left) and listed == want, f"left={left} listed={listed}")
+        check("the removed folders are reported", out.count("R=") == 3, f"{out!r}")
+    batch.add("$r = Remove-OrphanEngineData -Platform windows; $r.Removed | ForEach-Object { 'R=' + $_ }; "
+              "$r.Unrecorded | ForEach-Object { 'U=' + $_ }", verify, {"LOCALAPPDATA": local})
+
+    once = os.path.join(tmp, "once")
+    os.makedirs(once)
+
+    def recorded(rc, out, err):
+        try:
+            with open(os.path.join(once, "harness_checkouts.txt"), encoding="utf-8-sig") as f:
+                lines = f.read().splitlines()
+        except OSError as error:
+            lines = [str(error)]
+        check("a data folder records a checkout once, however often it runs",
+              rc == 0 and len(lines) == 1 and os.path.samefile(lines[0], checkout), f"rc={rc} {lines} {err[-300:]!r}")
+    batch.add("foreach ($i in 1..2) { Add-DataCheckout -DataDir '%s' -Repo '%s' }" % (once, checkout), recorded)
+    gate_prune(tmp, batch)
+
+
+def gate_prune(tmp, batch):
+    """The gate's own prune block, cut from the shipped script, reports the two counts and lists what it left."""
+    local, run_dir = os.path.join(tmp, "gate-data"), os.path.join(tmp, "gate-run")
+    tree = os.path.join(local, "{{PROJECT_NAME}}", "test-appdata")
+    os.makedirs(run_dir)
+    for name, record in (("gone", os.path.join(tmp, "checkout-gone")), ("unrecorded", None)):
+        os.makedirs(os.path.join(tree, name))
+        if record:
+            with open(os.path.join(tree, name, "harness_checkouts.txt"), "w", encoding="utf-8") as f:
+                f.write(record + "\n")
+    gate = os.path.join(REPO, ".claude", "scripts", "regression_gate.ps1")
+    body = ("function Emit { param($t) $t }; $script:RunDir = '%s'; "
+            "$ast = [System.Management.Automation.Language.Parser]::ParseFile('%s', [ref]$null, [ref]$null); "
+            "$t = @($ast.FindAll({ param($x) $x -is [System.Management.Automation.Language.TryStatementAst] -and "
+            "$x.Body.Extent.Text -match 'Remove-OrphanEngineData' }, $true) | Sort-Object { $_.Extent.Text.Length }); "
+            "if ($t.Count) { . ([scriptblock]::Create($t[0].Extent.Text)) }") % (run_dir, gate)
+
+    def verify(rc, out, err):
+        try:
+            with open(os.path.join(run_dir, "unrecorded_engine_data.txt"), encoding="utf-8-sig") as f:
+                listed = [os.path.basename(line) for line in f.read().splitlines() if line]
+        except OSError as error:
+            listed = [str(error)]
+        check("the gate prunes, reports both counts and lists the unrecorded folders in its run dir",
+              rc == 0 and "PRUNE removed=1 unrecorded=1" in out and listed == ["unrecorded"]
+              and sorted(os.listdir(tree)) == ["unrecorded"], f"rc={rc} {out!r} listed={listed} {err[-300:]!r}")
+    batch.add(body, verify, {"LOCALAPPDATA": local})
 
 
 def no_machine_lane(tmp):

@@ -8,7 +8,7 @@ Create a {{PROJECT_NAME}} PR (or update the branch's existing one) with enforced
 
 **Prerequisite:** Branch is pushed to origin (run `/commit_push` or `/clean_push` first).
 
-Read the paired repos from `adaptation.json` `paired_repos` and each one's rule file from `paired_repo_rules`. A paired repo's PR must merge first, and its rule file names the pairing procedure: detect the pointer change after Step 1, create or find the paired PR before Step 3-Create, update it after Step 3, and cross-reference both bodies.
+Read the paired repos from `adaptation.json` `paired_repos` and each one's rule file from `paired_repo_rules`. A paired repo's PR must merge first, and its rule file leads to the pairing procedure: detect the pointer change after Step 1, create or find the paired PR before Step 3-Create, update it after Step 3, and cross-reference both bodies.
 
 ## Arguments
 - `$ARGUMENTS` — Optional PR title override. If omitted, derives from commit history.

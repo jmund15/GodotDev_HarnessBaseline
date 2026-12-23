@@ -20,7 +20,7 @@ import _hook_call  # noqa: E402
 import _hook_state  # noqa: E402
 
 HOOK = os.path.join(HERE, "..", "hooks", "correction_record_guard.py")
-DISPATCH = os.path.join(HERE, "..", "hooks", "pre_bash_dispatch.py")
+DISPATCH = os.path.join(HERE, "..", "hooks", "pre_bash.py")
 MARKER = os.path.join(HERE, "..", "hooks", "skill_load_marker.py")
 RECORD = ("python3 .claude/tools/autolearn_outcomes.py record --date 2026-11-25 --session s --target t "
           "--signal g --recommended apply --outcome recorded --reason r")

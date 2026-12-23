@@ -18,7 +18,7 @@
 .INVARIANTS PRESERVED FROM THE COMMAND FILE
   - Engine MISMATCH stops before the suites (a version disagreement is
     indistinguishable from a real regression and costs a full ~8min run).
-  - Static guards 1b-1h run before the build; any exit 1 blocks.
+  - Static guards run before the build; any exit 1 blocks.
   - The headless import runs after the build and before Sanity, and finishes
     before any suite starts: a suite on a stale import cache fails on resources
     that cannot load. A red Sanity ends the gate before the pool.
@@ -521,28 +521,19 @@ function Format-Short { param([string] $S) if ($S -and $S.Length -ge 10) { $S.Su
 # Engine probe — defined EARLY because the REUSE block (gate entry) calls it; the probe call
 # with its hard-stops lives at engine preflight. The toolchain is not in the tree digest
 # (.runsettings/GODOT_BIN is gitignored), so a reused verdict must vouch for the machine too.
-function Format-Ver {
-    param([string] $V)
-    if (-not $V) { return $null }
-    $p = $V.Split('.'); '{0}.{1}.{2}' -f $p[0], $p[1], $(if ($p.Count -ge 3) { $p[2] } else { '0' })
-}
 function Get-EngineProbe {
-    $csproj  = Join-Path $repo '{{PROJECT_NAME}}.csproj'
     $runset  = Join-Path $repo '.runsettings'
-    $sdk = $null; $engine = $null; $godotBin = $null
-    if (Test-Path $csproj) {
-        $m = [regex]::Match((Get-Content $csproj -Raw), 'Godot\.NET\.Sdk/([0-9][0-9.]*)')
-        if ($m.Success) { $sdk = $m.Groups[1].Value }
-    }
+    $godotBin = $null
     if (Test-Path $runset) {
         $m = [regex]::Match((Get-Content $runset -Raw), '<GODOT_BIN>(.*?)</GODOT_BIN>')
         if ($m.Success) { $godotBin = $m.Groups[1].Value.Trim() }
     }
-    if ($godotBin -and (Test-Path $godotBin)) {
-        $verOut = (& $godotBin --version 2>$null | Select-Object -First 1)
-        if ($verOut) { $engine = ($verOut -replace '\.(stable|beta|rc|dev).*$', '').Trim() }
-    }
-    @{ sdk = $sdk; engine = $engine; godotBin = $godotBin; ok = ($sdk -and $engine -and ((Format-Ver $sdk) -eq (Format-Ver $engine))) }
+    # engine_userdata.py owns "is this the pinned version" and prints both versions for the verdict lines.
+    $said = (& python3 (Join-Path $PSScriptRoot 'engine_userdata.py') --repo $repo --engine "$godotBin" 2>&1) -join "`n"
+    $accepted = $LASTEXITCODE -eq 0
+    $m = [regex]::Match($said, 'engine_userdata: pin=(\S*) engine=(\S*)')
+    $sdk = $m.Groups[1].Value; $engine = $m.Groups[2].Value
+    @{ sdk = $sdk; engine = $engine; godotBin = $godotBin; ok = [bool]($accepted -and $sdk -and $engine) }
 }
 # Test-DigestMatch and Get-TreeDigest come from the digest module: the REUSE decision is the one place here whose wrong
 # answer is a false green, so the tree comparison has one implementation and a test (.claude/tests/test_gate_tree_digest.ps1).
@@ -889,8 +880,9 @@ function Assert-TreeStable {
     # digest, so the gate cannot trip itself — and a peer session's memory/plan writes
     # (design drives) are not under test either.
     param([string] $Phase)
-    $now = Get-TreeDigest -Repo $repo
-    if (Test-DigestMatch $now.digest $script:RunTree.digest) {
+    $tree = Compare-RunTree -Repo $repo -Start $script:RunTree
+    $now = $tree.Now
+    if (-not $tree.Changed) {
         if ($now.head -ne $script:RunTree.head) {
             # Equal content under a moved HEAD: a peer committed bytes already on disk or
             # digest-excluded paths, so nothing tested changed. Write-Host, NOT Emit: this path
@@ -904,12 +896,7 @@ function Assert-TreeStable {
     }
     # Name the delta: an INVALID that doesn't say WHICH path moved forces post-hoc
     # archaeology against a transient state that may already be gone.
-    $delta = @()
-    try {
-        $startE = @($script:RunTree.entries); $nowE = @($now.entries)
-        $delta = @(Compare-Object -ReferenceObject $startE -DifferenceObject $nowE |
-                   ForEach-Object { "$(if ($_.SideIndicator -eq '=>') { 'NOW ' } else { 'WAS ' })$($_.InputObject)" })
-    } catch { $delta = @("(entry diff unavailable: $($_.Exception.Message))") }
+    $delta = @($tree.Delta)
     Emit "TREE_CHANGED=1 phase=$Phase delta=$($delta.Count)"
     foreach ($d in @($delta | Select-Object -First 20)) { Emit "TREE_DELTA $d" }
     Add-Detail ("## Tree changed mid-run ($Phase)`n`nThe working tree's digest differs from the run-start digest. A concurrent session's edit (or your own edit under test) invalidates every result after the change — later batches would fail with compile errors that present as test failures. Results are INVALID, not a regression. Re-run when the tree is stable.`n`nChanged entries:`n" + (($delta | Select-Object -First 50) -join "`n"))
@@ -1167,7 +1154,7 @@ Enter-Stage 'preflight'
 $py = Get-PythonCommand
 if (-not $py) {
     Emit 'PREFLIGHT=BLOCKED reason=no-python-interpreter'
-    Add-Detail 'None of python3/python/py resolved on PATH; the 1b-1h static guards cannot run.'
+    Add-Detail 'None of python3/python/py resolved on PATH; the static guards cannot run.'
     Complete-Gate 'BLOCKED' 4
 }
 
@@ -1445,13 +1432,11 @@ foreach ($line in $guardRun.Details) { Add-Detail $line }
 Emit "GUARDS $($guardRun.Results -join ' ')"
 if ($guardRun.Unavailable) { Complete-Gate 'INVALID' 2 }
 if ($guardRun.Blocked.Count -gt 0) {
-    Add-Detail "Each guard prints its own remediation above. Treat a guard red exactly like a build failure — these catch green-build/runtime-throw shapes (null-stripped value Exports, stripped script bindings, missing [Tool], un-gated suites) that no test can catch."
+    Add-Detail "Each guard prints its own remediation above. Treat a guard red exactly like a build failure — these catch green-build/runtime-throw shapes (missing [Tool], un-gated suites) that no test can catch."
     Complete-Gate 'BLOCKED' 4
 }
 
 # ---------------------------------------------------------------- build
-# Warnings stay IN $buildOut (no -consoleLoggerParameters:ErrorsOnly) so the DOCS check below can
-# read them. Costs nothing visible: $buildOut is a captured variable, printed only on build failure.
 Enter-Stage 'build'
 Assert-NoEditor -Phase 'build'
 # Computed at run start, before the build — this is the tree the verdict is readable against.
@@ -1473,35 +1458,29 @@ if ($script:HeldLease) {
 }
 
 # ---------------------------------------------------------------- doc comments (DOCS)
-# XML-doc defects ship in a green build: the compiler reports them, ErrorsOnly used to discard the
-# message. Measured 2026-08-12 before this check existed: 173 defects across 116 files, including 56
-# [ExportGroup]-orphaned summaries — each one an Inspector tooltip the author wrote and the designer
-# never saw. Codes match {{PROJECT_NAME}}.csproj's own stated worklist. Scope is whatever this build
-# compiled, which is the newly-changed code a commit-time gate should police; sweep the whole tree
-# on demand with .claude/scripts/doc_warning_check.sh. Doctrine: rules/csharp_patterns.md.
+# XML-doc defects ship in a green build: the compiler reports them and nothing fails. doc_defects.py owns which codes
+# are defects and reads them from the diagnostics file the compile wrote, so a build that was up to date still answers.
+# On demand: .claude/scripts/doc_warning_check.sh. Doctrine: rules/csharp_patterns.md.
 Enter-Stage 'docs'
-$docCodes = 'CS1587|CS1574|CS1734|CS1570|CS1572|CS1711|CS0419'
-$docHits = @(($buildOut | Out-String) -split "`r?`n" |
-    Select-String -Pattern "\((\d+),(\d+)\): warning ($docCodes)" |
-    ForEach-Object { ($_.Line -replace '^\s*\d+>', '' -replace '\s*\[[^\]]*\]\s*$', '').Trim() } |
-    Where-Object { $_ -notmatch 'examples_dd3d|debug_draw_3d' } |
-    Sort-Object -Unique)
-
-if ($docHits.Count -gt 0) {
-    Emit "DOCS=FAIL n=$($docHits.Count)"
+$docOut = @(& python3 (Join-Path $PSScriptRoot 'doc_defects.py') $repo)
+$docExit = $LASTEXITCODE
+if ($docExit -eq 1) {
+    Emit $docOut[0]
     Add-Detail "## Doc-comment defects`n"
     Add-Detail 'A `///` that names code which does not resolve, or sits where the compiler drops it.'
     Add-Detail 'CS1587 on an `[Export]` = a silently-missing Godot Inspector tooltip.'
     Add-Detail "`n``````"
-    Add-Detail (($docHits | Select-Object -First 40) -join "`n")
+    Add-Detail ((@($docOut | Select-Object -Skip 1 | Where-Object { $_ -notlike 'FAILED_TEST=*' }) | Select-Object -First 40) -join "`n")
     Add-Detail '``````'
-    Add-Detail 'Rule: `.claude/rules/csharp_patterns.md` §Core Conventions. Full-tree sweep: `.claude/scripts/doc_warning_check.sh`.'
-    $script:DocDefects = @($docHits | ForEach-Object {
-        if ($_ -match '^(?<file>.+?)\(\d+,\d+\): warning (?<code>\w+)') {
-            'DocComment:' + ([System.IO.Path]::GetRelativePath($repo, $Matches.file) -replace '\\', '/') + ':' + $Matches.code
-        }
-    } | Select-Object -Unique)
-} else { Emit 'DOCS=OK' }
+    Add-Detail 'Rule: `.claude/rules/csharp_patterns.md` §Core Conventions. On demand: `.claude/scripts/doc_warning_check.sh`.'
+    $script:DocDefects = @($docOut | Where-Object { $_ -like 'FAILED_TEST=*' } | ForEach-Object { $_.Substring('FAILED_TEST='.Length) })
+} elseif ($docExit -eq 0) {
+    Emit 'DOCS=OK'
+} else {
+    Emit "$($docOut -join ' ')"
+    Add-Detail "## Doc comments unread`n`n$($docOut -join "`n")"
+    Complete-Gate 'BLOCKED' 4
+}
 
 $commentRoute = Get-CommentOnlyRoute -Repo $repo -Tree $script:RunTree -LedgerDir $ledgerDir -GateIdentity $script:GateIdentity
 Exit-IfStaticRoute -Route $commentRoute
@@ -1523,14 +1502,19 @@ if ($true) {
     }
     $importLog = Join-Path $repo 'logs\tool_import_gate.log'
     New-Item -ItemType Directory -Force -Path (Split-Path $importLog) | Out-Null
-    # $godotBin was resolved and existence-checked during engine preflight; an
-    # empty path here would yield a vacuous PASS, so preflight already blocked.
-    Set-AgentEngineUserData -Repo $repo
-    & $godotBin --headless --import --path $repo *> $importLog
+    # --force: the cast scan below reads this run's own import log. The gate has built, so the importer does not.
+    $editorOk = @(if ($IgnoreEditor) { '--ignore-editor' })
+    $callerEngine = $env:GODOT_BIN
+    $env:GODOT_BIN = $godotBin
+    $import = & python3 (Join-Path $PSScriptRoot 'engine_import.py') $repo --log $importLog `
+        --force --no-build --require-import --timeout 360 --wait 360 @editorOk
     $importCode = $LASTEXITCODE
+    $env:GODOT_BIN = $callerEngine
     if ($importCode -ne 0) {
-        Emit "IMPORT_GATE=FAIL exit=$importCode"
-        Add-Detail "## Import failure`n`nThe headless ``--import`` exited $importCode. Full log: $importLog"
+        $fail = if ("$import" -match ' exit=(-?\d+)') { "exit=$($Matches[1])" }
+                elseif ("$import" -match '^IMPORT=(\w+)') { "status=$($Matches[1])" } else { 'status=UNKNOWN' }
+        Emit "IMPORT_GATE=FAIL $fail"
+        Add-Detail "## Import failure`n`n$import`n`nFull log: $importLog"
         Complete-Gate 'BLOCKED' 4
     }
     $cast = @(Select-String -Path $importLog -Pattern 'InvalidCastException|Unable to cast object of type' -ErrorAction SilentlyContinue)
@@ -1553,6 +1537,13 @@ if ($true) {
 $runsParent = Join-Path $repo 'TestResults\runs'
 $script:RunDir = New-RunDir -RunsRoot $runsParent -RunId "gate-$runId"
 Remove-OldRunDirs -RunsRoot $runsParent
+# Engine data of removed checkouts, beside the run dirs' retention. It never fails a gate.
+try {
+    $pruned = Remove-OrphanEngineData
+    $unrecordedList = Join-Path $script:RunDir 'unrecorded_engine_data.txt'
+    Set-Content -LiteralPath $unrecordedList -Value @($pruned.Unrecorded) -Encoding utf8
+    Emit "PRUNE removed=$(@($pruned.Removed).Count) unrecorded=$(@($pruned.Unrecorded).Count)"
+} catch { Emit "PRUNE error=$($_.Exception.Message)" }
 Emit "TRX_DIR=$script:RunDir"
 
 # fqn -> first message line, from `FAILED_MSG=<fqn> :: <message>` lines (-Text) or the pool's `<fqn> :: <message>`
@@ -1715,16 +1706,14 @@ function Assert-UnitsAdmitted {
     }
 }
 
-# Runs units as this gate's held children in one pool under its run dir; results land in $script:PoolResults. The
-# pool's -OnPoll is the mid-run editor check (every 5 s): a hit ends the pool, which kills every child, before the gate
-# hands off. Afterwards the run dir is reaped of any orphaned Godot and every child's admission is checked.
+# Runs units as this gate's held children in one pool under its run dir (RunPool.ps1 Invoke-HeldPool); results land in
+# $script:PoolResults. An editor that appears mid-pool ends the gate. Every child's admission is checked.
 $script:PoolResults = @()
 # Every LOCKED child of every pool this run: each carries its wrapper's `lock=` family, which the BUSY verdict names.
 $script:LockedChildren = [System.Collections.Generic.List[object]]::new()
 # The lock wait each held child spends before LOCK_TIMEOUT: 300 s. A starved wave costs the window, and a BUSY verdict
 # re-derives the missing units from prior greens, so a wait past this buys one retry nothing (gate-speed plan §8 A1).
 $script:GateChildLockWaitMs = 300000
-$script:EditorPollSw = [System.Diagnostics.Stopwatch]::StartNew()
 function Invoke-GatePool {
     param([object[]] $Units, [string] $Phase, [switch] $RecompilePass)
     $gpRunDir = $script:RunDir
@@ -1732,31 +1721,17 @@ function Invoke-GatePool {
     $w = Get-RunPoolWidth
     $width = [math]::Min([math]::Max(1, $w.Count), $Units.Count)
     Emit "POOL phase=$Phase units=$($Units.Count) width=$width slots=$($w.Count) source=$($w.Source)$(if ($gpRecompile) { ' recompilePass=1' })"
-    $results = @()
-    try {
-        $results = Invoke-RunPool -Units $Units -ResultsRoot $gpRunDir -LockWaitMs $script:GateChildLockWaitMs `
-            -Launch { param($u) Start-SuiteChild -Unit $u -ResultsRoot $gpRunDir -Held -RecompilePass:$gpRecompile } `
-            -OnPoll {
-                if ($script:EditorPollSw.ElapsedMilliseconds -lt 5000) { return }
-                $script:EditorPollSw.Restart()
-                if (Test-EditorAppeared) { throw 'GATE_EDITOR_APPEARED' }
-            }
-    } catch {
-        if ($_.Exception.Message -ne 'GATE_EDITOR_APPEARED') { throw }
-        Invoke-RunDirReap -Site "pool:$Phase"
-        Complete-EditorAppeared -Phase "pool:$Phase"
-    }
-    Invoke-RunDirReap -Site "pool:$Phase"
+    $pool = Invoke-HeldPool -Units $Units -ResultsRoot $gpRunDir -LockWaitMs $script:GateChildLockWaitMs `
+        -RecompilePass:$gpRecompile -EditorAppeared { Test-EditorAppeared }
+    Emit "REAP site=pool:$Phase killed=$(@($pool.Reaped).Count) scope=run-dir"
+    foreach ($o in @($pool.Reaped)) { Emit ("  kill  {0} {1} run-dir" -f $o.ProcessId, ([string] $o.Name -replace '\.exe$', '')) }
+    if ($pool.EditorAppeared) { Complete-EditorAppeared -Phase "pool:$Phase" }
+    $results = @($pool.Results)
     $script:PoolResults = @($results)
     foreach ($x in @($results | Where-Object { $_.status -eq 'LOCKED' })) { $script:LockedChildren.Add($x) }
     Assert-UnitsAdmitted -Results $script:PoolResults
 }
 
-# The recompile pass completed when Sanity reached test execution. Its reds do not matter here.
-function Test-RecompileEvidence {
-    param($R)
-    (-not $R.silentSkip) -and (($R.passed + $R.failed) -gt 0)
-}
 $script:Recompiled = $false
 function Set-GateRecompiled {
     if ($script:Recompiled) { return }

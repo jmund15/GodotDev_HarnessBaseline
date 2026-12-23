@@ -39,7 +39,7 @@ HELD site=enter acquired=1 waitMs=31 abandoned=0 reaped=0
 REAP site=preflight killed=0 scope=orphans-only
 PEERS site=preflight crossCheckoutGates=1 action=proceed   (another checkout's gate — this run proceeds; its runtime suites may wait)
 ENGINE=OK ver=4.8.0
-GUARDS nullstrip=OK tool_cascade=OK script_strip=OK trail_seam=OK gate_coverage=OK dup_double=OK refcount_free=OK
+GUARDS tool_cascade=OK trail_seam=OK gate_coverage=OK dup_double=OK refcount_free=OK
 BUILD=OK
 DOCS=OK
 IMPORT_GATE=PASS

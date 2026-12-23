@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Proof for `model_registry.py launch-fields` (the launcher's one registry read) and `price-window --fields`.
+"""Proof for `model_registry.launch_facts` (the launcher's one registry read) and `plan_login_facts`.
 
-The launcher's gates share this one read. The cases plant a
-registry where the branch matters (an unavailable row, a plan that does not pay, an avoided rung, an
-unreadable client-window input) and call the function in process; one case sources the CLI block in
-bash, because a quoting or line-ending defect is exactly what a sourced block would break on.
+The launcher's gates share this one read. The cases plant a registry where the branch matters (an
+unavailable row, a plan that does not pay, an avoided rung, an unreadable client-window input) and
+call the function in process.
 
 Run: python3 .claude/tests/test_model_registry_launch_fields.py
 """
@@ -14,15 +13,10 @@ import importlib.util
 import io
 import json
 import os
-import re
-import shlex
-import subprocess
 import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-from _sidecar_launch import bash_exe  # noqa: E402  (Git Bash, never WSL's, which cannot open a Win32 path)
 MOD = os.path.join(HERE, "..", "tools", "model_registry.py")
 spec = importlib.util.spec_from_file_location("mrl", MOD)
 mr = importlib.util.module_from_spec(spec)
@@ -49,16 +43,6 @@ def registry(data):
             os.environ.pop(mr.ENV_OVERRIDE, None)
         else:
             os.environ[mr.ENV_OVERRIDE] = old
-
-
-def facts_of(block):
-    """The `NAME='value'` assignments a launcher fact read prints, unquoted."""
-    pairs = {}
-    for line in block.splitlines():
-        name, _, quoted = line.partition("=")
-        if name:
-            pairs[name] = shlex.split(quoted)[0] if quoted else ""
-    return pairs
 
 
 def cli(argv, data):
@@ -117,25 +101,12 @@ def main():
         served = mr.launch_facts(row["alias"])
     cases.append(("a row's upstream id travels as the served id",
                   served["SC_UPSTREAM"] == "served-id-from-the-row"))
-    # A machine value's own bytes are the fact: the writer must not rewrite a path's spaces, or the
-    # launcher tests a path nobody installed. The block is the transport, so the round trip is asserted
-    # on it.
+    # A machine value's own bytes are the fact: a rewritten path names something nobody installed.
     spaced = copy.deepcopy(live)
     next(m for m in spaced["models"] if m["id"] == row["id"])["upstreamId"] = "served  id"
-    code, block = cli(["launch-fields", "luna"], spaced)
-    cases.append(("a machine value with two spaces round-trips exactly",
-                  code == 0 and facts_of(block)["SC_UPSTREAM"] == "served  id"))
-    # Display text is normalised at its producer (the reason case below); a machine value that still
-    # carries a newline is that producer's defect, and the writer refuses rather than rewrites it.
-    broken_value = copy.deepcopy(live)
-    next(m for m in broken_value["models"] if m["id"] == row["id"])["upstreamId"] = "served\nid"
-    try:
-        cli(["launch-fields", "luna"], broken_value)
-        refused_newline = ""
-    except mr.RegistryError as exc:
-        refused_newline = str(exc)
-    cases.append(("a machine value carrying a newline is refused, not rewritten",
-                  "SC_UPSTREAM" in refused_newline))
+    with registry(spaced):
+        cases.append(("a machine value keeps its own spaces",
+                      mr.launch_facts("luna")["SC_UPSTREAM"] == "served  id"))
     proxied = next(m for m in live["models"] if m["transport"] == "opencode")
     cases.append(("the route's base URL travels, and a route without one reads empty",
                   mr.launch_facts(proxied["alias"])["SC_BASE_URL"] == mr.transport_meta("opencode")["baseUrl"]
@@ -209,7 +180,7 @@ def main():
         zero_override = mr.launch_facts("sonnet", client="anthropic")
     cases.append(("a 0 compact point refuses like any non-positive integer",
                   "positive integer" in zero_override["SC_AC_ERROR"] and zero_override["SC_CONTEXT_TOKENS"] == ""))
-    # One parse for the two env caps: `anthropic-window` is the same client window `launch-fields` reports,
+    # One parse for the two env caps: `anthropic-window` is the same client window `launch_facts` reports,
     # so a cap of 0 (unset) must read the same on both. The row carries a compact point, where the cap is read.
     capped = copy.deepcopy(live)
     next(m for m in capped["models"] if m.get("alias") == "sonnet")["limits"] = {
@@ -222,50 +193,12 @@ def main():
                   and from_launch["SC_AC_AUTO_COMPACT_WINDOW"]
                   == (json.loads(blob).get("autoCompactWindow") or "")))
 
-    # The CLI block is a shell script: quoting and line endings hold, and a space/quote/backslash
-    # reason survives the source unchanged.
-    code, block = cli(["launch-fields", "luna"], unavailable)
-    path = registry_file({}, name="facts.sh")
-    with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(block)
-    sourced = subprocess.run([bash_exe(), "-c", '. "$1"; printf "%s|%s" "$SC_MODEL" "$SC_TRANSPORT_REASON"', "_", path],
-                             capture_output=True, text=True, encoding="utf-8", errors="replace")
-    cases.append(("the CLI block sources cleanly and keeps a quoted reason intact",
-                  code == 0 and sourced.stdout == row["id"] + "|" + REASON))
-
-    # One assignment per line is the sourcing protocol: a value that carried a newline would otherwise print a
-    # continuation line that does not begin NAME=, which `sc_source_facts` refuses as a malformed block.
+    # A launcher shows the reason on one line.
     multiline = copy.deepcopy(unavailable)
     next(m for m in multiline["models"] if m.get("alias") == "luna")["status"]["reason"] = "line one\nline two"
-    code, block = cli(["launch-fields", "luna"], multiline)
-    stray = [line for line in block.splitlines() if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", line)]
-    reason_line = [line for line in block.splitlines() if line.startswith("SC_TRANSPORT_REASON=")]
-    cases.append(("a multi-line value prints on one line, collapsed",
-                  code == 0 and not stray and len(reason_line) == 1
-                  and reason_line[0].split("=", 1)[1].strip("'") == "line one line two"))
-
-    # A refused argument exits 2 and names the shape it accepts and one call that works.
-    err = io.StringIO()
-    try:
-        with contextlib.redirect_stderr(err):
-            mr.main(["launch-fields", "sonnet", "--client", "codex"])
-        refused = None
-    except SystemExit as stop:
-        refused = stop.code
-    cases.append(("a bad launch-fields argument refuses with its accepted shape and an example",
-                  refused == 2 and "example: model_registry.py launch-fields" in err.getvalue()))
-
-    # price-window --fields: the gate's six fields, as the launcher's fact assignments, agree with the JSON
-    # form of the same read.
-    code, block = cli(["price-window", "luna", "--fields"], live)
-    code_json, blob = cli(["price-window", "luna"], live)
-    info = json.loads(blob)
-    fields = facts_of(block)
-    cases.append(("price-window --fields prints the gate's six fields as the same values",
-                  code == 0 and set(fields) == {"window", "multiplier", "changes", "hhmm", "policy", "out_rate"}
-                  and fields["window"] == info["window"] and fields["multiplier"] == str(info["multiplier"])
-                  and fields["policy"] == info["peakPolicy"]
-                  and fields["out_rate"] == str((info.get("rates") or {}).get("outputPer1M", ""))))
+    with registry(multiline):
+        cases.append(("a multi-line reason is collapsed to one line",
+                      mr.launch_facts("luna")["SC_TRANSPORT_REASON"] == "line one line two"))
 
     failed = [name for name, ok in cases if not ok]
     for name, ok in cases:

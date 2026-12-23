@@ -414,12 +414,13 @@ def failed_tests_on_stdout(tmp):
         "$suiteResults['Logic'] = @{ r = [pscustomobject]@{ failedTests = @('P.Tests.Logic.Math.Add_Fails') } }",
         "$suiteResults['Sanity'] = @{ r = [pscustomobject]@{ failedTests = $null } }",
         "$script:ReusedFailedTests = @('P.Tests.Integration.Reused.Still_Fails')",
+        "$script:DocDefects = @('DocComment:A/B.cs:CS1734')",
         "$script:RunTree = Get-TreeDigest -Repo $repo",
         "Complete-Gate 'FAIL' 1"))
     rc, out, err = run_driver(tmp, "fts.ps1", driver_text(repo, body))
     ids = sorted(ln.split("=", 1)[1].strip() for ln in out.splitlines() if ln.startswith("FAILED_TEST="))
     check("F1 stdout lists a Logic suite's failed test and a reused run's, as the ledger does",
-          rc == 1 and ids == ["P.Tests.Integration.Reused.Still_Fails", "P.Tests.Logic.Math.Add_Fails"],
+          rc == 1 and ids == ["DocComment:A/B.cs:CS1734", "P.Tests.Integration.Reused.Still_Fails", "P.Tests.Logic.Math.Add_Fails"],
           f"rc={rc} ids={ids} {out!r} {err!r}")
     repo = os.path.join(tmp, "fts_pass")
     make_repo(repo)

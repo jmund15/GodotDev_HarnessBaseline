@@ -5,7 +5,9 @@
   run-dir layout they write: `TestResults/runs/<runId>/`, one dir per gate or standalone batcher run.
 
 .OWNS
-  The layout functions New-RunDir and Remove-OldRunDirs. The owner that mints a runId (the gate: `gate-<runId>`,
+  The layout functions New-RunDir and Remove-OldRunDirs. The held-run steps the gate and the batcher share
+  (Test-RecompileEvidence, Invoke-HeldPool, Compare-RunTree): they return facts and neither print nor exit.
+  The owner that mints a runId (the gate: `gate-<runId>`,
   the standalone batcher: `verify-<timestamp>`) creates its dir, passes it as every child's `-ResultsRoot`, and
   runs retention. Retention keeps the newest $Keep dirs per owner kind, so the newest gate's per-test profile and
   the previous gate's failures stay comparable.
@@ -272,4 +274,66 @@ function Invoke-RunPool {
         foreach ($c in $running) { Stop-PoolChild -Process $c.Proc }
     }
     return , $results.ToArray()
+}
+
+# ------------------------------------------------------------------ held run
+# The recompile pass completed when its child reached test execution. Its reds do not matter here.
+function Test-RecompileEvidence {
+    param($R)
+    (-not $R.silentSkip) -and (($R.passed + $R.failed) -gt 0)
+}
+
+$script:EditorPollSw = [System.Diagnostics.Stopwatch]::StartNew()
+# One pool of held children under $ResultsRoot, for a caller that holds its checkout (RuntimeSlots.ps1
+# Enter-HeldCheckout). -EditorAppeared answers whether an editor owns the checkout now; it is asked every 5 s, and a yes
+# ends the pool, which kills every child. After the pool, a Godot that still names the run dir is reaped. Returns
+# Results, EditorAppeared, Reaped (the processes stopped) and Faults (children that did not run as admitted).
+function Invoke-HeldPool {
+    param([Parameter(Mandatory)] [object[]] $Units, [Parameter(Mandatory)] [string] $ResultsRoot,
+          [Parameter(Mandatory)] [scriptblock] $EditorAppeared, [switch] $RecompilePass, [int64] $LockWaitMs = 0,
+          [string] $Verbosity = 'quiet')
+    $hpRoot = $ResultsRoot
+    $hpPass = [bool] $RecompilePass
+    $hpVerbosity = $Verbosity
+    $hpEditor = $EditorAppeared
+    $appeared = $false
+    $results = @()
+    try {
+        $results = Invoke-RunPool -Units $Units -ResultsRoot $hpRoot -LockWaitMs $LockWaitMs `
+            -Launch { param($u) Start-SuiteChild -Unit $u -ResultsRoot $hpRoot -Held -RecompilePass:$hpPass -Verbosity $hpVerbosity } `
+            -OnPoll {
+                if ($script:EditorPollSw.ElapsedMilliseconds -lt 5000) { return }
+                $script:EditorPollSw.Restart()
+                if (& $hpEditor) { throw 'HELD_POOL_EDITOR_APPEARED' }
+            }
+    } catch {
+        if ($_.Exception.Message -ne 'HELD_POOL_EDITOR_APPEARED') { throw }
+        $appeared = $true
+    }
+    # A held child's Godot whose test host already exited escapes the child's own-tree reap; its --log-file still names
+    # this run dir.
+    $reaped = @(Get-RunDirGodot -RunDir $hpRoot)
+    foreach ($o in $reaped) { Stop-ProcessTree -ProcessId ([int] $o.ProcessId) }
+    [pscustomobject] @{
+        Results = @($results); EditorAppeared = $appeared; Reaped = $reaped
+        Faults = @($results | Where-Object { $_.status -in 'HELD_REFUSED', 'SKIP_RECOMPILE_IGNORED' })
+    }
+}
+
+# The tree now against $Start (a TreeDigest.ps1 Get-TreeDigest result): Changed, Delta (`WAS <path>|<id>` and
+# `NOW <path>|<id>` lines) and Now, the new digest.
+function Compare-RunTree {
+    param([Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] $Start)
+    # Loaded here, so its StrictMode stays in this call for a caller that did not load it itself.
+    if (-not (Get-Command Get-TreeDigest -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot 'TreeDigest.ps1') }
+    $now = Get-TreeDigest -Repo $Repo
+    $delta = @()
+    $changed = -not (Test-DigestMatch $now.digest $Start.digest)
+    if ($changed) {
+        try {
+            $delta = @(Compare-Object -ReferenceObject @($Start.entries) -DifferenceObject @($now.entries) |
+                       ForEach-Object { "$(if ($_.SideIndicator -eq '=>') { 'NOW ' } else { 'WAS ' })$($_.InputObject)" })
+        } catch { $delta = @("(entry diff unavailable: $($_.Exception.Message))") }
+    }
+    [pscustomobject] @{ Changed = $changed; Delta = $delta; Now = $now }
 }

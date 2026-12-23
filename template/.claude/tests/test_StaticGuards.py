@@ -12,8 +12,8 @@ from _pwsh_drive import Cases, check, run_proof
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 TOOL = os.path.join(REPO, ".claude", "scripts", "StaticGuards.ps1")
 
-GUARDS = ("tres_nullstrip_guard.py", "tool_cascade_audit.py", "tres_script_strip_guard.py",
-          "test_suite_gate_coverage_guard.py", "duplicate_test_double_guard.py", "refcounted_free_guard.py")
+GUARDS = ("tool_cascade_audit.py", "test_suite_gate_coverage_guard.py", "duplicate_test_double_guard.py",
+          "refcounted_free_guard.py")
 RUN = ("$r = Invoke-StaticGuards -Repo $env:PROOF_TMP -Hooks (Join-Path $env:PROOF_TMP 'hooks') -Py $env:PROOF_PY; "
        "\"results=$($r.Results -join ',') unavailable=$($r.Unavailable) blocked=$($r.Blocked -join ',')\"; "
        "if ($r.Unavailable -or $r.Blocked.Count -gt 0) { exit 3 }")
@@ -46,7 +46,7 @@ def main(tmp):
         batch.add(body, verify, {"PROOF_TMP": repo, "PROOF_PY": sys.executable})
 
     def missing(rc, out, _):
-        check("a missing guard stops the run, exit 3", rc == 3 and "nullstrip=UNAVAILABLE" in out and "unavailable=True" in out, f"rc={rc} {out!r}")
+        check("a missing guard stops the run, exit 3", rc == 3 and "tool_cascade=UNAVAILABLE" in out and "unavailable=True" in out, f"rc={rc} {out!r}")
     case(lambda name: None, RUN, missing)
 
     def failing(rc, out, _):
@@ -54,11 +54,11 @@ def main(tmp):
     case(lambda name: 1 if name == "tool_cascade_audit.py" else 0, RUN, failing)
 
     def passing(rc, out, _):
-        check("six passing guards are all OK", rc == 0 and out.count("=OK") == 6, f"rc={rc} {out!r}")
+        check("four passing guards are all OK", rc == 0 and out.count("=OK") == 4, f"rc={rc} {out!r}")
     case(lambda name: 0, RUN, passing)
 
     def targeted(rc, out, _):
-        check("every guard receives the target as --repo", rc == 0 and out.count("=OK") == 6, f"rc={rc} {out!r}")
+        check("every guard receives the target as --repo", rc == 0 and out.count("=OK") == 4, f"rc={rc} {out!r}")
     case(lambda name: "(0 if __import__('sys').argv[1:3] == ['--repo', __import__('os').environ['PROOF_TMP']] else 4)", RUN, targeted)
 
     def source_case(code_for, verify, body=RUN):
@@ -75,7 +75,7 @@ def main(tmp):
                     f.write(code)
         batch.add(body, verify, {"PROOF_TMP": repo, "PROOF_PY": sys.executable})
 
-    # The eight guards are independent processes reading one tree, so the set costs its slowest guard: two guards that
+    # The guards are independent processes reading one tree, so the set costs its slowest guard: two guards that
     # each wait for the other's marker both finish only when they run at once. A runner that ran them in turn fails
     # the first at its 60 s window whatever the load; the window only keeps that red from hanging.
     def rendezvous(mine, theirs):
@@ -89,10 +89,10 @@ def main(tmp):
                 "            return 0\n"
                 "        time.sleep(0.02)\n"
                 "    return 7\n" % (mine, theirs))
-    source_case(lambda name: rendezvous("a.done", "b.done") if name == "tres_nullstrip_guard.py"
+    source_case(lambda name: rendezvous("a.done", "b.done") if name == "test_suite_gate_coverage_guard.py"
                 else rendezvous("b.done", "a.done") if name == "tool_cascade_audit.py" else PASSING,
                 lambda rc, out, _: check("the guards run at once: two guards each waiting for the other's marker both pass",
-                                         rc == 0 and out.count("=OK") == 6, f"rc={rc} {out!r}"))
+                                         rc == 0 and out.count("=OK") == 4, f"rc={rc} {out!r}"))
 
     # A guard's own stdout and stderr still reach its detail line, one block per failed guard.
     LOUD = ("def main():\n"
@@ -125,7 +125,7 @@ def main(tmp):
         with open(os.path.join(spaced_repo, "hooks", name), "w", encoding="utf-8", newline="\n") as f:
             f.write(PASSING)
     batch.add(RUN, lambda rc, out, _: check("a path with a space reaches every guard intact",
-                                            rc == 0 and out.count("=OK") == 6, f"rc={rc} {out!r}"),
+                                            rc == 0 and out.count("=OK") == 4, f"rc={rc} {out!r}"),
               {"PROOF_TMP": spaced_repo, "PROOF_PY": sys.executable})
     batch.run(tmp, TOOL)
 

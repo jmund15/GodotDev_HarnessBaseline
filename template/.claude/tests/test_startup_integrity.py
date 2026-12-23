@@ -30,14 +30,15 @@ class StartupIntegrityTests(unittest.TestCase):
             imported = self.root / '.godot/imported'
             imported.mkdir(parents=True)
             (imported / 'one-resource').write_text('partial')
-            return SimpleNamespace(returncode=1, stdout='', stderr='fixture failure')
+            return 1
         (self.root / 'project.godot').touch()
         sys.path.insert(0, str(ROOT / '.claude/scripts'))
         with mock.patch.object(godot, 'get_godot_bin', return_value='mock-engine'), \
-             mock.patch('engine_import.import_key', return_value='key'), \
+             mock.patch('engine_import._scan', return_value=('key', {})), \
+             mock.patch.dict(os.environ, {'HARNESS_LIVE_EDITOR_CHECKOUTS': ''}), \
              mock.patch('engine_userdata.require_project_engine'), \
              mock.patch('engine_userdata.isolation', return_value={'USERDIR': 'x'}), \
-             mock.patch.object(godot.subprocess, 'run', side_effect=partial):
+             mock.patch('engine_import._run', side_effect=partial):
             self.assertTrue(godot.setup_import_cache(self.root).startswith('FAILED'))
 
     def test_existing_cache_presence_is_not_current_import_validation(self):

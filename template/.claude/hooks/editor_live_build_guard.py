@@ -70,6 +70,11 @@ def _is_live(root):
         return True
 
 
+def is_live(path):
+    """Whether an editor or playtest is live on `path`'s checkout; a probe that fails reads as live."""
+    return _is_live(_root(path))
+
+
 def _targets(command, cwd):
     """Yield (checkout_root, what) for each executing build into a checkout, in every shell body `command` runs, each
     build placed where `_shell_place` places it (the payload's `cwd`, or a literal `cd` earlier in its body)."""

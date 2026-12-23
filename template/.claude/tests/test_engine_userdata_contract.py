@@ -40,7 +40,7 @@ class EngineUserdataContract(unittest.TestCase):
     def test_planted_local_root_resolves_to_agent_owned_folder(self):
         values = engine_userdata.isolation(self.repo, env={"LOCALAPPDATA": self.local}, platform="win32")
         self.assertTrue(values["APPDATA"].startswith(self.local + "/"), values["APPDATA"])
-        self.assertTrue(values["APPDATA"].endswith("/agent-appdata/checkout"), values["APPDATA"])
+        self.assertRegex(values["APPDATA"], r"/agent-appdata/checkout-[0-9a-f]{8}$")
         self.assertRegex(values["USERDIR"], "^" + re.escape(values["APPDATA"]) + r"/Godot/app_userdata/[^/]+$")
 
     def test_an_engine_of_another_version_is_refused_before_it_opens_the_project(self):

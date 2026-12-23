@@ -610,7 +610,7 @@ diff --git a/Tests/Logic/Cases.cs b/Tests/Logic/Cases.cs
     Invoke-Case 'U10' {
         . (Join-Path $scriptsDir 'StaticGuards.ps1')
         $block = Get-Content -LiteralPath (Join-Path $scriptsDir 'StaticGuards.ps1') -Raw
-        $generic = 'nullstrip=OK tool_cascade=OK script_strip=OK gate_coverage=OK dup_double=OK refcount_free=OK'
+        $generic = 'tool_cascade=OK gate_coverage=OK dup_double=OK refcount_free=OK'
         $fixture = Join-Path $work 'adaptation-u10'
         $hooks = Join-Path $fixture 'hooks'
         $adapt = Join-Path $fixture '.claude/skills/project_subsystems/adaptation.json'
@@ -700,8 +700,9 @@ diff --git a/Tests/Logic/Cases.cs b/Tests/Logic/Cases.cs
     # sum UNKNOWN, and a clean sum below the baseline is PARTIAL (a count drop, never PASS).
     Invoke-Case 'D2' {
         $fn = ''
-        try { $fn = Get-FunctionText $gatePath @('Merge-LogicResults', 'Test-SuiteTiers', 'Test-RecompileEvidence') } catch { }
-        Assert-True 'D2 the gate defines Merge-LogicResults, Test-SuiteTiers and Test-RecompileEvidence' ([bool]$fn)
+        try { $fn = (Get-FunctionText $gatePath @('Merge-LogicResults', 'Test-SuiteTiers')) + "`n" +
+            (Get-FunctionText (Join-Path (Split-Path $gatePath) 'RunPool.ps1') @('Test-RecompileEvidence')) } catch { }
+        Assert-True 'D2 Merge-LogicResults, Test-SuiteTiers and Test-RecompileEvidence are defined' ([bool]$fn)
         if (-not $fn) { return }
         . ([scriptblock]::Create($fn))
         $baseline = [pscustomobject]@{
@@ -921,7 +922,8 @@ diff --git a/Tests/Logic/Cases.cs b/Tests/Logic/Cases.cs
         # into the extracted body so Initialize-Runsettings resolves ..\hooks\session_context_loader.py.
         if ($fn) { $fn = $fn.Replace('$PSScriptRoot', "'" + ($scriptsDir -replace "'", "''") + "'") }
         $probeFn = ''
-        try { $probeFn = Get-FunctionText $gatePath @('Get-EngineProbe', 'Format-Ver') } catch { }
+        try { $probeFn = Get-FunctionText $gatePath @('Get-EngineProbe') } catch { }
+        if ($probeFn) { $probeFn = $probeFn.Replace('$PSScriptRoot', "'" + ($scriptsDir -replace "'", "''") + "'") }
         Assert-True 'D7 the modules define Initialize-Runsettings and Get-EngineProbe' ([bool]$fn -and [bool]$probeFn)
         if (-not $fn -or -not $probeFn) { return }
         . ([scriptblock]::Create($fn))
@@ -956,6 +958,9 @@ diff --git a/Tests/Logic/Cases.cs b/Tests/Logic/Cases.cs
             $repo = $r1
             $probe = Get-EngineProbe
             Assert-True 'D7 the engine probe pairs the csproj SDK with the engine version' ($probe.ok -and $probe.sdk -eq '4.7.1' -and $probe.engine -eq '4.7.1') ($probe | ConvertTo-Json -Compress)
+            [IO.File]::WriteAllText((Join-Path $r1 '{{PROJECT_NAME}}.csproj'), '<Project Sdk="Godot.NET.Sdk/4.8.0"></Project>')
+            $probe = Get-EngineProbe
+            Assert-True 'D7 an engine of another version is not OK and names both versions' (-not $probe.ok -and $probe.sdk -eq '4.8.0' -and $probe.engine -eq '4.7.1') ($probe | ConvertTo-Json -Compress)
             Remove-Item -LiteralPath (Join-Path $r1 '.runsettings') -Force
             $probe = Get-EngineProbe
             Assert-True 'D7 no .runsettings leaves the engine inconclusive, never OK' (-not $probe.ok -and -not $probe.engine) ($probe | ConvertTo-Json -Compress)
@@ -1013,7 +1018,7 @@ diff --git a/Tests/Logic/Cases.cs b/Tests/Logic/Cases.cs
     # V15 requires present mandatory coverage; successful stubs keep these held-pool cases isolated.
     $fxHooks = Join-Path $fxRepo '.claude\hooks'
     New-Item -ItemType Directory -Force -Path $fxHooks | Out-Null
-    foreach ($name in @('tres_nullstrip_guard.py', 'tool_cascade_audit.py', 'tres_script_strip_guard.py',
+    foreach ($name in @('tool_cascade_audit.py',
                        'test_suite_gate_coverage_guard.py', 'duplicate_test_double_guard.py', 'refcounted_free_guard.py')) {
         [System.IO.File]::WriteAllText((Join-Path $fxHooks $name), "def main():`n    return 0`n", [System.Text.UTF8Encoding]::new($false))
     }
@@ -1136,8 +1141,15 @@ Set-Content -LiteralPath (Join-Path $fix 'build_started') -Value "$args"
 $deadline = (Get-Date).AddSeconds(90)
 while ((Test-Path -LiteralPath (Join-Path $fix 'build_hold')) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
 Write-Output 'stub build output'
-$warnP = Join-Path $fix 'build_warn'
-if (Test-Path -LiteralPath $warnP) { Get-Content -LiteralPath $warnP }
+# The compile's diagnostics file: the planted one, else one with no result. No warning line is printed, as an up-to-date
+# build prints none.
+$diag = Join-Path ([string] $args[1]) '.godot\mono\temp\obj\Debug\doc_diagnostics.sarif'
+New-Item -ItemType Directory -Force -Path (Split-Path $diag) | Out-Null
+Remove-Item -LiteralPath $diag -Force -ErrorAction SilentlyContinue
+$planted = Join-Path $fix 'build_diagnostics'
+if (-not (Test-Path -LiteralPath (Join-Path $fix 'build_no_diagnostics'))) {
+    Set-Content -LiteralPath $diag -Value $(if (Test-Path -LiteralPath $planted) { Get-Content -LiteralPath $planted -Raw } else { '{"runs":[{"results":[]}]}' })
+}
 $codeP = Join-Path $fix 'build_exit'
 exit $(if (Test-Path -LiteralPath $codeP) { [int](Get-Content -LiteralPath $codeP -Raw).Trim() } else { 0 })
 '@
@@ -1164,16 +1176,33 @@ switch -Wildcard ($command) {
 exit 0
 '@
     [IO.File]::WriteAllText((Join-Path $fxBin 'git.ps1'), $gitStub)
-    $godotStub = Join-Path $fxBin 'godot.ps1'
-    [IO.File]::WriteAllText($godotStub, @'
-if ('--import' -in $args) {
-    $fix = $env:GH_FIX
-    if (Test-Path (Join-Path $fix 'late-test-wip')) { Set-Content -LiteralPath (Join-Path $fix 'test-wip') -Value ' M Tests/Logic/Peer.cs' }
-    $code = Join-Path $fix 'import_exit'
-    if (Test-Path $code) { exit [int](Get-Content -LiteralPath $code -Raw) }
-}
-'4.7.1.stable.mono.official'
-exit 0
+    # engine_userdata.py asks the version from Python, which runs a program and no .ps1.
+    if ($IsWindows) {
+        $godotStub = Join-Path $fxBin 'godot.cmd'
+        [IO.File]::WriteAllText($godotStub, "@echo 4.7.1.stable.mono.official`r`n")
+    } else {
+        $godotStub = Join-Path $fxBin 'godot'
+        [IO.File]::WriteAllText($godotStub, "#!/bin/sh`necho 4.7.1.stable.mono.official`n")
+        [IO.File]::SetUnixFileMode($godotStub, [IO.UnixFileMode]'UserRead, UserWrite, UserExecute')
+    }
+    # The importer is planted over the copy the closure made (the engine stub imports nothing). It records its
+    # argv and engine, and answers a failed import from `import_exit` or the line in `import_line`.
+    [IO.File]::WriteAllText((Join-Path $fxScripts 'engine_import.py'), @'
+import os, sys
+from pathlib import Path
+fix = Path(os.environ["GH_FIX"])
+with open(fix / "import_argv", "a") as calls:
+    calls.write("%s GODOT_BIN=%s\n" % (" ".join(sys.argv[1:]), os.environ.get("GODOT_BIN", "")))
+if (fix / "late-test-wip").exists():
+    (fix / "test-wip").write_text(" M Tests/Logic/Peer.cs\n")
+Path(sys.argv[sys.argv.index("--log") + 1]).write_text("planted import\n")
+if (fix / "import_exit").exists():
+    print("IMPORT=FAILED exit=%s reason=planted" % (fix / "import_exit").read_text().strip())
+    sys.exit(1)
+if (fix / "import_line").exists():
+    print((fix / "import_line").read_text().strip())
+    sys.exit(1)
+print("IMPORT=RAN ms=1")
 '@)
     [System.IO.File]::WriteAllText((Join-Path $fxRepo '.runsettings'), "<RunSettings><RunConfiguration><EnvironmentVariables><GODOT_BIN>$godotStub</GODOT_BIN></EnvironmentVariables></RunConfiguration></RunSettings>")
     [System.IO.File]::WriteAllText((Join-Path $fxRepo '{{PROJECT_NAME}}.csproj'), ('<Project Sdk="Godot.NET.Sdk/4.7.1"><PackageReference Include="gdUnit4.api" Version="{0}" /></Project>' -f $gatePin))
@@ -1204,7 +1233,7 @@ exit 0
 
     function Reset-Fixture {
         param([hashtable] $Plan = @{}, [int] $BuildExit = 0, [switch] $HoldBuild, [switch] $BadManifest, [string] $Quarantine = '', [switch] $Coalesced)
-        foreach ($f in @('stub_plan.json', 'build_started', 'build_hold', 'build_exit', 'BATCHER_INVOKED', 'deleted.patch', 'test-wip', 'late-test-wip', 'diff-fail', 'status-fail', 'import_exit', 'route_hold', 'build_warn')) { Remove-Item -LiteralPath (Join-Path $fix $f) -Force -ErrorAction SilentlyContinue }
+        foreach ($f in @('stub_plan.json', 'build_started', 'build_hold', 'build_exit', 'BATCHER_INVOKED', 'deleted.patch', 'test-wip', 'late-test-wip', 'diff-fail', 'status-fail', 'import_exit', 'import_line', 'import_argv', 'route_hold', 'build_diagnostics', 'build_no_diagnostics')) { Remove-Item -LiteralPath (Join-Path $fix $f) -Force -ErrorAction SilentlyContinue }
         $adaptDir = Join-Path $fxRepo '.claude\skills\project_subsystems'
         Remove-Item -LiteralPath (Join-Path $adaptDir 'adaptation.json') -Force -ErrorAction SilentlyContinue
         if ($Quarantine) {
@@ -1655,15 +1684,34 @@ exit 0
     Invoke-Case 'G32' {
         Reset-Fixture
         $src = Join-Path $fxRepo 'Global\Planted.cs'
-        Set-Content -LiteralPath (Join-Path $fix 'build_warn') -Value "${src}(7,21): warning CS1734: XML comment has a paramref tag for 'x' [$fxRepo\Fixture.csproj]"
+        $uri = ([System.Uri] $src).AbsoluteUri
+        $diagnostics = '{"runs":[{"results":[{"ruleId":"CS1734","level":"warning","message":{"text":"planted paramref"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"' + $uri + '"},"region":{"startLine":7,"startColumn":21}}}]}]}]}'
+        Set-Content -LiteralPath (Join-Path $fix 'build_diagnostics') -Value $diagnostics
         $r = Wait-Gate (Start-FixtureGate)
         Assert-True 'G32 the gate fails on the defect alone and names it' ($r.Exit -eq 1 -and ([regex]::Matches($r.Text, '(?m)^FAILED_TEST=')).Count -eq 1 -and
             $r.Text -match '(?m)^FAILED_TEST=DocComment:Global/Planted\.cs:CS1734\r?$') "exit=$($r.Exit)`n$($r.Text)`n$($r.Err)"
         Assert-True 'G32 every suite still ran' (((@(Get-StubCalls | ForEach-Object label) | Sort-Object) -join ',') -eq 'Integration_B1,Integration_B2,Integration_B3,Logic,Sanity') $r.Text
         Reset-Fixture
-        Set-Content -LiteralPath (Join-Path $fix 'build_warn') -Value "${src}(7,21): warning CS1734: XML comment has a paramref tag for 'x' [$fxRepo\Fixture.csproj]"
+        Set-Content -LiteralPath (Join-Path $fix 'build_diagnostics') -Value $diagnostics
         $r = Wait-Gate (Start-FixtureGate -StaticOnly)
         Assert-True 'G32 a static-only gate fails on the defect' ($r.Exit -eq 1 -and $r.Text -match '(?m)^VERDICT=FAIL' -and @(Get-StubCalls).Count -eq 0) "exit=$($r.Exit)`n$($r.Text)"
+        Reset-Fixture
+        Set-Content -LiteralPath (Join-Path $fix 'build_no_diagnostics') -Value x
+        $r = Wait-Gate (Start-FixtureGate)
+        Assert-True 'G32 a build that leaves no diagnostics file blocks the gate, never DOCS=OK' ($r.Exit -eq 4 -and $r.Text -match '(?m)^DOCS=UNREAD' -and $r.Text -notmatch '(?m)^DOCS=OK' -and @(Get-StubCalls).Count -eq 0) "exit=$($r.Exit)`n$($r.Text)"
+    }
+
+    # G33: an import that imported nothing fails the gate by its status, and the gate asks for a forced, build-free one
+    # on the engine it resolved.
+    Invoke-Case 'G33' {
+        Reset-Fixture
+        Set-Content -LiteralPath (Join-Path $fix 'import_line') -Value 'IMPORT=LIVE_EDITOR'
+        $r = Wait-Gate (Start-FixtureGate)
+        $argv = [string](Get-Content -LiteralPath (Join-Path $fix 'import_argv') -Raw -ErrorAction SilentlyContinue)
+        Assert-True 'G33 an editor on the checkout fails the import gate by name, never PASS' ($r.Text -match '(?m)^IMPORT_GATE=FAIL status=LIVE_EDITOR\r?$' -and $r.Text -notmatch 'IMPORT_GATE=PASS' -and $r.Exit -ne 0 -and $r.Text -notmatch 'POOL phase=sanity') "exit=$($r.Exit)`n$($r.Text)`n$($r.Err)"
+        Assert-True 'G33 the gate forces a required import without a build, on its engine, with its time limits' ($argv -match ' --force ' -and $argv -match ' --no-build ' -and
+            $argv -match ' --require-import ' -and $argv -match ' --timeout 360 ' -and $argv -match ' --wait 360 ' -and $argv -match ' --ignore-editor ' -and
+            $argv -match ([regex]::Escape("GODOT_BIN=$godotStub"))) $argv
     }
 
     # G26: a Sanity that is red AND carries the silent-skip signature skips Logic and Integration once, under one reason.

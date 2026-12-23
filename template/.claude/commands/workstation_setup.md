@@ -223,7 +223,7 @@ its old value; start a new one after a change.
 
 ## Phase 6 — Obsidian vault
 
-1. The vault paths CLAUDE.md §3 names resolve under `{{VAULT_ROOT}}\DevProjects\`.
+1. The vault paths `CLAUDE.md` names resolve under `{{VAULT_ROOT}}\DevProjects\`.
 2. A different vault location on this machine → report the delta. The harness hard-codes the root,
    so the user changes it, or approves the edit.
 3. Spot-read `Worklog.md`: content, not OneDrive placeholder stubs.

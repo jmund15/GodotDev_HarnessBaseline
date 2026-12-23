@@ -17,7 +17,7 @@ Mechanical patterns for writing or editing `.cs`: lifecycle ordering, nullabilit
 - **References are cref, not font.** A member named inside `///` uses `<see cref="X"/>`; a **parameter** uses `<paramref name="x"/>` and a type parameter `<typeparamref>`. `<c>` is typographic and unchecked — correct for non-symbols (literals, snippets, expressions, pseudo-code). cref diagnostics and the gate they trip: reference §Comment discipline.
 - **TODO, future-tense, and notes to yourself or to agents go in `//` line comments.** Never `///` — a `<summary>` on an `[Export]` ships verbatim to the designer-facing Inspector tooltip. That `<summary>` is softer than the trust-radius rule: a designer-facing description is sanctioned there even when it states no caller obligation.
 - **Put the `///` above ALL of the member's attributes**, `[ExportGroup]` included. Between them it is orphaned (CS1587), dropped from the XML sidecar, and the tooltip silently vanishes with no build failure. How the tooltip is wired and what hovering shows: reference §Export tooltip mechanics.
-- **Repair on sight.** Fix a false or dangling doc comment in the turn you find it (`worklog_reference` §Do-now gate). Enforced at commit by the `DOCS` check in `/regression_gate`; full-tree sweep: `.claude/scripts/doc_warning_check.sh`.
+- **Repair on sight.** Fix a false or dangling doc comment in the turn you find it (`worklog_reference` §Do-now gate). Enforced by the `DOCS` check in `verify.ps1` and `/regression_gate`; on demand: `.claude/scripts/doc_warning_check.sh`.
 - **Strings:** prefer `StringName` for Godot identifiers (node paths, signal/animation names).
 - **A helper a second consumer needs moves to the family home** (`NodeExts`, `JmoMath`), never copied privately; match that family's conventions and migrate the existing hand-rolled call sites.
 - **Name a nullable-returning helper `Find*` or `Try*`, never `Get*`.** `Get*` reads as guaranteed resolution and callers skim past the compiler warning; the name is the cheapest enforcement of the contract, at the read site (`feedback_nullable_return_naming`).
@@ -87,7 +87,7 @@ public override void _Ready()
 
 - **Cascade:** when a `[Tool]` script `[Export]`s a typed Resource (or an `Array<>` / `Dictionary<,>` of one), that Resource and every concrete subclass assignable to the field MUST also be `[Tool]`. A gap fails only in the editor, so no test catches it.
 - **Every `GodotObject`-derived script class declares a PARAMETERLESS constructor**; inject dependencies through a second ctor into `= null!` fields, and guard engine-invoked entry points (`_Parse*`) against the inert instance the editor recreates.
-- `pattern_enforcer.py` applies missing `[Tool]` attributes to `[GlobalClass]` Resources at edit time; `/regression_gate` step 1c checks the cascade. Cascade mechanism, escape hatch, enforcement chain and crash capture: `reference/rules/csharp_patterns_examples.md` §`[Tool]` cascade mechanics and §Parameterless-constructor requirement.
+- `pattern_enforcer.py` applies missing `[Tool]` attributes to `[GlobalClass]` Resources at edit time; `/regression_gate` checks the cascade. Cascade mechanism, escape hatch, enforcement chain and crash capture: `reference/rules/csharp_patterns_examples.md` §`[Tool]` cascade mechanics and §Parameterless-constructor requirement.
 
 ## Async & Tasks
 

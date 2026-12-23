@@ -34,7 +34,8 @@
   Dot-sourced flat .ps1, like GodotProcess.ps1, which it dot-sources for Get-WorktreeId.
 
 .HELD CHECKOUT
-  A gate holds its checkout lock for its whole run (Enter-HeldCheckout ... Exit-HeldCheckout) and records itself in
+  A gate, and the batcher verify runs, holds its checkout lock for its whole run (Enter-HeldCheckout ...
+  Exit-HeldCheckout) and records itself in
   the checkout record checkout-<worktreeId>.json: holderPid, procStart, checkout, built, recompiled. Set-CheckoutStamp
   is the record's one stamp writer. A held child (Enter-RunLocks -HeldCheckout) takes a runtime slot only, and only
   while Get-HeldCheckoutDenials is empty: the holder is live, is the caller or its ancestor (Test-HeldByCaller),
@@ -138,6 +139,50 @@ function Get-TestIsolation {
         AppDataArg = "RunConfiguration.EnvironmentVariables.$key=$fwd"
         UserDir = "$fwd/$engineDir/app_userdata/{{PROJECT_NAME}}"
     }
+}
+
+# ------------------------------------------------------------------ engine data
+# Engine data lives outside its checkout (test-appdata here, agent-appdata in engine_userdata.py), so each folder names
+# its checkout, one absolute path a line, and Remove-OrphanEngineData removes the folder once none of them exists.
+$script:CheckoutRecordFile = 'harness_checkouts.txt'
+function Add-DataCheckout {
+    param([Parameter(Mandatory)] [string] $DataDir, [Parameter(Mandatory)] [string] $Repo)
+    Set-StrictMode -Version Latest
+    try {
+        $checkout = (Convert-Path -LiteralPath $Repo).TrimEnd('\', '/')
+        $record = Join-Path $DataDir $script:CheckoutRecordFile
+        if ((Test-Path -LiteralPath $record) -and @(Get-Content -LiteralPath $record) -contains $checkout) { return }
+        Add-Content -LiteralPath $record -Value $checkout -Encoding utf8
+    } catch { }   # a folder with no record is never removed
+}
+
+# Removes each engine data folder whose record names only paths that no longer exist. A folder with no record, an
+# unreadable one, or a line that is no absolute path is left. Returns @{ Removed; Unrecorded } as folder paths.
+function Remove-OrphanEngineData {
+    param([string] $Platform = (Get-HostPlatform))
+    Set-StrictMode -Version Latest
+    $testBase = Get-HarnessDataRoot -Platform $Platform
+    # engine_userdata.py keeps agent data under ~/.local/share on Linux whatever XDG_DATA_HOME says.
+    $agentBase = if ($Platform -eq 'linux') { "$("$env:HOME".TrimEnd('/'))/.local/share" } else { $testBase }
+    $removed = [System.Collections.Generic.List[string]]::new()
+    $unrecorded = [System.Collections.Generic.List[string]]::new()
+    foreach ($tree in @((Join-Path $testBase '{{PROJECT_NAME}}/test-appdata'), (Join-Path $agentBase '{{PROJECT_NAME}}/agent-appdata'))) {
+        if (-not (Test-Path -LiteralPath $tree)) { continue }
+        foreach ($dir in @(Get-ChildItem -LiteralPath $tree -Directory)) {
+            $paths = @()
+            try {
+                $paths = @(Get-Content -LiteralPath (Join-Path $dir.FullName $script:CheckoutRecordFile) -ErrorAction Stop |
+                           Where-Object { $_.Trim() })
+            } catch { }
+            if ($paths.Count -eq 0 -or @($paths | Where-Object { -not [IO.Path]::IsPathFullyQualified($_) }).Count -gt 0) {
+                $unrecorded.Add($dir.FullName); continue
+            }
+            if (@($paths | Where-Object { Test-Path -LiteralPath $_ }).Count -gt 0) { continue }
+            Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -LiteralPath $dir.FullName)) { $removed.Add($dir.FullName) }
+        }
+    }
+    @{ Removed = $removed.ToArray(); Unrecorded = $unrecorded.ToArray() }
 }
 
 function Get-RuntimeSlotRecordDir {

@@ -189,7 +189,7 @@ function Sync-TwinCheckout {
     }
 
     if ($env:HARNESS_TWIN_WARM -ne '0') {
-        $import = & python3 (Join-Path $PSScriptRoot 'engine_import.py') $twin 2>&1
+        $import = & python3 (Join-Path $PSScriptRoot 'engine_import.py') $twin --require-import --timeout 360 --wait 360 2>&1
         if ($LASTEXITCODE -ne 0) { throw "twin import: $import" }
         if ("$import" -like 'IMPORT=RAN*') { Copy-TwinGeneratedUids -Source $Source -Twin $twin }
     }

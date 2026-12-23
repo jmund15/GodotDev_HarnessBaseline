@@ -139,20 +139,21 @@ def _blob_problems(path, root):
             problems.append(f"--ledger-blobs {rel}: {sha!r} is not a blob sha")
     if shas:
         import review_snapshot
-        top = Path(root)
-        links = set(review_snapshot.submodule_paths(top))
-        wanted = {}
-        for rel, sha in shas.items():
-            wanted.setdefault(review_snapshot.owning_repo(top, rel)[0], set()).add(sha)
-            if rel in links:
-                wanted.setdefault(top / rel, set()).add(sha)
-        kinds = {home: _object_kinds(home, held) for home, held in wanted.items()}
-        for rel, sha in shas.items():
-            homes = [review_snapshot.owning_repo(top, rel)[0]] + ([top / rel] if rel in links else [])
-            kind = next((k for home in homes if (k := kinds[home].get(sha, "missing")) != "missing"), "missing")
-            if kind != "blob":
-                why = "a commit, so a submodule gitlink" if kind == "commit" else kind
-                problems.append(f"--ledger-blobs {rel}: {sha} is {why}, not a blob in {root}")
+        with review_snapshot.repo_facts():  # one launch: the submodule list is asked of git once, not per file
+            top = Path(root)
+            links = set(review_snapshot.submodule_paths(top))
+            wanted = {}
+            for rel, sha in shas.items():
+                wanted.setdefault(review_snapshot.owning_repo(top, rel)[0], set()).add(sha)
+                if rel in links:
+                    wanted.setdefault(top / rel, set()).add(sha)
+            kinds = {home: _object_kinds(home, held) for home, held in wanted.items()}
+            for rel, sha in shas.items():
+                homes = [review_snapshot.owning_repo(top, rel)[0]] + ([top / rel] if rel in links else [])
+                kind = next((k for home in homes if (k := kinds[home].get(sha, "missing")) != "missing"), "missing")
+                if kind != "blob":
+                    why = "a commit, so a submodule gitlink" if kind == "commit" else kind
+                    problems.append(f"--ledger-blobs {rel}: {sha} is {why}, not a blob in {root}")
     return problems
 
 

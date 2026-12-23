@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
-"""Re-runnable proof for orchestration_metrics.py manifest mode.
+"""Re-runnable proof for orchestration_metrics.py's collectors and archive.
 
-The proof uses synthetic Workflow and sidecar records. It asserts exact label matching,
-source separation, expanded job counts, unattested effort, and archive isolation.
+Synthetic Workflow and sidecar records assert what each row carries, how malformed input is isolated and how
+the archive writes.
 
     python3 .claude/tests/test_orchestration_metrics_manifest.py
 """
-import contextlib
 import importlib.util
-import io
 import json
 import multiprocessing
 import os
-import re
 import sys
 import tempfile
 
@@ -68,29 +65,10 @@ def write_sidecar(record_dir, label, exit_code=0):
     return path
 
 
-def seed(run_key, jobs, route="parallel"):
-    return {"schemaVersion": 1, "runKey": run_key, "route": route, "jobs": jobs}
-
-
-def job(label, transport, currency):
-    return {
-        "label": label,
-        "requested": {
-            "role": "fanout", "model": "requested-" + label, "effort": "low",
-            "transport": transport, "currency": currency,
-            "agentType": "general-purpose", "shape": "any",
-        },
-        "spillPath": None,
-    }
-
-
-def expect_error(label, fn, cases):
-    try:
-        fn()
-    except om.ManifestError as exc:
-        cases.append((label, True, str(exc)))
-    else:
-        cases.append((label, False, "no ManifestError"))
+def sidecar_rows(record_dir, diagnostics=None):
+    rows = (om._sidecar_record_row(os.path.join(record_dir, name), diagnostics=diagnostics)
+            for name in sorted(os.listdir(record_dir)) if name.endswith(".record.json"))
+    return [row for row in rows if row]
 
 
 def archive_worker(module_path, archive, rows, start, results):
@@ -119,7 +97,6 @@ def main():
     archive = os.path.join(root, "archive.jsonl")
     with open(archive, "w", encoding="utf-8", newline="\n") as fh:
         fh.write('{"sentinel":true}\n')
-    before = open(archive, "rb").read()
     om.ARCHIVE = archive
 
     native_label = "rk-native"
@@ -137,78 +114,13 @@ def main():
                   and traced.get("reviewer_identity_basis") == "attestedModel", repr(traced)))
 
 
-    mixed_seed = seed("rk", [
-        job(native_label, "codex", "plan-quota"),
-        job(side_label, "anthropic", "plan-quota"),
-    ])
     workflow_evidence = om.collect(session)
-    sidecar_evidence = om.collect_sidecar_records(records)
-    judged = {native_label: "clean", side_label: "defects"}
-    evidence = workflow_evidence + sidecar_evidence
-    manifest = om.build_manifest(
-        mixed_seed,
-        workflow_rows=workflow_evidence,
-        sidecar_rows=sidecar_evidence,
-        verdicts={"%s:%s" % (r["run"], r["label"]): judged[r["label"]] for r in evidence},
-    )
-    cases.append(("mixed manifest keeps exact expanded job count",
-                  len(manifest["jobs"]) == len(mixed_seed["jobs"]) == 2,
-                  json.dumps(manifest)))
-    cases.append(("mixed sources stay distinct",
-                  {row["evidence"]["source"] for row in manifest["jobs"]} == {"workflow", "sidecar"},
-                  json.dumps(manifest)))
-    cases.append(("Workflow usage is normalized",
-                  manifest["jobs"][0]["usage"]["inputTokens"] == 11
-                  and manifest["jobs"][0]["usage"]["toolCalls"] == 1,
-                  json.dumps(manifest["jobs"][0])))
-    cases.append(("sidecar requested and served models stay distinct",
-                  manifest["jobs"][1]["requested"]["model"] == "requested-rk-side"
-                  and manifest["jobs"][1]["effective"]["model"] == "claude-sonnet-5"
-                  and manifest["jobs"][1]["evidence"]["recordPath"].endswith("rk-side.record.json"),
-                  json.dumps(manifest["jobs"][1])))
-    cases.append(("requested effort is not copied into effective effort",
-                  all(row["effective"]["effort"] is None for row in manifest["jobs"]),
-                  json.dumps(manifest)))
+    sidecar_evidence = sidecar_rows(records)
     cases.append(("collector rows separate requested from observed effort",
                   all(row.get("requested_effort") in ("low", "medium")
                       and row.get("observed_effort") is None
                       for row in workflow_evidence + sidecar_evidence),
                   json.dumps(workflow_evidence + sidecar_evidence)))
-    cases.append(("verdict outcomes join by exact label",
-                  [row["outcome"] for row in manifest["jobs"]] == ["clean", "defects"],
-                  json.dumps(manifest)))
-    seed_path = os.path.join(root, "seed.json")
-    output_path = os.path.join(root, "output", "manifest.json")
-    dump(seed_path, mixed_seed)
-    # The archive is where a rating lives, so the written manifest reads each outcome there.
-    with open(archive, "a", encoding="utf-8", newline="\n") as fh:
-        for r in evidence:
-            fh.write(json.dumps({"run": r["run"], "label": r["label"], "outcome": judged[r["label"]]}) + "\n")
-    before = open(archive, "rb").read()
-    written = om.write_manifest(seed_path, output_path, session=session, sidecar_record_dir=records)
-    with open(output_path, encoding="utf-8") as fh:
-        output = json.load(fh)
-    cases.append(("write_manifest writes and returns the exact joined manifest",
-                  output == written == manifest,
-                  json.dumps(output)))
-    cases.append(("write_manifest creates only its requested output",
-                  os.path.isfile(output_path) and open(archive, "rb").read() == before,
-                  open(archive, encoding="utf-8").read()))
-    cases.append(("manifest mode does not touch archive",
-                  open(archive, "rb").read() == before,
-                  open(archive, encoding="utf-8").read()))
-
-    workflow_only = om.build_manifest(
-        seed("one", [job(native_label, "codex", "plan-quota")], route="single"),
-        workflow_rows=om.collect(session), sidecar_rows=[], verdicts={},
-    )
-    cases.append(("Workflow-only manifest completes", workflow_only["status"] == "completed", json.dumps(workflow_only)))
-
-    sidecar_only = om.build_manifest(
-        seed("side", [job(side_label, "anthropic", "plan-quota")], route="single"),
-        workflow_rows=[], sidecar_rows=om.collect_sidecar_records(records), verdicts={},
-    )
-    cases.append(("sidecar-only manifest completes", sidecar_only["status"] == "completed", json.dumps(sidecar_only)))
 
     # C11: a Workflow row attests the served model from its transcript; a pin that names a family
     # (sonnet) is honored by any id in that family, a full-id pin must match exactly.
@@ -247,8 +159,8 @@ def main():
                   not any(native_label in line for line in mismatches),
                   json.dumps(mismatches)))
     cases.append(("sidecar rows never carry served_model (regression guard)",
-                  all("served_model" not in row for row in om.collect_sidecar_records(records)),
-                  json.dumps(om.collect_sidecar_records(records))))
+                  all("served_model" not in row for row in sidecar_rows(records)),
+                  json.dumps(sidecar_rows(records))))
     # C20: a row claimed by a task record's active_jobs carries that task_id; an unclaimed row reads None;
     # the archive summary prints per-task totals with explicit denominators.
     tasks_dir = os.path.join(root, "claim-tasks")
@@ -260,7 +172,7 @@ def main():
     tr.add_job("sess-task", run_id="wf_native", label=native_label, source="workflow", state="done")
     tr.add_job("sess-task", run_id=side_label, label=side_label, source="sidecar", state="done")
     joined = {row["label"]: row for row in om.collect(session)}
-    side_joined = {row["label"]: row for row in om.collect_sidecar_records(records)}
+    side_joined = {row["label"]: row for row in sidecar_rows(records)}
     cases.append(("a Workflow row claimed by a record's active_jobs carries its task_id",
                   joined[native_label].get("task_id") == "sess-task", json.dumps(joined[native_label])))
     cases.append(("a sidecar row claimed by label carries its task_id",
@@ -268,12 +180,6 @@ def main():
     cases.append(("an unclaimed row reads task_id None, key present",
                   "task_id" in joined["rk-served-ok"] and joined["rk-served-ok"]["task_id"] is None,
                   json.dumps(joined["rk-served-ok"])))
-    task_manifest = om.build_manifest(
-        seed("task", [job(native_label, "codex", "plan-quota")]),
-        workflow_rows=list(joined.values()), sidecar_rows=[], verdicts={},
-    )
-    cases.append(("the manifest carries task_id through to the job",
-                  task_manifest["jobs"][0].get("task_id") == "sess-task", json.dumps(task_manifest["jobs"][0])))
     totals_fn = getattr(mr, "task_totals", None)
     totals = totals_fn(list(joined.values()) + list(side_joined.values())) if totals_fn else None
     cases.append(("task totals report rows joined per task and the two denominators",
@@ -283,77 +189,23 @@ def main():
                   json.dumps(totals)))
     os.environ["HARNESS_TASK_RECORD_DIR"] = os.path.join(root, "tasks")
 
-    served_manifest = om.build_manifest(
-        seed("served", [job("rk-served-ok", "codex", "plan-quota"), job(native_label, "codex", "plan-quota")]),
-        workflow_rows=list(served_rows.values()), sidecar_rows=[], verdicts={},
-    )
-    cases.append(("manifest effective.model for a Workflow row is the served model, not the pin",
-                  served_manifest["jobs"][0]["effective"]["model"] == "claude-sonnet-5"
-                  and served_manifest["jobs"][1]["effective"]["model"] is None,
-                  json.dumps(served_manifest)))
-
-    expect_error("missing evidence fails instead of picking another row", lambda: om.build_manifest(
-        seed("missing", [job("rk-missing", "codex", "plan-quota")]),
-        workflow_rows=om.collect(session), sidecar_rows=om.collect_sidecar_records(records), verdicts={},
-    ), cases)
-
-    write_workflow(session, "wf_duplicate", native_label, model="sonnet")
-    expect_error("duplicate exact label fails", lambda: om.build_manifest(
-        seed("duplicate", [job(native_label, "codex", "plan-quota")]),
-        workflow_rows=om.collect(session), sidecar_rows=[], verdicts={},
-    ), cases)
-
     sparse_label = "rk-sparse"
-    sparse_path = os.path.join(records, sparse_label + ".record.json")
-    dump(sparse_path, {
+    dump(os.path.join(records, sparse_label + ".record.json"), {
         "label": sparse_label, "timestamp": "2026-09-09T11:00:00Z",
         "requestedModel": "requested-only", "exitCode": 0,
     })
-    sparse_rows = om.collect_sidecar_records(records)
-    sparse_row = next((row for row in sparse_rows if row.get("label") == sparse_label), {})
-    sparse_manifest = om.build_manifest(
-        seed("sparse", [job(sparse_label, "anthropic", "marginal-usd")]),
-        workflow_rows=[], sidecar_rows=[sparse_row], verdicts={},
-    )
-    sparse_usage = sparse_manifest["jobs"][0]["usage"]
-    cases.append(("missing servedModel remains unknown",
-                  sparse_manifest["jobs"][0]["effective"]["model"] is None,
-                  json.dumps(sparse_manifest)))
-    cases.append(("missing usage remains null through row and manifest",
-                  sparse_row.get("inp") is None
-                  and sparse_usage["inputTokens"] is None
-                  and sparse_usage["durationMs"] is None,
-                  json.dumps(sparse_manifest)))
-
-    replace_calls = []
-    original_replace = om.os.replace
-
-    def track_replace(source, destination):
-        replace_calls.append((source, destination))
-        return original_replace(source, destination)
-
-    atomic_output = os.path.join(root, "atomic", "manifest.json")
-    atomic_seed = os.path.join(root, "atomic-seed.json")
-    dump(atomic_seed, seed("atomic", [job(side_label, "anthropic", "plan-quota")]))
-    om.os.replace = track_replace
-    try:
-        om.write_manifest(atomic_seed, atomic_output, session=None, sidecar_record_dir=records)
-    finally:
-        om.os.replace = original_replace
-    manifest_replaces = [pair for pair in replace_calls if pair[1] == atomic_output]
-    manifest_tmp = manifest_replaces[0][0] if manifest_replaces else ""
-    cases.append(("write_manifest uses same-directory PID temp and os.replace",
-                  len(manifest_replaces) == 1
-                  and os.path.dirname(manifest_tmp) == os.path.dirname(atomic_output)
-                  and str(os.getpid()) in os.path.basename(manifest_tmp),
-                  repr(manifest_replaces)))
+    sparse_row = next((row for row in sidecar_rows(records) if row.get("label") == sparse_label), {})
+    cases.append(("missing servedModel remains unknown", sparse_row.get("model") == "?", json.dumps(sparse_row)))
+    cases.append(("missing usage remains null on the row",
+                  "inp" in sparse_row and sparse_row["inp"] is None and sparse_row["secs"] is None,
+                  json.dumps(sparse_row)))
 
     dump(os.path.join(records, "array.record.json"), [])
     with open(os.path.join(records, "broken.record.json"), "w", encoding="utf-8") as fh:
         fh.write("{")
     try:
         sidecar_diagnostics = []
-        isolated_sidecar = om.collect_sidecar_records(records, sidecar_diagnostics)
+        isolated_sidecar = sidecar_rows(records, sidecar_diagnostics)
         sidecar_isolated = any(row.get("label") == side_label for row in isolated_sidecar)
     except Exception as exc:
         sidecar_isolated = False
@@ -551,91 +403,13 @@ def main():
     dump(os.path.join(tier_records, "rk-bare.record.json"), {
         "label": "rk-bare", "transport": "anthropic", "servedModel": "claude-sonnet-5", "effort": "medium",
         "exitCode": 0})
-    side_rows = {r["label"]: r for r in om.collect_sidecar_records(tier_records)}
+    side_rows = {r["label"]: r for r in sidecar_rows(tier_records)}
     cases.append(("a sidecar record's toolProfile.tier and parentSessionId reach the row",
                   side_rows["rk-prof"].get("tier") == "executor" and side_rows["rk-prof"].get("session_id") == "parent-abc",
                   json.dumps(side_rows["rk-prof"])))
     cases.append(("a sidecar record with no tier or parent adds neither key",
                   all("tier" not in side_rows[k] and "session_id" not in side_rows[k]
                       for k in ("rk-old", "rk-bare")), json.dumps(side_rows)))
-
-    # S-D: drift lists requested-vs-attested differences for model, transport and currency.
-    def drift_of(request, source_rows_wf=None, source_rows_side=None, label="rk-drift"):
-        req = {"label": label, "requested": request}
-        built = om.build_manifest(seed("d", [req], route="single"),
-                                  workflow_rows=source_rows_wf or [], sidecar_rows=source_rows_side or [])
-        return built["jobs"][0].get("drift", "absent")
-
-    def _list(value):
-        return value if isinstance(value, list) else []
-
-    # Names come from the live registry, so a roster change never breaks these cases.
-    reg = om.model_registry.load()
-    row_a = reg["models"][0]
-    row_b = next(m for m in reg["models"] if m["id"] != row_a["id"] and m["transport"] != row_a["transport"])
-    plan_name, plan_cfg = next((n, c) for n, c in reg["transports"].items() if c.get("planOf"))
-    route = plan_cfg["planOf"]
-    side_row = {"label": "rk-drift", "run": "r", "model": row_a["id"], "transport": route,
-                "currency": "plan-quota", "state": "exit-0"}
-    wf_row = {"label": "rk-drift", "run": "r", "source": "workflow", "model": row_a["alias"],
-              "served_model": None, "state": "done"}
-    unset = {"model": None, "transport": None, "currency": None}
-    cases.append(("a sidecar row served another model than the alias reports one model drift",
-                  drift_of(dict(unset, model=row_b["alias"]), source_rows_side=[side_row])
-                  == [{"field": "model", "requested": row_b["alias"], "effective": row_a["id"]}],
-                  "drift"))
-    cases.append(("an alias against its own resolved id reports no drift",
-                  drift_of(dict(unset, model=row_a["alias"]), source_rows_side=[side_row]) == [],
-                  "drift"))
-    cases.append(("a plan transport against its route reports no transport drift",
-                  drift_of(dict(unset, transport=plan_name), source_rows_side=[side_row]) == [],
-                  "drift"))
-    cases.append(("a different transport and currency each report one drift entry",
-                  [d["field"] for d in _list(drift_of(
-                      dict(unset, transport=row_b["transport"], currency="marginal-usd"),
-                      source_rows_side=[side_row]))] == ["transport", "currency"],
-                  "drift"))
-    cases.append(("an unset requested value reports no drift",
-                  drift_of(unset, source_rows_side=[side_row]) == [], "drift"))
-    cases.append(("a Workflow row with a null served model reports no drift",
-                  drift_of(dict(unset, model=row_b["alias"]), source_rows_wf=[wf_row]) == [], "drift"))
-    cases.append(("a Workflow row served another model reports a model drift",
-                  [d["field"] for d in _list(drift_of(
-                      dict(unset, model=row_b["alias"]),
-                      source_rows_wf=[dict(wf_row, served_model=row_a["id"])]))] == ["model"],
-                  "drift"))
-    cases.append(("a mixed served set drifts when any member differs from the alias",
-                  [d["field"] for d in _list(drift_of(
-                      dict(unset, model=row_a["alias"]),
-                      source_rows_wf=[dict(wf_row, served_model="mixed:%s,%s" % (row_a["id"], row_b["id"]))]))]
-                  == ["model"],
-                  "drift"))
-    cases.append(("effort never drifts",
-                  all(d["field"] != "effort" for d in _list(drift_of(
-                      dict(unset, effort="high"), source_rows_side=[dict(side_row, effort="low")]))),
-                  "drift"))
-    try:
-        om.build_manifest(seed("d", [{"label": "rk-drift", "requested": {}}], route="single"),
-                          workflow_rows=[], sidecar_rows=[])
-        cases.append(("a label with no evidence row is still refused", False, "no ManifestError"))
-    except om.ManifestError as exc:
-        cases.append(("a label with no evidence row is still refused", "expected exactly 1" in str(exc), str(exc)))
-
-    # S2: the seed holds each job's requested pins, from a dispatch.js args object or a sidecar jobs file
-    wf_args = {"jobs": [{"label": "seed-wf", "promptPath": "p.md", "model": "requested-wf", "effort": "low",
-                         "agentType": "general-purpose", "role": "executor"}], "spillDir": "unused"}
-    side_jobs = [{"label": side_label, "model": "proof-other-model", "effort": "high", "agentType": "general-purpose"}]
-    wf_seed = om.seed_from_jobs(wf_args["jobs"])
-    side_seed = om.seed_from_jobs(side_jobs)
-    cases.append(("seed_from_jobs keeps a dispatch.js job's requested label, model and effort",
-                  [(r["label"], r["model"], r["effort"]) for r in wf_seed["jobs"]] == [("seed-wf", "requested-wf", "low")],
-                  json.dumps(wf_seed)))
-    cases.append(("seed_from_jobs keeps a sidecar job's requested label, model and effort",
-                  [(r["label"], r["model"], r["effort"]) for r in side_seed["jobs"]] == [(side_label, "proof-other-model", "high")],
-                  json.dumps(side_seed)))
-    drifted = om.build_manifest(side_seed, workflow_rows=[], sidecar_rows=sidecar_evidence)
-    cases.append(("a manifest built from a seed records model drift when the served model differs",
-                  any(d["field"] == "model" for d in drifted["jobs"][0]["drift"]), json.dumps(drifted["jobs"][0])))
 
     passed = failed = 0
     for label, ok, detail in cases:
@@ -645,7 +419,7 @@ def main():
         else:
             failed += 1
             print("     " + detail)
-    print(f"orchestration manifest: {passed} passed, {failed} failed")
+    print(f"orchestration collectors: {passed} passed, {failed} failed")
     return 1 if failed else 0
 
 

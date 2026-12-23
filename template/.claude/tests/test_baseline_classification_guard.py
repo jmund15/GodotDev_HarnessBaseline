@@ -310,7 +310,7 @@ def main() -> int:
                 _write(message, "x\n")
                 check("26 " + label, pre_bash_dispatch.commit_time(str(message), {}, cwd), "ALLOW")
             else:
-                code, out, err, hso = call_hook(str(DISPATCH), json.dumps(payload), env=env, cwd=str(REPO))
+                code, out, err, hso = call_hook(str(HOOKS_DIR / "pre_bash.py"), json.dumps(payload), env=env, cwd=str(REPO))
                 ok = code == 0 and hso.get("permissionDecision") != "deny" and "Traceback" not in err
                 cases.append(("26 " + label, ok, "" if ok else "%s %r %r" % (code, out[:300], err[:300])))
     finally:

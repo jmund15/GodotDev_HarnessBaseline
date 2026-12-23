@@ -32,9 +32,7 @@ def mr():
 # (retired name, a token of the replacement the caller acts on)
 RETIRED = [
     ("ladder-slice", "for-role"),
-    ("sidecar-fields", "launch-fields"),
     ("transport-status", "available"),
-    ("effort-avoid", "launch-fields"),
 ]
 
 
