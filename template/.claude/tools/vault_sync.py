@@ -62,6 +62,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
@@ -517,13 +518,18 @@ def _chmod_tree(root: Path, file_mode: int, dir_mode: int) -> None:
 
 
 def _writable_file(folder: Path) -> Path | None:
-    """A writable file under folder, or None. A mirror extract is wholly read-only; a live vault is not."""
+    """A file under folder whose mode has a write bit, or None. A mirror extract is wholly read-only; a live vault is
+    not. The mode is read, never `os.access`, because root can write a read-only file."""
     if not folder.is_dir():
         return None
     for base, _dirs, files in os.walk(folder):
         for name in files:
             path = Path(base) / name
-            if os.access(path, os.W_OK):
+            try:
+                mode = path.stat().st_mode
+            except OSError:
+                continue
+            if mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH):
                 return path
     return None
 

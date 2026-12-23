@@ -21,8 +21,9 @@ and reading the owner's words for consent failed repeatedly, so the permission p
 A task this session did not launch (a subagent's, a peer's) is denied: its own launcher or session stops it.
 
 A second floor guard in the same hook denies a Bash/PowerShell command that sends a terminal window a close message,
-in the command, a heredoc or a `.claude/scratch/` script a stage runs (`window_close_verdict`). It has no text
-override: a reason the agent writes into the call proves no ownership of the window.
+in the command, a heredoc or a `.claude/scratch/` script a stage runs (`window_close_verdict`). It matches the call,
+never a bare mention, so a close whose code is a plain decimal or is built at run time passes (accepted misses). It has
+no text override: a reason the agent writes into the call proves no ownership of the window.
 
 WHY THIS EXISTS: a process list shows command tails TRUNCATED, and a session that matched the wrong row of one
 (v1's `shell_census.py`, which handed over `taskkill /PID <pid> /T /F`) killed its own paid fan-out run.
@@ -226,9 +227,18 @@ def stop_verdict(cmd):
 
 # Closing terminal windows by message. Every Windows Terminal window belongs to one WindowsTerminal.exe, and a title
 # follows the foreground command, so a `python.exe` title is a live session as often as a dead launch-error window.
-# The text is any language (a scratch .py or .ps1 the call runs), so this is a text match.
-WINDOW_CLOSE_RE = re.compile(
-    r"CloseMainWindow|\bWM_CLOSE\b|\bSC_CLOSE\b|0xF060|\b(?:Post|Send)Message\w*\s*\([^)]*0x(?:0*10|112)\b", re.I)
+# The text is any language (a scratch .py or .ps1 the call runs), so this is a text match, on the shape of the call: a
+# search or a note that only names these words closes nothing. A close code may sit apart from the send that uses it.
+WINDOW_CLOSE_CALL_RE = re.compile(
+    r"\.CloseMainWindow\b|\bCloseMainWindow\s*\(|(?:%|\bforeach(?:-object)?)\s+(?:-membername\s+)?[\"']?CloseMainWindow\b"
+    r"|\b(?:Post|Send)Message\w*\s*\([^)]*0x(?:0*10|112)\b", re.I)
+WINDOW_SEND_RE = re.compile(r"(?:\.|::)(?:Post|Send)\w*Message\w*|\b(?:Post|Send)\w*Message\w*\s*\(", re.I)
+WINDOW_CLOSE_CODE_RE = re.compile(r"\bWM_CLOSE\b|\bSC_CLOSE\b|\b0xF060\b", re.I)
+
+
+def _closes_a_window(text):
+    return bool(WINDOW_CLOSE_CALL_RE.search(text)
+                or WINDOW_SEND_RE.search(text) and WINDOW_CLOSE_CODE_RE.search(text))
 
 
 # Reader arguments are data; `_stages` visits their executing substitutions separately.
@@ -286,7 +296,7 @@ def window_close_verdict(cmd, cwd=None):
         body = _read_script(token, cwd) if scratch else None
         if body:
             texts.append(body)
-    if not any(WINDOW_CLOSE_RE.search(t) for t in texts):
+    if not any(map(_closes_a_window, texts)):
         return None
     return ("BLOCKED window close (CLAUDE.core.md §Shell Discipline) — terminal windows share one WindowsTerminal.exe, "
             "and a window's title follows its foreground command, so no title or process name tells a dead error "

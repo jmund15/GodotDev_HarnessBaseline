@@ -450,9 +450,9 @@ def resolve_servers(logical_names, candidates, registered=None):
             keys.append(key)
     if missing:
         have = ", ".join(sorted(k for k, _ in candidates)) or "none"
-        raise ValueError("MCP server(s) not registered in this config: %s (registered: %s). "
-                         "A requested server the config does not define is an error, not a "
-                         "server silently dropped." % (", ".join(missing), have))
+        raise ValueError("MCP server(s) not registered in this config: %s (registered: %s). Register each one; "
+                         "a job that asked for one with `+mcp:` and can do without it drops that item."
+                         % (", ".join(missing), have))
     if registered is not None:
         registered.update(mapping)
     return keys, mapping
@@ -592,9 +592,6 @@ def _resolve_row(kind, row, tools_csv, add, remove, base_builtins, candidates, t
                          "there. Drop %s from -t."
                          % (", ".join("mcp:" + s for s in asked), transport, ", ".join("+mcp:" + s for s in asked)))
     servers = [s for s in servers if s not in dropped]
-    deferred = policy.get("mcp") == "defer" and bool(servers)
-    if deferred:
-        builtins = _canonical(builtins + [DEFER_TOOL], table["canonicalOrder"])
 
     if not builtins:
         raise ValueError("resolved built-ins are empty: the child could not read its brief")
@@ -608,17 +605,19 @@ def _resolve_row(kind, row, tools_csv, add, remove, base_builtins, candidates, t
     else:
         if candidates is None:
             candidates = load_registrations()
-        # A repo-scoped server (the table's `repoScopedServers`) that the row supplies by default and
-        # the workdir's repo does not register is left out, not refused: the workdir is outside the
-        # repo (a benchmark arm root, which must not read the repo). A requested one still refuses.
-        if mode in ("shape-default", "delta", "task-base"):
-            left = [s for s in default_servers if s in table.get("repoScopedServers", [])
-                    and s not in add_servers and s in servers and registered_key(s, candidates) is None]
+        # A kind's default server is used where the config registers it and left out, by name, where it does not: a
+        # cloud session starts no plugin, a workdir outside the repo has no `git`, and refusing there refuses every
+        # job. A server the job asks for refuses, and so does an internal kind's, which measures a fixed tool frame.
+        if mode in ("shape-default", "delta") and not row.get("internal"):
+            left = [s for s in servers if s not in add_servers and registered_key(s, candidates) is None]
+            servers = [s for s in servers if s not in left]
             if left:
-                servers = [s for s in servers if s not in left]
-                print("[sidecar] left out %s from the default profile: no git repo at the workdir registers it"
+                print("[sidecar] left out %s from the kind's defaults: this config does not register it"
                       % ", ".join("mcp:" + s for s in left), file=sys.stderr)
         keys, mapping = resolve_servers(servers, candidates, registered=registered)
+    deferred = policy.get("mcp") == "defer" and bool(servers)
+    if deferred:
+        builtins = _canonical(builtins + [DEFER_TOOL], table["canonicalOrder"])
 
     profile = {
         "kind": kind,
@@ -784,10 +783,13 @@ def native_agent_type(profile, table=None):
         if (variant.get("kind") == profile.get("kind") and sorted(variant.get("add") or []) == add
                 and sorted(variant.get("remove") or []) == remove and variant.get("agentType")):
             return variant["agentType"]
+    fix = "Drop the delta"
+    if not any(item.startswith(MCP_PREFIX) for item in add + remove):   # a `variants` entry holds built-ins only
+        fix += (", or add a `variants` entry for it to guards/tool_profiles.json and render it with "
+                "`tool_profiles.py agents --write`")
     raise ValueError("kind %r with %s has no covering agent file: `agent()` takes no tools option, so a "
-                     "native job runs only as a generated agent type. Drop the delta, or add a `variants` "
-                     "entry for it to guards/tool_profiles.json and render it with `tool_profiles.py agents --write`"
-                     % (profile.get("kind"), " ".join(["+%s" % a for a in add] + ["-%s" % r for r in remove])))
+                     "native job runs only as a generated agent type. %s"
+                     % (profile.get("kind"), " ".join(["+%s" % a for a in add] + ["-%s" % r for r in remove]), fix))
 
 
 def kind_guard(kind, table=None):
@@ -917,8 +919,9 @@ def render_agents(table, candidates):
     it), then `ToolSearch` when any server is listed, because MCP tool schemas load deferred. A row's
     `denyTools` become a `disallowedTools:` line, so a read-only type holds the server minus its writers. A
     variant is its kind's row with the signed built-in delta applied, in canonical order. A
-    repo-scoped server the repo does not register is left out, as `resolve_kind` leaves it out of a
-    default profile; any other missing server refuses.
+    repo-scoped server (the table's `repoScopedServers`) the repo does not register is left out, because the
+    repo's config is the same on every machine. Any other missing server refuses: the committed files serve
+    every machine, and a render on one without the server would drop it for all of them.
     """
     out = {}
     rows = []

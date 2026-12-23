@@ -48,14 +48,14 @@ class Conformance(unittest.TestCase):
                     overnight.arm("old goal", root)
                     overnight.owner_return({"session_id": "j8", "cwd": root, "prompt": text})
                 return overnight.armed(root, "j8")
-        # overnight.md Owner stop: only `/overnight off` or `/overnight_review` ends the run; any other owner
+        # overnight.md Owner stop: only `/overnight off` ends the run; any other owner
         # message, a new goal included, leaves it armed.
         for text in ("/overnight a new goal", "/overnight\nnew goal",
                      "<command-message>overnight</command-message>\n<command-name>/overnight</command-name>\n<command-args>new goal</command-args>"):
             self.assertTrue(armed_after(text), text)
-        for text in ("/overnight off", "/overnight_review",
+        for text in ("/overnight off",
                      "<command-message>overnight</command-message>\n<command-name>/overnight</command-name>\n<command-args>off</command-args>",
-                     "<command-name>/overnight_review</command-name>\n<command-args>notes</command-args>"):
+                     "<command-name>/overnight</command-name>\n<command-args>off notes</command-args>"):
             self.assertFalse(armed_after(text), text)
         self.assertIsNone(overnight._owner_body('<agent-message>/overnight new goal</agent-message>'))
 

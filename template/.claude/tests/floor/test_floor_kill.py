@@ -101,6 +101,10 @@ WINDOW_CLOSERS = {
     "a SendMessageTimeout SC_CLOSE sweep": 'python3 - <<EOF\nu.SendMessageTimeoutW(h, 0x112, 0xF060, 0, 2, 2000, None)\nEOF',
     "a PostMessage WM_CLOSE": "powershell -Command \"[W]::PostMessage($h, 0x10, 0, 0)\"",
     "CloseMainWindow": "powershell -Command \"Get-Process python | ForEach-Object { $_.CloseMainWindow() }\"",
+    "a CloseMainWindow member call": "powershell -Command \"Get-Process python | % CloseMainWindow\"",
+    "a named close code": "python3 - <<EOF\nWM_CLOSE = 16\nfor h in found:\n    user32.PostMessageW(h, WM_CLOSE, 0, 0)\nEOF",
+    "a send function kept in a name": "python3 - <<EOF\nsend = user32.SendMessageW\nsend(h, WM_CLOSE, 0, 0)\nEOF",
+    "a SendNotifyMessage": "powershell -Command \"[W]::SendNotifyMessage($h, $WM_CLOSE, 0, 0)\"",
 }
 WINDOW_DENIED = list(WINDOW_CLOSERS.values()) + [
     "HARNESS_ALLOW_WINDOW_CLOSE=mine " + WINDOW_CLOSERS["CloseMainWindow"],
@@ -118,6 +122,11 @@ WINDOW_ALLOWED = [
     'grep -n "foo; WM_CLOSE" x.py | head -5',
     'grep -n "CloseMainWindow\\\"|WM_CLOSE" x.py',
     "grep -n 'CloseMainWindow' .claude/hooks/kill_guard.py",
+    # a mention outside a reader: a search by git, by a script, in a message
+    'git grep -n -i "a denial\\|CloseMainWindow\\|WM_CLOSE" -- .claude',
+    "git log --oneline -S'WM_CLOSE' -- .claude/hooks",
+    "python3 - <<'EOF'\nimport re\nprint(re.findall(r'CloseMainWindow|PostMessage|WM_CLOSE|0xF060', open('x').read()))\nEOF",
+    "cat > notes.md <<'EOF'\nThe guard reads CloseMainWindow, SendMessage and SC_CLOSE.\nEOF",
 ]
 
 

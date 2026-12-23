@@ -100,4 +100,4 @@ When a `plan-pending` Part enters plan production, first enumerate every file to
 
 ## §7 — surfaces not cited inline
 
-**Not cited inline above:** the project's authoring and refactor skills (invoked AFTER approval, when the design maps to one of these authoring surfaces) · [`agents/doc_before_writing.md`](../../../commands/agents/doc_before_writing.md) (§1 existing-doc check pattern) · `obsidian_conventions` skill (wikilinks, heading anchors, vault write locations) · [`execution_depth.md`](../../_brainstorm_shared/execution_depth.md) (the triage this skill feeds).
+**Not cited inline above:** the project's authoring and refactor skills (invoked AFTER approval, when the design maps to one of these authoring surfaces) · [`agents/doc_before_writing.md`](../../../commands/agents/doc_before_writing.md) (finding the doc that exists, and rewriting it in place) · `obsidian_conventions` skill (wikilinks, heading anchors, vault write locations) · [`execution_depth.md`](../../_brainstorm_shared/execution_depth.md) (the triage this skill feeds).

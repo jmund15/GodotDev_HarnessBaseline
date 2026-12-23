@@ -1,126 +1,51 @@
 ---
-description: Reconcile the documentation Start Here index against the actual folder structure.
+description: Bring the documentation index, Start Here, in line with the docs that exist.
 disable-model-invocation: true
 ---
 
-## When This Runs
-- Called by `/doc_full` as Phase 4 (after all sub-agents complete and Quick Reference is written)
-- Can be called standalone at any time via `/doc_start_here_update`
+Bring `Start Here.md` in line with the docs that exist. It takes no argument. `/doc_full` runs it as its last step.
 
-## Phase 1 — Gather State
+`Start Here.md` is where a reader goes when they know what they need but not where it is. Each subject has **one row**, so a reader finds everything about it in one place.
 
-### 1a. Vault tooling
-Documentation reads/writes use native `Read`/`Write`/`Edit`/`Grep`/`Glob` on the vault path — see the `obsidian_conventions` skill.
+## 1. Compare
+1. List the docs folder. Sort it into subjects, domains and collections by [`documentation_structure.md`](agents/documentation_structure.md) §Telling folders apart.
+2. Read `Start Here.md`, then print the docs it does not link and the links that go nowhere:
+   ```bash
+   cd "<docs folder>"
+   find . -name '*.md' ! -path '*Archived*' ! -name 'Retrospective.md' ! -name 'Start Here.md' | sed 's|^\./||; s|\.md$||' | while read -r d; do
+     [ "${d##*/}" != _Overview ] && [ -f "$(dirname "$d")/_Overview.md" ] && continue
+     grep -qF "$d" "Start Here.md" || echo "no link: $d"; done
+   grep -oE '\[\[[^]|#\\]+' "Start Here.md" | cut -c3- | sort -u | while read -r l; do
+     find . -path "*/${l##*Documentation/}.md" | grep -q . || echo "goes nowhere: $l"; done
+   ```
+   It skips the pages inside a collection, because the collection's `_Overview.md` lists them. A link to a doc outside this folder prints as "goes nowhere"; check it by hand.
+3. Note any row under the wrong domain, and any description that no longer matches its doc.
 
-### 1b. List all system folders
-Use `Glob` on `DevProjects/{{PROJECT_NAME}}/Claude/Documentation/` (recursive) to list the folder tree.
-Build the **authoritative system list** by classifying each top-level folder:
+If nothing is wrong, and the page has the layout below, say it is up to date and stop.
 
-**Folder classification** — apply the Folder Classification rules from `agents/documentation_structure.md` to categorize each subfolder as archived, structural, domain, or system. Then:
-- **System folder** — contains doc-template `.md` files (Quick Reference, Architecture, Designer Usage, etc.) directly. System path = `{SystemName}`.
-- **Domain folder** — contains subfolders that are themselves system folders (and optionally a `_Hub.md`). Each subfolder's system path = `{DomainFolder}/{SystemName}`.
+## 2. Fix the rows
 
-Both flat systems and domain-nested systems are included in the unified system list. Each entry tracks its **system path** (used for doc reads and wikilinks) and **display name** (the leaf folder name, used in table rows).
+```markdown
+## {Domain}
+One sentence on what this domain covers. [[Networking/_Hub|How it fits together]]
 
-### 1c. Read Start Here
-Use `Read` on the vault path to read `DevProjects/{{PROJECT_NAME}}/Claude/Documentation/Start Here.md`.
+| Subject | What it is | Use it | Change it |
+|---|---|---|---|
+| [[Networking/Retries/Quick Reference\|Retries]] | Decides when a failed call runs again | [[Networking/Retries/Designer Usage\|Guide]] | [[Networking/Retries/Architecture\|Design]] |
+```
 
-### 1d. Compute the diff
-Compare folder names against all Obsidian `[[wikilinks]]` in Start Here to identify:
+- **Subject:** its everyday name, linked to its Quick Reference. When it has none, link the doc it has and name the gap in your report.
+- **What it is:** one plain sentence, taken from the opening of its Quick Reference. Say what it does for the reader, never a list of class names.
+- **Use it, Change it:** link the docs that exist. Leave the cell empty when there is none. Task guides go under "Use it". A guide for the whole domain goes in a line above the table.
+- **Collection:** one row, linked to its `_Overview.md`.
+- **Leftovers** (old design documents, checklists, session notes): give them no row. List them in your report, so the user can delete or archive them.
+- **Domain:** the folder the subject sits in. For a subject at the top level, use the heading that fits it best. When the page has no domains yet, use the domain folders, then `content_domains` in `adaptation.json` for what they leave out. Ask the user only when two domains fit equally well.
+- **Hub:** link `_Hub.md` when the domain has one. When a new subject changes how the domain fits together, update the hub too.
+- **A subject that is gone:** remove its row.
 
-- **New systems** — folders not referenced anywhere in Start Here
-- **Stale entries** — links in Start Here where the target folder no longer exists
-- **Entry point drift** — systems already in Start Here that link to a `Design Document`
-  but now have a `Quick Reference.md` available (check by listing the folder contents)
+## 3. Keep the rest
+- The top of the page says in a few lines which doc answers which need. Correct it when it no longer matches [`documentation_structure.md`](agents/documentation_structure.md) §What a subject's folder holds.
+- Keep the archive table, the notes and every other section the user wrote.
+- **An older layout** that lists each subject several times, by role and by domain, is merged into one row per subject. Carry over any description that says more than the row you would write.
 
-**If the diff is empty** (nothing new, nothing stale, no drift), report "Start Here is already
-up to date." and **exit without rewriting the file**.
-
----
-
-## Phase 2 — Classify New Systems
-
-For each new system identified in Phase 1d:
-
-### 2a. Read the best available doc
-Use `Read` on the vault path to read (in priority order), using the system path from Phase 1b:
-1. `{SystemPath}/Quick Reference.md`
-2. `{SystemPath}/Architecture.md`
-3. `{SystemPath}/Designer Usage.md` or `{SystemPath}/Usage.md`
-4. `{SystemPath}/Design Document.md`
-
-Where `{SystemPath}` is either `{SystemName}` (flat) or `{DomainFolder}/{SystemName}` (nested).
-
-### 2b. Classify domain
-Use the System Overview text and Related Systems callout to classify into one of these domains,
-plus the project's own rows from `adaptation.json` `content_domains` (each has a `name` and a
-`description`, typically naming the project's central content pipeline, e.g. ability/projectile/item
-spawn → collision → reaction → propagation). The table below is stack-generic.
-
-| Domain | Signals |
-|--------|---------|
-| **Environment** | world objects, destructibles, item/resource drops, contact effects, environment |
-| **Visual Effects** | rendering, particles, animation, trails, sprites, VFX, mesh, fragment, cloud |
-| **Combat & Stats** | damage, knockback, status effects, stat management, hitbox, hurtbox, combat |
-| **AI** | decision-making, steering, formation, behavior, navigation, pathfinding |
-| **Infrastructure** | pooling, shared utilities, cross-cutting framework, Jmodot core, submodule |
-
-### 2c. Ask if ambiguous
-If a system could plausibly fit two domains, ask the user:
-> "I'm placing `{SystemName}` in **{DomainA}** because [one-sentence reason]. Does that
-> sound right, or should it go in **{DomainB}**?"
-
-### 2d. Determine available docs
-For each new system, note which of these files exist in the folder:
-- `Quick Reference.md` — entry point for By Domain table
-- `Architecture.md` — warrants a Developer row in By Role
-- `Designer Usage.md` or `Usage.md` — warrants a Designer row in By Role
-- Any `.md` with "Design" in the name — fallback entry point if no Quick Reference
-
----
-
-## Phase 3 — Update Start Here
-
-Apply all changes in memory, then write the full updated file in a single
-`Write` call (overwrite). Never make partial writes.
-
-### Change rules
-
-**Adding a new system to By Domain:**
-- Place in the correct domain section table
-- For domain-nested systems, the domain folder name determines the domain — no classification needed
-- Entry point: `[[{SystemPath}/Quick Reference|{DisplayName}]]` if QR exists, else `[[{SystemPath}/{DocFileName}|Design Document]]`
-- Description: derive from the System Overview callout (1 sentence)
-- Display name: the leaf folder name (derive from the Quick Reference `# Title — Quick Reference` heading if available, else use folder name)
-
-**Adding a Designer row (By Role — "I'm a Designer"):**
-- Only if `Designer Usage.md` or `Usage.md` exists
-- Write a task-oriented row: `| {Action phrase: "Configure X" or "Set up Y"} | [[{SystemPath}/Designer Usage|{DisplayName}]] |`
-
-**Adding a Developer row (By Role — "I'm a Developer"):**
-- Only if `Architecture.md` exists
-- Write a topic row: `| {Topic: "{DisplayName} internals" or "How {DisplayName} works"} | [[{SystemPath}/Architecture|{DisplayName}]] |`
-
-**Path notation:** `{SystemPath}` is the full vault-relative path from Documentation/ (either `{SystemName}` for flat or `{DomainFolder}/{SystemName}` for nested). `{DisplayName}` is always the leaf system name. Wikilinks always include a display alias to keep table rows readable regardless of nesting depth.
-
-**Updating entry point drift:**
-- Replace the `Design Document` link with `Quick Reference` in the By Domain table row
-- Leave By Role tables unchanged (they link to specific doc types)
-
-**Removing a stale entry:**
-- Remove the row from every table it appears in
-- Preserve all other rows exactly
-
-**Preserve exactly:**
-- The Welcome callout (static — never modify)
-- The Reading Order section (static — never modify)
-- All existing rows that have no changes (preserve wikilinks and display aliases exactly)
-- The Archived Documentation table (append-only — never remove rows)
-- All section headers and ordering
-
----
-
-## Constraints
-- Never invent descriptions — derive them from the Quick Reference System Overview
-- Archived table is append-only — stale system removal does NOT touch archived entries
-- Keep this lightweight — no sub-agents needed.
+Write the whole page once, then report the rows added, removed and changed.

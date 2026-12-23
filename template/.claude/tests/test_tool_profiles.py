@@ -477,7 +477,7 @@ def _repo_scope_case():
         prof, err, _c = kind("scout", outside)
         check("a workdir in no repo resolves scout without git and without error",
               (["semantic-search"], True),
-              (prof["mcpServers"] if isinstance(prof, dict) else prof, "git" in err and "repo" in err))
+              (prof["mcpServers"] if isinstance(prof, dict) else prof, "mcp:git" in err))
         prof, err, cands = kind("scout", deep)
         check("a repo subdirectory resolves scout with git", (["semantic-search", "git"], ""),
               (prof["mcpServers"] if isinstance(prof, dict) else prof, err))
@@ -489,10 +489,26 @@ def _repo_scope_case():
               isinstance(prof, str) and "not registered in this config: git" in prof)
         with open(os.path.join(home, ".claude.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"mcpServers": {"ai-worker": {"command": "aiw"}}}, fh)
-        prof, _e, _c = kind("scout", outside)
-        check("an unregistered non-repo-scoped default (semantic-search) still errors", True,
+        # A kind's default server is used where it is registered: a cloud session starts no plugin, so none registers there.
+        for name, kept in (("scout", ["git"]), ("author", [])):
+            prof, err, _c = kind(name, deep)
+            check("%s resolves without its unregistered default semantic-search and says so" % name, (kept, True),
+                  (prof["mcpServers"] if isinstance(prof, dict) else prof, "semantic-search" in err))
+            check("...as the kind's own agent type", "lane-survey" if name == "scout" else "lane-author",
+                  tp.native_agent_type(prof) if isinstance(prof, dict) else prof)
+        for asked in ("semantic-search", "ghost"):
+            prof, _e, _c = kind("gate", deep, add=["mcp:" + asked])
+            check("a requested %s that nothing registers errors" % asked, True,
+                  isinstance(prof, str) and "not registered in this config: " + asked in prof)
+        for name, delivery in (("author", (False, None)), ("scout", (True, "deferred"))):
+            with contextlib.redirect_stderr(io.StringIO()):
+                prof = tp.resolve_kind(name, route="launcher", candidates=tp.load_registrations(home, deep),
+                                       transport="anthropic")[0]
+            check("%s on a deferring route gets ToolSearch only while a server is left to load" % name, delivery,
+                  (tp.DEFER_TOOL in prof["builtins"], prof.get("mcpDelivery")))
+        prof, _e, _c = kind("bench-review", deep)
+        check("an internal kind keeps the refusal, because it measures a fixed tool frame", True,
               isinstance(prof, str) and "not registered in this config: semantic-search" in prof)
-
 
 _repo_scope_case()
 

@@ -87,6 +87,26 @@ def stale_clone_pinned_manifest():
         return lc.pinned_manifest(root, {"synced_commit": git(up, "rev-parse", "HEAD")})
 
 
+def absent_clone_pinned_manifest():
+    """`pinned_manifest` in a fresh checkout, which has no cache clone until something makes one."""
+    import subprocess
+
+    def git(cwd, *args):
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        up, root = Path(tmp, "up"), Path(tmp, "proj")
+        up.mkdir()
+        root.mkdir()
+        git(up, "init", "-q", "-b", "main")
+        (up / "baseline.manifest.json").write_text('{"files": []}', encoding="utf-8")
+        git(up, "add", "baseline.manifest.json")
+        git(up, "commit", "-q", "-m", "pin")
+        lock = {"baseline_repo": str(up), "baseline_ref": "main", "synced_commit": git(up, "rev-parse", "HEAD")}
+        return lc.pinned_manifest(root, lock), (root / ".claude" / ".cache" / "baseline-repo").is_dir()
+
+
 def dependencies(files, layers, relpath):
     """`row_dependencies(root, relpath)` over a planted tree whose lock ships `layers`."""
     with tempfile.TemporaryDirectory() as root:
@@ -528,6 +548,10 @@ def main():
     check("a pin the cache clone lacks is fetched from the baseline remote, then read",
           got == {"files": [{"path": "a", "layer": "pure"}]}, got)
 
+    got = absent_clone_pinned_manifest()
+    check("a checkout with no cache clone makes one from the baseline remote, then reads the pin",
+          got == ({"files": []}, True), got)
+
     with tempfile.TemporaryDirectory() as tmp:
         for rel, text in ((hook, "import tres_guard\n"), (guard, "x = 1\n")):
             Path(tmp, rel).parent.mkdir(parents=True, exist_ok=True)
@@ -626,7 +650,8 @@ def main():
     lock = json.loads(lock_path.read_text(encoding="utf-8"))
     manifest = lc.pinned_manifest(REPO, lock)
     if manifest is None:
-        print("CANNOT-RUN: the pinned baseline manifest is unreadable from .claude/.cache/baseline-repo")
+        print("CANNOT-RUN: the pinned baseline manifest is unreadable from .claude/.cache/baseline-repo, and the "
+              "baseline remote gave none; `baseline_sync.py check` prints why")
         return 2
     layers = lc.consumer_layers(lock, manifest)
     check("the consumer view holds the manifest and the lock", len(layers) > 500, len(layers))

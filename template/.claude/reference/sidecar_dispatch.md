@@ -64,7 +64,9 @@ On the anthropic route the child loads each MCP schema with ToolSearch (`select:
 Only for `-G arm`, the task row supplies the arm's built-ins. `-B <csv>` carries that row
 when a cell also adds a delta: `-G arm -B Read,Glob,Grep -t +mcp:ai-worker` is legal,
 while `-G arm -t +mcp:ai-worker` alone is not. An unregistered server, unknown kind,
-invalid removal or mixed CSV refuses before spend.
+invalid removal or mixed CSV refuses before spend. One case runs on instead: when a public kind's own
+default server is not registered, the job runs without it and a `[sidecar] left out` line names it, because
+refusing would stop every job on a machine without that server.
 
 **A dispatch is never granted `Workflow` or `Agent`**: orchestration stays with the calling session. The CLI could grant them, so this is policy: the resolver refuses both in any `-t`, delta or arm task row. The one exception is the `bench-score` row, the score daemon's driver, whose whole job is one `Workflow(score_cell.js)` call.
 

@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -69,6 +70,7 @@ class UnknownsAndArchiveTests(unittest.TestCase):
         self.assertEqual("sidecar-launch-one", om._sidecar_record_row(first)["run"])
         self.assertEqual("sidecar-launch-two", om._sidecar_record_row(second)["run"])
 
+    @mock.patch.dict(os.environ, {"CLAUDE_CODE_REMOTE": ""})
     def test_archive_chunks_rows_and_rejects_an_impossible_row(self):
         old_max, old_rotations = om.ARCHIVE_MAX_BYTES, om.ARCHIVE_MAX_ROTATIONS
         om.ARCHIVE_MAX_BYTES, om.ARCHIVE_MAX_ROTATIONS = 80, 3

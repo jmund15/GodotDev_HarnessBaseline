@@ -125,10 +125,9 @@ class OvernightTests(unittest.TestCase):
     def test_owner_prompt_without_the_keyword_keeps_the_run_armed(self):
         self.arm()
         for text in ("morning, what happened?", "<system-reminder>ctx</system-reminder>\nok go on",
-                     "overnight went badly, why?", "/overnight review", "overnight_review went badly",
-                     "/overnight_reviewer", "what does /overnight offer?",
-                     "Don't run /overnight_review yet", "ok, enough. /overnight off",
-                     "<pasted_content id=\"a1\">\n/overnight_review\n/overnight off\n</pasted_content id=\"a1\">"):
+                     "overnight went badly, why?", "/overnight review", "what does /overnight offer?",
+                     "Don't run /overnight off yet", "ok, enough. /overnight off",
+                     "<pasted_content id=\"a1\">\n/overnight off\n</pasted_content id=\"a1\">"):
             with self.subTest(text=text):
                 out = self.prompt(text)
                 self.assertTrue(self.marker().exists())
@@ -139,43 +138,20 @@ class OvernightTests(unittest.TestCase):
 
     def test_overnight_off_in_an_owner_prompt_ends_the_run(self):
         for text in ("/overnight off", "ok, enough.\n/overnight off", "<system-reminder>ctx</system-reminder>\n/overnight off",
-                     "/overnight --off",
+                     "/overnight --off", "/overnight off Q5 yes, and keep the branch",
                      "<command-name>/overnight</command-name>\n<command-args>--off</command-args>"):
             with self.subTest(text=text):
                 self.arm()
                 out = self.prompt(text)
                 self.assertFalse(self.marker().exists())
                 context = json.loads(out)["hookSpecificOutput"]["additionalContext"]
-                self.assertIn("ended", context)
+                self.assertIn("commands/overnight.md §Step 4", context)
                 self.assertNotIn("--arm", context)
                 self.assertEqual("allow", self.decision())
 
-    def test_overnight_review_in_an_owner_prompt_ends_the_run(self):
-        for text in ("/overnight_review", "/overnight_review 3", "ok, answered.\n/overnight_review",
-                     "<command-message>overnight_review</command-message>\n<command-name>/overnight_review</command-name>"):
-            with self.subTest(text=text):
-                self.arm()
-                out = self.prompt(text)
-                self.assertFalse(self.marker().exists())
-                context = json.loads(out)["hookSpecificOutput"]["additionalContext"]
-                self.assertIn("ended", context)
-                self.assertIn("/overnight_review", context)
-                self.assertNotIn("--arm", context)
-                self.assertEqual("allow", self.decision())
-
-    def test_overnight_review_ends_only_its_own_session_run(self):
-        self.arm()
-        self.prompt("/overnight_review", sid="two")
-        self.assertTrue(self.marker().exists())
-
-    def test_overnight_review_with_no_armed_run_changes_nothing(self):
-        self.assertEqual("", self.prompt("/overnight_review").strip())
+    def test_overnight_off_with_no_armed_run_changes_nothing(self):
+        self.assertEqual("", self.prompt("/overnight off").strip())
         self.assertFalse(self.marker().exists())
-
-    def test_overnight_review_from_a_runtime_envelope_does_not_end_the_run(self):
-        self.arm()
-        self.prompt('<task-notification><task-id>x</task-id>/overnight_review</task-notification>')
-        self.assertTrue(self.marker().exists())
 
     def test_overnight_off_from_a_runtime_envelope_does_not_end_the_run(self):
         self.arm()
@@ -226,7 +202,7 @@ class OvernightTests(unittest.TestCase):
         return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else ""
 
     def test_ending_a_run_names_each_q_row_still_open_in_this_sessions_close_doc(self):
-        for text in ("/overnight off", "/overnight_review Q5 yes"):
+        for text in ("/overnight off", "/overnight off Q5 yes"):
             with self.subTest(text=text):
                 self.arm()
                 self.vault_doc(rows=[self.new_row(), self.EVIDENCE, "",
@@ -254,13 +230,54 @@ class OvernightTests(unittest.TestCase):
         self.arm()
         context = self.context(self.prompt("/overnight off"))
         self.assertFalse(self.marker().exists())
-        self.assertIn("could not be read", context)
+        self.assertIn("AskUserQuestion", context)
+        self.assertNotIn("no Q row is open", context)
         self.assertIsNone(json.loads(self.ended().read_text(encoding="utf-8"))["open"])
+
+    def branch_doc(self, *rows):
+        """This session's Close doc outside the vault, where a session that cannot write the vault keeps it."""
+        doc = self.vault_doc(rows=rows)
+        away = self.root / "work" / doc.name
+        away.parent.mkdir(exist_ok=True)
+        doc.replace(away)
+        return away
+
+    def test_ending_a_run_reads_the_close_doc_it_validated_wherever_that_doc_sits(self):
+        for vault_there in (True, False):
+            with self.subTest(vault_there=vault_there):
+                self.arm()
+                doc = self.branch_doc(self.new_row(), self.EVIDENCE)
+                if not vault_there:
+                    (self.root / "vault").rename(self.root / "gone")
+                kept = self.call("--validate-close", str(doc))
+                self.assertEqual(0, kept.returncode, kept.stderr)
+                self.assertTrue(self.marker().exists())
+                self.assertIn("Q1", self.context(self.prompt("/overnight off")))
+                self.assertEqual([1], json.loads(self.ended().read_text(encoding="utf-8"))["open"])
+                self.assertIn("Q1", self.context(self.prompt("and now?")))
+                doc.write_text(doc.read_text(encoding="utf-8").replace(
+                    self.EVIDENCE, self.EVIDENCE + "\n" + self.RESOLVED), encoding="utf-8")
+                self.assertEqual("", self.prompt("and now?").strip())
+
+    def test_ending_a_run_that_finds_no_close_doc_never_reports_none_open(self):
+        for case in ("vault folder empty", "vault folder absent", "validated doc gone"):
+            with self.subTest(case=case):
+                self.arm()
+                doc = self.branch_doc(self.new_row(), self.EVIDENCE)
+                if case == "validated doc gone":
+                    self.assertEqual(0, self.call("--validate-close", str(doc)).returncode)
+                    doc.unlink()
+                if case == "vault folder absent":
+                    (self.root / "vault").rename(self.root / "gone")
+                context = self.context(self.prompt("/overnight off"))
+                self.assertNotIn("no Q row is open", context)
+                self.assertIn("AskUserQuestion", context)
+                self.assertIsNone(json.loads(self.ended().read_text(encoding="utf-8"))["open"])
 
     def test_an_open_row_is_named_on_each_owner_prompt_until_a_question_is_asked_or_it_resolves(self):
         self.arm()
         doc = self.vault_doc(rows=[self.new_row(), self.EVIDENCE])
-        self.prompt("/overnight_review")
+        self.prompt("/overnight off")
         later = self.context(self.prompt("so where are we?"))
         self.assertIn("Q1", later)
         self.assertIn("AskUserQuestion", later)
@@ -280,7 +297,7 @@ class OvernightTests(unittest.TestCase):
     def test_a_q_row_opened_after_the_owner_ended_the_run_fails_validation(self):
         self.arm()
         doc = self.vault_doc(rows=[self.new_row(), self.EVIDENCE])
-        self.prompt("/overnight_review")
+        self.prompt("/overnight off")
         kept = self.call("--validate-close", str(doc))
         self.assertEqual(0, kept.returncode, kept.stderr)
         self.assertIn("Q1", kept.stdout)
@@ -590,6 +607,15 @@ class OvernightTests(unittest.TestCase):
     def test_open_questions_on_an_empty_dir_is_empty(self):
         out = self.questions({})
         self.assertEqual({"docs_scanned": 0, "open": [], "malformed": [], "resolved": [], "unreadable": []}, out)
+
+    def test_a_dir_that_is_not_there_is_an_error_never_an_empty_list(self):
+        for mode in ("--open-questions", "--archive-closed"):
+            with self.subTest(mode=mode):
+                missing = self.root / "nowhere"
+                result = self.call(mode, str(missing))
+                self.assertEqual(2, result.returncode)
+                self.assertIn(str(missing), result.stderr)
+                self.assertFalse(missing.exists())
 
     def test_open_questions_without_a_dir_reads_the_vault_overnight_dir_from_the_baseline_lock(self):
         vault = self.root / "vault"

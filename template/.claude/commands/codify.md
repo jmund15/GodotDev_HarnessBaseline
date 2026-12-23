@@ -91,7 +91,7 @@ Direct `Edit` for skills, rules, commands, hooks, cold memory. A memory landing 
 
 **Write the verdict, not the incident.** The landed text is the rule, its trigger, and the one clause that makes it non-obvious. Its evidence goes to `auto-memory/archive/` or Obsidian, cited by name (`instruction_quality` §5).
 
-State every landing's byte delta. Focused audit admission and growth handling follow [`instruction_quality`](../skills/instruction_quality/SKILL.md) §5. Cut only what the audit classes unnecessary.
+Focused audit admission and growth handling follow [`instruction_quality`](../skills/instruction_quality/SKILL.md) §5. Cut only what the audit classes unnecessary.
 
 **Record a retirement trigger only when the rule can become wrong for a named reason**, and write none (no marker, no report row, no permanence label) when no invalidating condition is known. A rule that compensates a named model weakness is a registry driver note instead.
 
@@ -117,7 +117,7 @@ Rule:   <generalized statement>
 Surface: <row>  — rejected above it: <row: reason>, ...
 Admission and audit: <pre-trigger decision and reason; byte delta; hard-cap status; audit result> | not applicable
 Surface delta: removed <rules, files, checks, steps, generators> / added <same>
-Landed: <path> (<±bytes>)   [baseline: tracked | untracked]
+Landed: <path>   [baseline: tracked | untracked]
 Lifecycle: retire-when: <trigger> | review-by: <date>   (omit this row when no marker was recorded)
 Proof:  <check run> → <result>
 Held-if: <the observation in later real sessions that shows the fix held, and the step or tool that reads it>

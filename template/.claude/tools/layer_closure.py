@@ -163,13 +163,20 @@ def _cache_clone(root: Path) -> Path:
 
 
 def pinned_manifest(root: Path, lock: dict) -> dict | None:
-    """The manifest at the lock's pinned baseline commit, read from the sync engine's cache clone. A pin the clone
-    lacks is fetched from the baseline remote first."""
+    """The manifest at the lock's pinned baseline commit, read from the sync engine's cache clone. A missing clone is
+    made, and a pin the clone lacks fetched, from the baseline remote first."""
     import subprocess
     clone = _cache_clone(root)
     sha = lock.get("synced_commit")
-    if not sha or not clone.is_dir():
+    if not sha:
         return None
+    if not clone.is_dir():
+        # Imported here: baseline_sync imports this module.
+        import baseline_sync
+        try:
+            baseline_sync.ensure_baseline(lock, clone.parents[2], None).close()
+        except baseline_sync.BaselineError:
+            return None
     def show():
         return subprocess.run(["git", "-C", str(clone), "show", f"{sha}:baseline.manifest.json"],
                               capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL)

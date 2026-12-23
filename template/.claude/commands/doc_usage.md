@@ -1,105 +1,33 @@
 ---
-description: Create or update an Obsidian Usage Guide for a system or feature.
+description: Write the guide to using something - setting it up, tuning it or doing one task with it.
 disable-model-invocation: true
 ---
 
-## Audience
-A smart, experienced game designer/developer who needs to USE this system effectively in the project's editor. They don't need to know how the code works internally — they need to know what to do, what to expect, and what to avoid.
+Write or update a usage guide: how to get a result from something without knowing how it works inside.
 
-## Before Writing
+`$ARGUMENTS` names the subject. Follow [`doc_before_writing.md`](agents/doc_before_writing.md) from start to finish; this file adds the reader and the sections.
 
-Follow steps 1-3 from [Doc Before Writing](agents/doc_before_writing.md). Target doc path: `{SystemName}/Designer Usage.md`.
+- **The subject is a system, feature or tool:** write `Designer Usage.md` (`type: usage`) in its folder.
+- **The subject is one task or workflow** ("add a data source"): write `{Task}.md` (`type: guide`), in the folder of the system or domain it serves. The steps are the body of the doc.
 
-### 4. Read the Codebase
-- Read all relevant source files for the system (scripts, resources, scenes).
-- Identify all exported/configurable properties, configuration points, and editor-facing interfaces.
-- Understand the runtime behavior and in-game effects.
+## The reader
+Someone who wants a result. They work in the editor, a data file or the command line, and they know the project but not this. They ask:
+- What can I do with this?
+- What is the quickest way to see it working?
+- How do I get the effect I have in mind?
+- What does this setting do, and what is a sensible value?
+- It looks wrong. What did I miss?
 
-### 5. Write via `write_doc`
-When you delegate the prose to `write_doc`, follow **Reason, Then Delegate** in [Doc Before Writing](agents/doc_before_writing.md) with `doc_type="usage"` and `Voice/tone: instructional second-person`. *Offline note:* `environment_bootstrap` §Tool provenance decides whether `mcp__ai-worker__write_doc` is offline; when offline, author the prose natively per `obsidian_conventions`, keeping this file's structure and voice rules. The Document Structure below is the spec's `Outline` — not prose for you to type.
+## Sections
 
-## Document Structure
+| Section | What it gives the reader | Skip it when |
+|---|---|---|
+| *(opening)* | What you can do with it, and what the result looks like | Never |
+| Set it up | The fewest steps to a result you can see. Each step names the exact file, node or field, and the last says what you should see | It already runs with no setup |
+| Common tasks | One section per job, titled the way the reader would say it ("Make retries slower"): the steps, then the result. Where two methods do the same job, give each its own section and say when to pick it | Setup covers it |
+| Settings | A table: setting, what it changes in the result, default, where it is set. Say what a higher value does, what zero or empty does, and which settings act together | Nothing is tunable |
+| When it looks wrong | What you see, the setting or step behind it, how to fix it | Nothing goes wrong quietly |
 
-Place at: `DevProjects/{{PROJECT_NAME}}/Claude/Documentation/{SystemName}/Designer Usage.md` (absolute vault path → `doc_path`)
+Write to "you", and give an instruction before its explanation. Leave out internals and the code API; link to `Architecture.md` for them.
 
-```markdown
-# {SystemName} — Designer Usage
-
-> [!abstract] Executive Summary
-> 2-3 sentence description of what this system does and why a designer would use it.
-
-## Table of Contents
-- [[#Quick Start]]
-- [[#Usage Guide]]
-- [[#Configuration Reference]]
-- [[#Common Mistakes & Pitfalls]]
-- [[#Tips & Power Usage]]
-- [[#Changelog]]
-
-## Quick Start
-Minimal steps (3-5) to get the system working in a basic configuration.
-The reader should be able to follow these and see a result immediately.
-
-## Usage Guide
-Step-by-step editor workflow with concrete examples.
-
-> [!example]- Setting Up {Component/Feature} in the Editor
-> Detailed steps for configuring this in the editor (e.g. an inspector or scene tree).
-> Include which nodes to add, which resources to create, which exports to set.
-
-> [!example]- Expected In-Game Behavior
-> What happens at runtime when configured correctly.
-> Include 2-3 concrete use cases showing "if you set X to Y, the result is Z."
->
-> **Runtime flow** — include when the behavior spans 3+ actors/systems; a sequence diagram shows causality and ordering that prose flattens. Follow the `mermaid_diagrams` skill.
-> ```mermaid
-> sequenceDiagram
->     Designer->>System: configures Export X
->     System->>GameManager: registers on scene load
->     GameManager->>System: triggers on game event
->     System->>Player: applies visible result
-> ```
-
-> [!example]- {Additional Workflow Sections as Needed}
-> One callout per distinct workflow or configuration scenario.
-
-## Configuration Reference
-
-> [!info]- Properties & Exports
-> Table of all key configurable properties:
-> | Property | Type | Default | Description |
-> |----------|------|---------|-------------|
-> | ... | ... | ... | ... |
-
-> [!info]- Resource Types
-> Any authored data resources the designer needs to create or configure.
-
-## Common Mistakes & Pitfalls
-
-> [!warning]- {Mistake Title}
-> What goes wrong, why, and how to fix/avoid it.
-
-## Tips & Power Usage
-
-> [!tip]- {Tip Title}
-> Advanced usage patterns, shortcuts, or non-obvious capabilities.
-
-## Changelog
-| Date | Summary |
-|------|---------|
-| YYYY-MM-DD | Initial creation / Description of update |
-
-> [!info] Related Documents
-> - [[Architecture]] — Code structure and design decisions
-> - [[Retrospective]] — Development history
-> - [[Quick Reference]] — System overview and document index
-```
-
-## Update Behavior
-- **New doc:** spec carries the full structure above; `write_doc` writes the whole file.
-- **Existing doc:** per *Reason, Then Delegate* — `Read` it, call `write_doc` with an `Outline` of only the changed/new-capability sections, `Edit`-merge those in, and append a new Changelog row with today's date and a summary. Untouched sections never pass through the worker.
-- **Quick Reference:** If `Quick Reference.md` exists in the same folder, update the Usage entry in its Document Index and Key Reference Table to reflect current content.
-
-## Formatting Rules
-Obsidian callout/wikilink formatting is auto-injected worker-side (`modifier.obsidian`); the callout map below is structural guidance to fold into the spec, not something you hand-format.
-- Callout types: `tip` (recommendations), `warning` (pitfalls), `example` (walkthroughs), `info` (reference data), `question` (rationale)
+**Check your steps against a finished example** in the project, one that works. Compare it with what your steps would produce, field by field. Anything it sets that your steps do not is a missing step, unless the result is the same without it. When the example sets many, start the steps by copying it. When no one example covers the whole route, run the steps yourself. If you cannot, say in the doc that nobody has tried them from start to end.

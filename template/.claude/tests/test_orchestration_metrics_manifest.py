@@ -345,6 +345,7 @@ def main():
         om.ARCHIVE = retention_archive
         om.ARCHIVE_MAX_BYTES = 128
         om.ARCHIVE_MAX_ROTATIONS = 2
+        remote = os.environ.pop("CLAUDE_CODE_REMOTE", None)
         try:
             for index in range(4):
                 om._archive_rows_atomic([{
@@ -353,10 +354,21 @@ def main():
                     "effort": "low",
                 }])
             archived_runs, _ = om.load_run_ledger()
+            os.environ["CLAUDE_CODE_REMOTE"] = "true"
+            om.ARCHIVE = os.path.join(root, "cloud.jsonl")
+            for index in range(4):
+                om._archive_rows_atomic([{"run": "cloud-%d" % index, "label": "x" * 40, "effort": "low"}])
+            with open(om.ARCHIVE, encoding="utf-8") as fh:
+                cloud_runs = [json.loads(line)["run"] for line in fh]
         finally:
             om.ARCHIVE = old_archive
             om.ARCHIVE_MAX_BYTES = old_max
             om.ARCHIVE_MAX_ROTATIONS = old_rotations
+            os.environ.pop("CLAUDE_CODE_REMOTE", None)
+            if remote is not None:
+                os.environ["CLAUDE_CODE_REMOTE"] = remote
+        cases.append(("a cloud session keeps every row in the committed file: git ignores a rotated one",
+                      cloud_runs == ["cloud-%d" % index for index in range(4)], repr(cloud_runs)))
         cases.append(("archive retention uses bounded safe rotation",
                       os.path.exists(retention_archive + ".1")
                       and os.path.exists(retention_archive + ".2")

@@ -91,10 +91,10 @@ DELEGATE_TOOL_GRANT_HEAD = """\
 [delegate tool grant — overrides tool routing wherever CLAUDE.core.md §9 or a rails block names an absent tool]
 """
 DELEGATE_SEARCH_GRANT = (
-    "- semantic-search IS available here (mcp__plugin_semantic-search_semantic-search__search, same name as a normal session). "
-    "If ToolSearch is among your tools, load its schema with "
-    "`select:mcp__plugin_semantic-search_semantic-search__search` before the first call. "
-    "Route to it exactly as CLAUDE.core.md §9 directs — do NOT substitute Grep.\n"
+    "- semantic-search (mcp__plugin_semantic-search_semantic-search__search) is yours when it is in your tool list, or "
+    "when ToolSearch finds it: load its schema with `select:mcp__plugin_semantic-search_semantic-search__search` before "
+    "the first call. Then route to it as CLAUDE.core.md §9 directs, and do not substitute Grep. When neither shows "
+    "it, use Grep and Glob, and say what a name search cannot see.\n"
 )
 DELEGATE_AI_WORKER_GRANT = (
     "- ai-worker is yours only if `mcp__ai-worker__` tools are in your tool list (they can connect a turn or two "
