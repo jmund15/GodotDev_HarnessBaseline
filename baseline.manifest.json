@@ -1067,6 +1067,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/commands/doc_sync.md",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/commands/doc_usage.md",
       "layer": "pure",
       "sync": "auto"
@@ -4757,6 +4762,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_doc_sync.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_doc_tool_flags.py",
       "layer": "pure",
       "sync": "auto"
@@ -7118,6 +7128,11 @@
     },
     {
       "path": ".claude/tools/dispatch_take.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tools/doc_sync.py",
       "layer": "pure",
       "sync": "auto"
     },

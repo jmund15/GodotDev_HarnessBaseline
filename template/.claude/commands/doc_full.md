@@ -20,7 +20,7 @@ Read [`doc_before_writing.md`](agents/doc_before_writing.md) and [`documentation
 
 - **Usage and design start as sections of the Quick Reference.** Each gets its own doc only when `doc_before_writing.md` §5 says to split. Often one doc is the whole set.
 - **It is a kind of subject that another `/doc_*` command covers:** a project can add a command for one kind of page, so look through `.claude/commands/doc_*.md` before choosing. That command gives the page, in place of the Quick Reference, Designer Usage and Architecture. Write it by §2, then go on from §3.
-- **It is several systems that stand apart:** each gets its own folder and docs.
+- **It may be more than one subject, or part of one:** `documentation_structure.md` §What counts as one subject settles that, and §Which domain it goes in settles where. Each subject gets its own folder and docs.
 - **It is a flow that crosses systems:** that is one subject with its own docs. They follow the flow and link to each system's docs for the rest.
 
 Tell the user in one line what you chose and why, and carry on.
