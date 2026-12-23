@@ -65,9 +65,11 @@ import adaptation  # noqa: E402  (the project's vault folder: `vault_project_dir
 import task_record  # noqa: E402  (the gitignored task records a decision's evidence lives in)
 import vault_read  # noqa: E402  (the dehydration-aware vault reader)
 import vault_sync  # noqa: E402  (owns the key shapes an archive masks)
+from _checkout_root import linked_main_copy  # noqa: E402
 from _git_run import run as git_run  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
+REPO = Path(linked_main_copy(REPO) or REPO)  # a lane's own scratch moves to the main checkout when it retires
 DEFAULT_VAULT = vault_read.DEFAULT_VAULT
 BUCKETS = ('KEEP-WORKTREE', 'KEEP-GIT', 'KEEP-REFERENCED', 'KEEP-RECENT', 'CANDIDATE')
 VERDICTS = ('DELETE', 'ARCHIVE', 'KEEP')

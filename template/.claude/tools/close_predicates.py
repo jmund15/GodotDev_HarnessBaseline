@@ -61,6 +61,7 @@ def _load_script(name):
 
 if str(HOOKS_DIR) not in sys.path:
     sys.path.insert(0, str(HOOKS_DIR))
+from _checkout_root import linked_main_copy  # noqa: E402
 from _git_run import root_relative, run as _run_git  # noqa: E402
 
 
@@ -549,12 +550,14 @@ PRUNE_SCRATCH_ENTRIES = 50
 
 
 def predicate_harness_prune(ctx):
+    # A lane's scratch moves to the main checkout when it retires, so the pile stands there wherever the close runs.
+    root = Path(linked_main_copy(ctx.repo) or ctx.repo)
     try:
-        tracked = _git(ctx.repo, "ls-files", "--", ":(top,glob).claude/plans/*.md").split()
-        untracked = _git(ctx.repo, "ls-files", "--others", "--exclude-standard", "--", ":(top,glob).claude/plans/*.md").split()
+        tracked = _git(root, "ls-files", "--", ":(top,glob).claude/plans/*.md").split()
+        untracked = _git(root, "ls-files", "--others", "--exclude-standard", "--", ":(top,glob).claude/plans/*.md").split()
     except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
         return None, {"error": str(exc)}
-    scratch = ctx.repo / ".claude" / "scratch"
+    scratch = root / ".claude" / "scratch"
     owned = _load_tool("scratch_prune").TOOL_OWNED_SCRATCH
     entries = len([e for e in scratch.iterdir() if e.name not in owned]) if scratch.is_dir() else 0
     plans = len(tracked) + len(untracked)
