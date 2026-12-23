@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -313,16 +314,26 @@ class PredicateTests(unittest.TestCase):
         self.assertEqual(row["basis"]["plans"], cp.PRUNE_LIVE_PLANS)
         for path in (self.repo / ".claude" / "plans").glob("*.md"):
             path.unlink()
-        for i in range(cp.PRUNE_SCRATCH_ENTRIES - 1):
-            write(self.repo / ".claude" / "scratch" / f"entry{i}.txt", "x")
+        scratch, day = self.repo / ".claude" / "scratch", 86400
+        for i in range(cp.PRUNE_SCRATCH_ENTRIES):
+            write(scratch / f"entry{i}.txt", "x")
+        self.assertIs(run("harness_prune", self.repo)["value"], False, "a fresh pile holds nothing a sweep could remove")
+        for i in range(cp.PRUNE_SCRATCH_ENTRIES):
+            os.utime(scratch / f"entry{i}.txt", (time.time() - 20 * day,) * 2)
         self.assertIs(run("harness_prune", self.repo)["value"], True)
         lane = Path(self.tmp.name) / "lane"
         for args in (["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"],
                      ["worktree", "add", "-q", "--detach", str(lane)]):
             subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
         self.assertIs(run("harness_prune", lane)["value"], True, "a close from a lane counts the main checkout's scratch")
-        (self.repo / ".claude" / "scratch" / "entry.txt").unlink()
-        self.assertIs(run("harness_prune", self.repo)["value"], False)
+        write(scratch / "scratch_inventory_0.json", "{}")
+        self.assertIs(run("harness_prune", self.repo)["value"], False, "a sweep has judged every entry that old")
+        os.utime(scratch / "scratch_inventory_0.json", (time.time() - 5 * day,) * 2)
+        self.assertIs(run("harness_prune", self.repo)["value"], False, "entries 20 days old were due before that sweep")
+        os.utime(scratch / "scratch_inventory_0.json", (time.time() - 10 * day,) * 2)
+        for i in range(cp.PRUNE_SCRATCH_ENTRIES):
+            os.utime(scratch / f"entry{i}.txt", (time.time() - 16 * day,) * 2)
+        self.assertIs(run("harness_prune", self.repo)["value"], True, "entries that aged past the window since it are due")
         self.assertIsNone(run("harness_prune", Path(self.tmp.name) / "not-a-repo")["value"])
 
     def test_a_worktree_beyond_the_primary_checkout_alone_does_not_run_the_prune(self):
@@ -344,12 +355,15 @@ class PredicateTests(unittest.TestCase):
 
     def test_harness_prune_ignores_tool_owned_scratch_folders(self):
         init_repo(self.repo)
+        scratch, old = self.repo / ".claude" / "scratch", (time.time() - 20 * 86400,) * 2
         for name in ("session_end", "boot", "kfm", "eval_out"):
-            write(self.repo / ".claude" / "scratch" / name / "kept.json", "{}")
+            write(scratch / name / "kept.json", "{}")
+            os.utime(scratch / name, old)
         row = run("harness_prune", self.repo)
         self.assertIs(row["value"], False)
         self.assertEqual(row["basis"]["scratch_entries"], 0)
-        write(self.repo / ".claude" / "scratch" / "leftover" / "x.txt", "x")
+        write(scratch / "leftover" / "x.txt", "x")
+        os.utime(scratch / "leftover", old)
         self.assertEqual(run("harness_prune", self.repo)["basis"]["scratch_entries"], 1)
 
     def test_parity_with_session_end_check_gated_set(self):

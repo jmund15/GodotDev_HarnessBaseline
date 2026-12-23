@@ -543,7 +543,7 @@ def _git_hashes(repo, options, specs):
 
 # `/harness_prune` runs at close only at or past these counts; below them it runs on demand. PRUNE_LIVE_PLANS: of 65
 # saved prune receipts, 9 of the 12 closes that archived 3 or more plans (with a recorded live count) listed 20 or more
-# live plans, as did 12 of the 35 other closes. PRUNE_SCRATCH_ENTRIES: a proxy, since no receipt recorded the entry
+# live plans, as did 12 of the 35 other closes. PRUNE_SCRATCH_ENTRIES: a proxy, since no receipt recorded the due
 # count before its run; 18 of the 65 closes deleted 20 or more entries.
 PRUNE_LIVE_PLANS = 20
 PRUNE_SCRATCH_ENTRIES = 50
@@ -558,8 +558,7 @@ def predicate_harness_prune(ctx):
     except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
         return None, {"error": str(exc)}
     scratch = root / ".claude" / "scratch"
-    owned = _load_tool("scratch_prune").TOOL_OWNED_SCRATCH
-    entries = len([e for e in scratch.iterdir() if e.name not in owned]) if scratch.is_dir() else 0
+    entries = _load_tool("scratch_prune").due_entries(scratch) if scratch.is_dir() else 0
     plans = len(tracked) + len(untracked)
     return plans >= PRUNE_LIVE_PLANS or entries >= PRUNE_SCRATCH_ENTRIES, {
         "plans": plans, "scratch_entries": entries,
@@ -576,8 +575,8 @@ PREDICATES = {
     "roadmap_atlas": (predicate_roadmap_atlas, _ROADMAP_TEXT),
     "update_roadmap": (predicate_update_roadmap, _ROADMAP_TEXT),
     "harness_prune": (predicate_harness_prune,
-                      f"{PRUNE_LIVE_PLANS} or more top-level plans, or {PRUNE_SCRATCH_ENTRIES} or more top-level scratch "
-                      "entries other than tool-owned folders"),
+                      f"{PRUNE_LIVE_PLANS} or more top-level plans, or {PRUNE_SCRATCH_ENTRIES} or more scratch entries "
+                      "that passed the keep window since the last sweep"),
 }
 
 

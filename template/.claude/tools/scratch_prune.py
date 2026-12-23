@@ -85,6 +85,7 @@ CODE_SUFFIXES = frozenset(('.py', '.ps1', '.psm1', '.sh', '.bash', '.cmd', '.bat
                            '.gdshader', '.js', '.mjs', '.ts', '.json', '.yml', '.yaml', '.toml'))
 # Top-level scratch folders a tool keeps across sessions; the harness_prune close predicate never counts them.
 TOOL_OWNED_SCRATCH = ('session_end', 'boot', 'kfm', 'eval_out')
+KEEP_DAYS = 14
 
 
 def _entry_for(segment, names):
@@ -397,7 +398,17 @@ def _references(repo, scratch, vault, names):
     return refs, counts, unread
 
 
-def build_inventory(repo=REPO, scratch=None, vault=DEFAULT_VAULT, keep_days=14, now=None):
+def due_entries(scratch, now=None):
+    """How many entries passed `KEEP_DAYS` since the newest `scratch_inventory_*.json`: what no sweep has judged."""
+    window = KEEP_DAYS * 86400
+    now = time.time() if now is None else now
+    stamps = [(e.name, e.stat(follow_symlinks=False).st_mtime) for e in os.scandir(scratch)
+              if e.name not in TOOL_OWNED_SCRATCH]
+    last = max((stamp for name, stamp in stamps if name.startswith('scratch_inventory_')), default=0)
+    return sum(last - window < stamp <= now - window for _name, stamp in stamps)
+
+
+def build_inventory(repo=REPO, scratch=None, vault=DEFAULT_VAULT, keep_days=KEEP_DAYS, now=None):
     repo = Path(repo)
     scratch = Path(scratch) if scratch else repo / '.claude' / 'scratch'
     now = time.time() if now is None else now
@@ -489,7 +500,7 @@ def remove_entry_with_worktrees(path, repo):
     return remove_entry(path) if path.exists() else []
 
 
-def trim_bulk(repo=REPO, scratch=None, keep_days=14, bulk_bytes=BULK_BYTES, now=None):
+def trim_bulk(repo=REPO, scratch=None, keep_days=KEEP_DAYS, bulk_bytes=BULK_BYTES, now=None):
     """Delete old bulk files inside scratch folders; return ([(path, bytes)], [failure])."""
     repo = Path(repo)
     scratch = Path(scratch) if scratch else repo / '.claude' / 'scratch'
@@ -661,7 +672,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='cmd', required=True)
     inv = sub.add_parser('inventory')
-    inv.add_argument('--keep-days', type=int, default=14)
+    inv.add_argument('--keep-days', type=int, default=KEEP_DAYS)
     inv.add_argument('--vault', default=str(DEFAULT_VAULT))
     inv.add_argument('--out')
     inv.add_argument('--repo', default=str(REPO))
@@ -671,7 +682,7 @@ def main(argv=None):
     app.add_argument('--verdicts', required=True)
     app.add_argument('--vault', default=str(DEFAULT_VAULT))
     trm = sub.add_parser('trim')
-    trm.add_argument('--keep-days', type=int, default=14)
+    trm.add_argument('--keep-days', type=int, default=KEEP_DAYS)
     trm.add_argument('--bulk-bytes', type=int, default=BULK_BYTES)
     trm.add_argument('--repo', default=str(REPO))
     trm.add_argument('--scratch')
