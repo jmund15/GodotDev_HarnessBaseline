@@ -868,6 +868,9 @@ def acceptance_text(task_id, out_dir=None):
             pages = _write_owner_turns(sid, out_dir)
             label = "Owner turns (session %s)" % sid[:8]
             lines.append(label + (": " + ", ".join("`%s`" % path for path in pages) if pages else ": none readable"))
+    messages = ["U%s" % n for n in rec.get("goal_messages") or []]
+    if messages:
+        lines.append("The goal is the owner's own messages: %s, each read whole in the owner turns." % ", ".join(messages))
     lines.append("Each item below is the dispatcher's reading of the owner's goal. Judge the subject against your mandate "
                  "and against the aim the owner's words behind each item state: a subject that misses that aim has a "
                  "finding, and an item whose wording asks for more or other than that aim is a finding against the item.")

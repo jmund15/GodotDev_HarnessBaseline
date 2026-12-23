@@ -3,7 +3,7 @@ disable-model-invocation: false
 description: Close the session with checks, commits and push
 ---
 
-Start closeout only when every requirement of the goal reads met or blocked by an owner fork (`orchestration` §10), never on plan steps alone: every Skill a phase invokes re-attaches after each later compaction. The close review, not the session, judges each requirement against the owner's words. Each phase runs when the plan lists it. Each phase's command owns its steps; load that command only when reached, through Skill where supported. A command marked `disable-model-invocation` runs by reading its file and following it under this explicit closeout request. Announce the phase and retain its result. Reading instructions or invoking a Skill is not completion. A nonblocking error permits later independent phases; it remains a blocked receipt, not a green precommit check.
+Start closeout only when everything the goal's messages ask for reads met or blocked by an owner fork (`orchestration` §10), never on plan steps alone: every Skill a phase invokes re-attaches after each later compaction. The close review, not the session, judges each of those asks against the owner's words. Each phase runs when the plan lists it. Each phase's command owns its steps; load that command only when reached, through Skill where supported. A command marked `disable-model-invocation` runs by reading its file and following it under this explicit closeout request. Announce the phase and retain its result. Reading instructions or invoking a Skill is not completion. A nonblocking error permits later independent phases; it remains a blocked receipt, not a green precommit check.
 
 ## Arguments and choices
 

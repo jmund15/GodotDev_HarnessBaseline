@@ -574,6 +574,15 @@ def main():
         cases.append(("a holds ID keeps its status line and never enters the settled list",
                       "Statused in preceding summary: U2, U4" in out
                       and "settled (status carried forward; re-list one only if later conversation reopened it): U1\n" in out))
+        os.environ["HARNESS_TASK_RECORD_DIR"] = os.path.join(tmp2, "tasks")
+        import task_record
+        task_record.open_record("goal-task", "carryfwd", "the goal")
+        task_record.set_fields("goal-task", goal=[1])
+        goal_out, crashed = run_hook(tmp2, cf_payload)
+        os.environ.pop("HARNESS_TASK_RECORD_DIR")
+        cases.append(("a message the task record names as the goal is never carried as settled: it keeps a full line",
+                      not crashed and "settled (status carried forward" not in goal_out
+                      and "The goal: U1." in goal_out))
         cases.append(("a message newer than the latest summary keeps its full entry",
                       "U6 ·" in out))
         cases.append(("carry-forward mode asks for one comma-separated settled list",
