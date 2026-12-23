@@ -348,6 +348,7 @@ sf.SLOTS["st1"] = sf.Slot(SESSION, (), ())
 movable, stuck = job("mv1"), job("st1")
 case("width_unrun holds a cut job no other plan holds and keeps one another plan can take",
      lambda: sf.width_unrun([movable, stuck], SESSION) == {"st1"})
+os.environ["CLAUDE_CODE_SESSION_ID"] = "sess-proof"  # a direct call: the caller's own job store stays untouched
 out = tempfile.mkdtemp(dir=SCRATCH, prefix="out_hand_")
 routed = {"nat9": None, "mv1": sf.WIDTH_CUT, "st1": sf.WIDTH_CUT}
 sf.PAID_BY.update({"nat9": SESSION, "mv1": SESSION, "st1": SESSION})

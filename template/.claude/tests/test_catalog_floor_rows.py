@@ -4,6 +4,7 @@
 edited `kill_guard.py` or `dangerous_shell_guard.py` selected generic proofs and none of the floor's rows (the review's
 S-F4). A row judges the whole floor through `pre_bash_dispatch`, so a change to any floor module binds every row.
 """
+import subprocess
 import sys
 from pathlib import Path
 
@@ -47,6 +48,16 @@ def test_a_floor_row_or_its_helper_binds_the_rows_and_its_notes_bind_none(tmp_pa
     assert selected(tmp_path, ".claude/tests/floor/case.py") == ROWS
     assert selected(tmp_path, ROWS[0]) == [ROWS[0]]
     assert selected(tmp_path, ".claude/tests/floor/test_floor_ported.md") == []
+
+
+def test_a_floor_row_deleted_but_still_in_the_index_is_not_selected(tmp_path):
+    """A pull deletes retired rows and runs the proofs before anything is committed."""
+    plant(tmp_path)
+    for args in (["init", "-q"], ["add", "-A"]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True)
+    (tmp_path / ROWS[0]).unlink()
+    opened = catalog.Catalog.open(catalog.View.worktree(str(tmp_path)))
+    assert opened.select([".claude/tests/floor/case.py"]).proofs == [ROWS[1]]
 
 
 def test_a_catalog_given_its_proofs_selects_only_them(tmp_path):
