@@ -42,6 +42,8 @@ CLI:
     provider_bands.py probe <transport>          one transport's routing-band view as JSON
     provider_bands.py pick <tier> --json         the most-room plan, for a tool choosing a plan for a fixed row
     provider_bands.py warm <transport>...        read each transport, refreshing a missing or expired cache entry
+    provider_bands.py first [<plan> --until <ISO time with zone> | --clear]
+                                                 the owner's order to put jobs on one plan first, on this machine; bare prints it
 
 `for-role` in `model_registry.py` owns the pick-facing rows; `tier_table` here is its one facts
 computation. `room` and `lean` are retired and name that command.
@@ -700,14 +702,34 @@ def fits(row, committed_pct, drain_pct):
     return not isinstance(headroom, (int, float)) or headroom - committed_pct - drain_pct >= 0
 
 
-def pick_key(row):
+def plan_first_path():
+    return os.path.expanduser("~/.claude/plan_first.json")
+
+
+def plan_first(now=None):
+    """(plan, end as an epoch) while the owner wants jobs on one plan first (`first` in the CLI), else None: unset,
+    unreadable or past its end. One file per machine, so every project's fan-out follows it and none has to remember
+    it. It orders the plans that hold a job and admits none: a full plan is still passed over."""
+    try:
+        with open(plan_first_path(), encoding="utf-8") as fh:
+            wish = json.load(fh)
+        plan, until = str(wish["plan"]), float(wish["until"])
+    except Exception:
+        return None
+    return (plan, until) if (time.time() if now is None else now) < until else None
+
+
+def pick_key(row, now=None):
     """Sort key (best last) among the plans that hold the job (`fits`): (route group, forecast group, forecast
-    unused share, room). A free route ranks first: it spends nothing, where unused quota is only a forecast another
+    unused share, room). The plan the owner wants first (`plan_first`) leads. Then a free route ranks first: it spends nothing, where unused quota is only a forecast another
     job may still spend. Then a plan whose quota projects `USED_RESOLUTION` or more unused at its reset ranks above
     one that does not: that quota is lost at the reset either way. Inside that group the plan forecast to lose the
     larger share of its allowance (`spare_pct`, whole percents) pays, so an idle plan (100%) is spent first and a
     plan in use shares work by its pace; the weekly room (`rank_room`) breaks a tie. The other plans rank by room
     alone. A plan ahead of its pace forecasts nothing unused and never joins the forecast group."""
+    wish = plan_first(now)
+    if wish and row.get("transport") == wish[0]:
+        return (3, 0, 0, rank_room(row))
     if row.get("free"):
         return (2, 0, 0, 0.0)
     share = spare_pct(row)
@@ -1002,8 +1024,11 @@ def plan_entry(plan, capacity, now=None, label=None):
         return provider_capacity.floor_refusal(capacity, now) + (" (%s)" % label if label else "")
     if not windows:
         return heading + ": band unknown (cache cold; preflight probes before spend)"
+    wish = plan_first(now)
     return heading + ": " + "; ".join(window_figures(w, now) + _unused_clause(plan, capacity, w, now)
-                                      for w in windows)
+                                      for w in windows) + (
+        "; the owner wants jobs here first until %s" % time.strftime("%Y-%m-%d %H:%M", time.localtime(wish[1]))
+        if wish and wish[0] == plan else "")
 
 
 def _lead(row, capacity, now=None):
@@ -1067,7 +1092,7 @@ def pick(tier, session_plan=None, data=None, read=None, now=None):
     got = facts(tier, session_plan, data=data, read=read, now=now)
     capacities = got["capacities"]
     ready = sorted((r for r in got["plans"] if r["room"] is not None),
-                   key=lambda r: (-pick_key(r)[1], -pick_key(r)[2], -round(rank_room(r), 2),
+                   key=lambda r: (*(-part for part in pick_key(r)[:3]), -round(rank_room(r), 2),
                                   r["transport"] != session_plan, r["transport"]))
     dropped = sorted((r for r in got["plans"] if r["room"] is None), key=lambda r: not r.get("free"))
     top = ready[0] if ready else next((r for r in dropped if r.get("free")), None)
@@ -1492,6 +1517,32 @@ def session_plan():
         return None
 
 
+def first(args):
+    path = plan_first_path()
+    if args == ["--clear"]:
+        if os.path.exists(path):
+            os.remove(path)
+    elif args:
+        import datetime
+        try:
+            plan, flag, text = args
+            until = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if (flag != "--until" or plan not in plan_quota_transports() or until.tzinfo is None
+                    or until.timestamp() <= time.time()):
+                raise ValueError
+        except ValueError:
+            print("accepts: first <plan> --until <a coming ISO time with zone>, plan one of %s\nexample: provider_bands.py "
+                  "first %s --until 2099-01-31T00:00-06:00" % (", ".join(plan_quota_transports()), plan_quota_transports()[0]),
+                  file=sys.stderr)
+            return 2
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"plan": plan, "until": until.timestamp()}, fh)
+    wish = plan_first()
+    print("jobs go first to %s until %s" % (wish[0], time.strftime("%Y-%m-%d %H:%M", time.localtime(wish[1])))
+          if wish else "no plan is set first")
+    return 0
+
+
 def main(argv):
     if not argv or argv[0] == "list":
         for name in plan_quota_transports():
@@ -1537,6 +1588,8 @@ def main(argv):
             except Exception:
                 continue
         return 0
+    if argv[0] == "first":
+        return first(argv[1:])
     if argv[0] == "probe":
         if len(argv) != 2:
             print("usage: provider_bands.py probe <transport>", file=sys.stderr)

@@ -291,6 +291,19 @@ def main():
                   "7d Exhausted" not in stale and "5h" in stale and cli_rc == 3
                   and cli_out.strip() == "unknown"))
 
+    wish = os.path.join(home, ".claude", "plan_first.json")
+    os.makedirs(os.path.dirname(wish), exist_ok=True)
+    said = []
+    for n, body in enumerate(({"plan": "anthropic-secondary", "until": now + 9e5}, {"plan": "anthropic-secondary", "until": now - 1})):
+        with open(wish, "w", encoding="utf-8") as fh:
+            json.dump(body, fh)
+        with open(os.path.join(tmp, "cc-cachestat-bpcwish%d.json" % n), "w", encoding="utf-8") as fh:
+            json.dump({"rate_limits": {"captured_at": now, "seven_day": {"used_percentage": 40.0, "resets_at": now + 3e5}}}, fh)
+        said.append(prompt(env, session="bpcwish%d" % n))
+    os.remove(wish)
+    cases.append(("the posture names the plan the owner wants first until its end, and nothing after it",
+                  "wants jobs on anthropic-secondary first until" in said[0] and said[1] and "first until" not in said[1]))
+
     # Negative: no telemetry to read at all.
     empty = tempfile.mkdtemp(prefix="bpcnone_")
     bare = dict(env, TMP=empty, TEMP=empty, TMPDIR=empty)

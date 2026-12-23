@@ -395,6 +395,10 @@ def main():
         plan = seat_plan()
         host_plan = plan if plan != _session_transport.UNKNOWN else "anthropic"
         print("[budget-posture] " + provider_bands.plan_entry(host_plan, own_capacity, now, "this session"))
+        wish = provider_bands.plan_first(now)
+        if wish and wish[0] != host_plan:
+            print("[budget-posture] the owner wants jobs on %s first until %s: the fan-out does so for each job that lists "
+                  "a row this plan serves" % (wish[0], time.strftime("%Y-%m-%d %H:%M", time.localtime(wish[1]))))
         dstate.update({"bands": bands, "p7": p7, "p5": p5})
 
     try:
