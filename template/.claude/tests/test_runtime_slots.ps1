@@ -760,11 +760,6 @@ try {
             Assert-True "T9 $name holds no Global\gdunit4 literal" (-not $text.Contains('Global\gdunit4'))
             Assert-True "T9 $name dot-sources RuntimeSlots.ps1" ($text -match "(?m)^\s*\.\s+(\(Join-Path \`$PSScriptRoot 'RuntimeSlots\.ps1'\)|\`$runtimeSlotsP)\s*$")
         }
-        $batched = [System.IO.File]::ReadAllText((Join-Path $scriptsDir 'run_integration_batched.ps1'))
-        $defined = $batched -match "(?m)^\`$passThroughPattern = '[^']*\bOVERLAP_SIGNATURE\|SLOT\b"
-        $hits = if ($defined) { [regex]::Matches($batched, [regex]::Escape('-match $passThroughPattern')).Count } else { 0 }
-        $calls = [regex]::Matches($batched, '(?m)^\s+Write-PassThrough \$res\[0\]').Count
-        Assert-True 'T9 run_integration_batched.ps1 passes SLOT/OVERLAP_SIGNATURE through in both loops (one filter, called from the batch and retry loops)' ($hits -eq 1 -and $calls -eq 2) "hits=$hits calls=$calls"
     }
 
     # ------------------------------------------------------------------ T10

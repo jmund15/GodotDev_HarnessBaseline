@@ -38,7 +38,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
 import _optional_hooks
 import _git_run
-from _bounded_run import run_bounded
 from _checkout_root import linked_main_root
 from _claude_scope import is_cloud
 from _hook_parts import HOOK_TEXT_CAP
@@ -95,9 +94,6 @@ def _within_cap(lines, root):
     kept = [line for i, line in enumerate(lines) if i not in dropped]
     return "\n".join(kept + [note % len(dropped)])
 
-# `git submodule status` line: optional drift prefix, sha, path.
-# Empty prefix group == in sync ('-' uninit, '+' checkout != pointer, 'U' conflict).
-_SUBMODULE_RE = re.compile(r"^([-+U]?)([0-9a-f]{40})\s+(\S+)")
 
 
 # ---------------------------------------------------------------------------
@@ -156,18 +152,7 @@ def submodule_status(root: Path) -> list[tuple[str, str, str]] | None:
     """[(prefix, sha, path)]; None means the probe failed or ran past its deadline, [] means no
     submodules."""
     try:
-        result = run_bounded(["git", "--no-optional-locks", "submodule", "status", "--recursive"], 15, cwd=str(root))
-        if result.returncode != 0:
-            return None
-        entries = []
-        for line in result.stdout.splitlines():
-            if not line.strip():
-                continue
-            match = _SUBMODULE_RE.match(line.strip())
-            if not match:
-                return None
-            entries.append((match.group(1) or " ", match.group(2), match.group(3)))
-        return entries
+        return _git_run.submodules(root)
     except Exception:
         return None
 

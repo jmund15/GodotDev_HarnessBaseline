@@ -37,6 +37,7 @@ credential helper) sees what it would through the launcher (`tests/test_git_run.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -229,6 +230,43 @@ def local_env_vars(env=None):
         _local_env_names[fingerprint] = names
         os.environ[LOCAL_ENV_KEY] = json.dumps([fingerprint, list(names)])
     return names
+
+
+def submodules(root, timeout=15):
+    """[(prefix, sha, path)] for each submodule of the checkout at `root`, nested ones too, as `git submodule status` prints
+    them: '-' not checked out, '+' on another commit than the recorded one, 'U' in conflict, ' ' on it. Raises when git
+    cannot answer. That command is a shell script that starts about thirty programs, 13 to 23 s on a busy Windows machine
+    even in a repository with no submodule; this asks git twice, and not at all without a `.gitmodules`."""
+    root = str(root)
+    try:
+        with open(os.path.join(root, ".gitmodules"), encoding="utf-8") as f:
+            paths = [m.strip('"') for m in re.findall(r"^\s*path\s*=\s*(.+?)\s*$", f.read(), re.M)]
+    except FileNotFoundError:
+        return []
+    listed = run(["ls-files", "-s", "-z", "--", *paths], cwd=root, timeout=timeout, optional_locks=False)
+    if listed.returncode:
+        raise OSError(listed.err_text)
+    found = {}
+    for entry in filter(None, listed.text.split("\0")):
+        meta, path = entry.split("\t", 1)
+        mode, sha, stage = meta.split()
+        if mode == "160000":
+            found.setdefault(path, (sha, stage))
+    out = []
+    for path, (sha, stage) in found.items():
+        sub = os.path.join(root, path)
+        if stage != "0":
+            out.append(("U", sha, path))
+        elif not os.path.exists(os.path.join(sub, ".git")):
+            out.append(("-", sha, path))
+        else:
+            head = run(["rev-parse", "HEAD"], cwd=sub, timeout=timeout)
+            if head.returncode:
+                raise OSError(head.err_text)
+            now = head.text.strip()
+            out.append((" " if now == sha else "+", now, path))
+            out += [(prefix, at, path + "/" + name) for prefix, at, name in submodules(sub, timeout)]
+    return out
 
 
 def soft_text(call, **run_kwargs):

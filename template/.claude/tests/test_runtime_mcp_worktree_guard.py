@@ -121,6 +121,8 @@ class RuntimeMcpWorktreeGuardTests(unittest.TestCase):
 
     def test_the_settings_route_every_engine_starting_tool_here(self):
         for name in ("settings.json", "settings.godot.json"):
+            if name == "settings.json" and not (HOOK.parents[1] / name).exists():
+                continue  # the shared template ships only the layer file it is composed from
             settings = json.loads((HOOK.parents[1] / name).read_text(encoding="utf-8"))
             matched = [tool for entry in settings["hooks"]["PreToolUse"]
                        if "runtime_mcp_worktree_guard" in json.dumps(entry["hooks"])

@@ -31,7 +31,6 @@ block a user prompt from being processed.
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -54,7 +53,7 @@ SEP = "|"
 
 def _load_watched_submodules() -> tuple:
     """Names of git submodules whose pointer drift joins the fingerprint (matched as
-    substrings of `git submodule status` paths), from `adaptation.json` `git_submodules`
+    substrings of submodule paths), from `adaptation.json` `git_submodules`
     (Design Doc §8). Empty tuple = no submodule fields; the fingerprint schema derives its
     field count from this, so changing it invalidates old caches safely (length mismatch
     parses as no-prior). This hook must never block a prompt, so a load failure here falls
@@ -75,9 +74,6 @@ BASE_FIELDS = ["branch", "head", "staged", "unstaged", "untracked", "ahead", "be
 SUB_FIELDS = [f"sub_{name}_{k}" for name in WATCHED_SUBMODULES for k in ("head", "sync")]
 FIELDS = BASE_FIELDS + SUB_FIELDS
 
-# `git submodule status` line: optional drift prefix, sha, path.
-# Empty prefix group == in sync ('-' uninit, '+' checkout != pointer, 'U' conflict).
-_SUBMODULE_RE = re.compile(r"^([-+U]?)([0-9a-f]{40})\s+(\S+)")
 
 # Cache file format: a single line of pipe-separated values, no trailing newline.
 # We rewrite the whole file on every change, so no schema migration needed.
@@ -183,7 +179,7 @@ def _parse_porcelain_v2(out: str) -> dict[str, str]:
 
 
 def _capture_state(repo_root: str) -> dict[str, str]:
-    """Capture all fingerprint inputs in 2 git subprocess calls (3 with watched submodules).
+    """Capture all fingerprint inputs in 2 git subprocess calls (4 with one watched submodule).
 
     Empty values on failure collapse into the same fingerprint until something
     succeeds — so a transient git failure won't trigger spurious deltas.
@@ -216,16 +212,15 @@ def _capture_state(repo_root: str) -> dict[str, str]:
         for name in WATCHED_SUBMODULES:
             state[f"sub_{name}_head"] = ""
             state[f"sub_{name}_sync"] = ""
-        for line in _run(["--no-optional-locks", "submodule", "status"], cwd=repo_root).splitlines():
-            # Match on the sha, not a fixed column: _run() strips, which eats the
-            # in-sync entry's leading-space prefix and shifts every offset by one.
-            match = _SUBMODULE_RE.match(line.strip())
-            if not match:
-                continue
+        try:
+            found = _git_run.submodules(repo_root, timeout=5)
+        except Exception:
+            found = []
+        for prefix, sha, path in reversed(found):  # a parent is listed before what it nests, so the parent's row wins
             for name in WATCHED_SUBMODULES:
-                if name in match.group(3):
-                    state[f"sub_{name}_head"] = match.group(2)[:8]
-                    state[f"sub_{name}_sync"] = "stale" if match.group(1) else "ok"
+                if name in path:
+                    state[f"sub_{name}_head"] = sha[:8]
+                    state[f"sub_{name}_sync"] = "ok" if prefix == " " else "stale"
     return state
 
 

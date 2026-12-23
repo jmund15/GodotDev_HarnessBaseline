@@ -276,7 +276,8 @@ def gate_prune(tmp, batch):
         check("the gate prunes, reports both counts and lists the unrecorded folders in its run dir",
               rc == 0 and "PRUNE removed=1 unrecorded=1" in out and listed == ["unrecorded"]
               and sorted(os.listdir(tree)) == ["unrecorded"], f"rc={rc} {out!r} listed={listed} {err[-300:]!r}")
-    batch.add(body, verify, {"LOCALAPPDATA": local})
+    # The block prunes this host's own data root, so every variable that names one on Windows or Linux is planted.
+    batch.add(body, verify, {"LOCALAPPDATA": local, "XDG_DATA_HOME": local, "HOME": tmp})
 
 
 def no_machine_lane(tmp):
