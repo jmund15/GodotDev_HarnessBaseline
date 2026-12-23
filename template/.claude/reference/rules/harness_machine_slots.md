@@ -25,7 +25,9 @@ temp root, so nothing inside a charged run queues for a lane its parent holds.
 
 A full pool queues a take before its proof timeout starts: whole-machine takes first, then the rest in ticket order,
 round-robin across callers. A pytest run starts once half the lanes it asks for are free, sized to what it got; every
-other take waits for all of its own, because only a pytest run can shrink. A take that waits prints a
+other take waits for all of its own, because only a pytest run can shrink. The main check and `harness_tests.py` wait no longer than their picked proofs take
+one after another by their recorded times, then run them in one process with no lane, a dispatched job's run included:
+past that point the wait costs more than the lanes save. A take that waits prints a
 `machine slots: queued` line to stderr naming the holders, so a queue never reads as a hang. Inside a dispatched job other than a `gate` job, a take waits one bounded call (`JOB_WAIT_S`), then exits 2 naming the run the job owes its dispatcher; a labelled job's later bounded calls keep its first queue place (`places.json`, for `PLACE_KEPT_S`), so retrying never sends it to the back. A whole-machine take's place (`--exclusive`, `--count every`) also stands in the queue between those calls and holds back what its ticket held back, because the retry would wait out any run admitted in the gap. The job's own takes pass it. It ends when the job is served, after `PLACE_KEPT_S` with no new miss, or, on Windows, when the job's session process (`CLAUDE_PID`) exits. Nested runners spend the parent's lane serially. A
 case pool runs as many children as it finds lanes free, without waiting, and one at a time with no lane when it finds
 fewer than two.

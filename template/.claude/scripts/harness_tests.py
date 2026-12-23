@@ -47,7 +47,7 @@ import baseline_rows  # noqa: E402
 import machine_slots as _slot_pool  # noqa: E402
 from _proof_runner import attempt as _attempt, catalog as _catalog, \
     deadline as _proof_deadline  # noqa: E402
-from _proof_runner.passes import pytest_pass, write_targets  # noqa: E402
+from _proof_runner.passes import alone_seconds, pytest_pass, write_targets  # noqa: E402
 
 
 # These start empty: rows come from the adopted layers' `adaptation.<layer>.defaults.json` (a shipped proof's
@@ -309,8 +309,10 @@ def _run_proofs(repo_root, proofs, obligations=None):
         # --harness-all: a picked proof runs, heavy or not.
         command = command + ["--harness-all"]
         print("harness_tests: %d proof(s): %s" % (len(rels), " ".join(command)), flush=True)
+        alone = alone_seconds(os.path.join(repo_root, ".claude"), rels)
+        patience = [] if alone is None else ["--alone-after", str(alone)]
         code = subprocess.run([sys.executable, os.path.join(_CLAUDE_DIR, "tools", "machine_slots.py"),
-                               "run", "--", *command], cwd=repo_root, env=env).returncode
+                               "run", *patience, "--", *command], cwd=repo_root, env=env).returncode
         red = _red_proofs(junit)
     for path, bound in (obligations or {}).items():
         blocked = sorted(red & {posixpath.basename(proof) for proof in bound})

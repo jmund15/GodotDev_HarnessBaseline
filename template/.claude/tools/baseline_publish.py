@@ -1174,7 +1174,7 @@ def _apply_published_rows(root: Path, lock: dict, records: list[dict], baseline_
         entry.pop("declined", None)
         taken.add(relpath)
         updated += 1
-    sync.move_pin(lock, baseline_repo, baseline_sha_after, taken)
+    sync.move_pin(root, lock, baseline_repo, baseline_sha_after, taken)
     return f"lock updated ({updated} row(s))"
 
 

@@ -4,6 +4,7 @@ import os
 import sys
 
 from _proof_runner.catalog import TESTS
+from _proof_runner.deadline import read_known, recorded_time
 
 
 def targets_path(run_folder):
@@ -15,6 +16,15 @@ def write_targets(run_folder, proofs):
     os.makedirs(run_folder, exist_ok=True)
     with open(targets_path(run_folder), "w", encoding="utf-8", newline="\n") as fh:
         fh.write("".join(p + "\n" for p in proofs))
+
+
+def alone_seconds(claude_dir, proofs):
+    """How long `proofs` take one after another, by their recorded times: the most a pass of them waits for machine
+    lanes, since past that a run in one process, which takes none, ends sooner. A proof with no record counts as the
+    average of the others. None, a wait with no such end, for the full pass (`proofs` None) or when none has a record."""
+    known = read_known(claude_dir) if proofs else {}
+    times = [seconds for seconds in (recorded_time(path, known) for path in proofs or ()) if seconds]
+    return sum(times) / len(times) * len(proofs) if times else None
 
 
 def pytest_pass(run_folder, workers, proofs=None):

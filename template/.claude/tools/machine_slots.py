@@ -22,7 +22,8 @@ Usage:
 
 `take` and `broker --count` hold what they ask, one lane included: their one-lane callers are pools of several
 checks. `run` charges a pytest command its xdist workers
-(`pytest_workers`), whatever `--count` says short of `every`.
+(`pytest_workers`), whatever `--count` says short of `every`; with `--alone-after S`, one still queued after S
+seconds runs in one process.
 
 Waiters take a ticket in queue/ and only the head live one claims lanes: the lowest ticket name,
 whole-machine tickets first. A shared ticket's name leads with a key (see `_ticket_name`) that is
@@ -924,6 +925,8 @@ def main():
     parser.add_argument('--count', type=lane_count, help='lanes to hold, or `every`')
     parser.add_argument('--exclusive', dest='count', action='store_const', const=EVERY, help='the same as --count every')
     parser.add_argument('--deadline', type=float)
+    parser.add_argument('--alone-after', type=float, metavar='SECONDS',
+                        help='a pytest run queued this long runs in one process, which takes no lane')
     parser.add_argument('--notice', action='store_true')
     parser.add_argument('--holder', help='a holder note (JSON) naming the work a broker holds for')
     parser.add_argument('--place', help='the dispatched job label whose queue place a bounded take keeps across calls')
@@ -965,15 +968,21 @@ def main():
         return 0
     held = None
     deadline = args.deadline
-    bounded = None
+    bounded, alone = None, False
     place = args.place
     if deadline is None and args.mode == 'run':
         deadline = bounded = job_deadline()
+        leave = time.time() + args.alone_after if args.alone_after is not None and half else None
+        alone = leave is not None and (deadline is None or leave < deadline)
+        if alone:
+            deadline, bounded = leave, None
         place = job_label() if bounded is not None else None
     try:
         held = take(count=count, folder=args.folder, width=args.width, deadline=deadline,
                     notice=args.notice or args.mode == 'run', holder=_broker_holder(args.holder), place=place,
                     half=half)
+        if held is None and alone:
+            return _spawn(with_workers(command, 1))
         if held is None and bounded:
             print(owed_line(command), file=sys.stderr, flush=True)
             return 2

@@ -1652,12 +1652,8 @@ def _manifest_layers_at(source: BaselineSource | Path, commits: list[str]) -> li
     """Each manifest path's layer at each of `commits`, in one read of the object store; empty for a commit
     that holds no readable manifest."""
     specs = [f"{commit}:{MANIFEST_NAME}" for commit in commits]
-    if isinstance(source, BaselineSource):
-        blobs = [source.batch.blob(spec) for spec in specs]
-    else:
-        blobs = _cat_file_many(Path(source), specs) or [None] * len(specs)
     layers = []
-    for blob in blobs:
+    for blob in _blobs(source, specs):
         try:
             layers.append({item["path"]: item.get("layer") for item in json.loads(blob).get("files", [])
                            if isinstance(item, dict) and "path" in item} if blob is not None else {})
@@ -1666,10 +1662,17 @@ def _manifest_layers_at(source: BaselineSource | Path, commits: list[str]) -> li
     return layers
 
 
-def move_pin(lock: dict, source: BaselineSource | Path, new_pin: str, taken: set[str]) -> None:
+def _blobs(source: BaselineSource | Path, specs: list[str]) -> list[bytes | None]:
+    if isinstance(source, BaselineSource):
+        return [source.batch.blob(spec) for spec in specs]
+    return _cat_file_many(Path(source), specs) or [None] * len(specs)
+
+
+def move_pin(root: Path, lock: dict, source: BaselineSource | Path, new_pin: str, taken: set[str]) -> None:
     """Move the lock's pin to `new_pin`. A row upstream changed between the old pin and the new one,
     that this move did not take (`taken`), records `base: <old pin>`: its reconcile point stays where
-    its local copy last matched upstream. Every other row reconciles at the new pin. A shipped row whose
+    its local copy last matched upstream. Every other row reconciles at the new pin, one whose local copy
+    already equals it included: another lane's publish of these bytes is not another project's change. A shipped row whose
     layer is the old pin's takes the new pin's layer (an upstream relayer); one relayered here keeps its own.
     A new layer outside the lock's profile is not taken: the row would leave `check` and every later pull, so
     it keeps its layer until a pull retires it (`_leaves_profile`)."""
@@ -1701,6 +1704,11 @@ def move_pin(lock: dict, source: BaselineSource | Path, new_pin: str, taken: set
             entry = files.get(relpath)
             if entry is not None:
                 entry.pop("base", None)
+    held = [relpath for relpath, entry in files.items() if entry.get("base") and _entry_status(entry) == "tracked"]
+    subs = lock.get("substitutions", {})
+    for relpath, blob in zip(held, _blobs(source, [f"{new_pin}:template/{relpath}" for relpath in held])):
+        if blob is not None and local_text(root, relpath, subs) == rendered_upstream(relpath, blob, subs):
+            files[relpath].pop("base")
     lock["synced_commit"] = new_pin
 
 
@@ -3579,7 +3587,7 @@ def apply_pull_plan(root: Path, lock: dict, plan: PullPlan, source: BaselineSour
                                       state.files, plan.layers))
     if not state.report.changed:
         return None
-    move_pin(lock, source, source.sha, state.taken)
+    move_pin(root, lock, source, source.sha, state.taken)
     lock.setdefault("profile", ",".join(plan.layers))
     return state.report
 
@@ -3867,7 +3875,7 @@ def v2_update_lock(root: Path, source: BaselineSource, relpaths: list[str], laye
         if lock.get("synced_commit") == source.sha and not any(
                 files[relpath].get("base") for relpath in targets):
             return NO_CHANGE
-        move_pin(lock, source, source.sha, set(targets))
+        move_pin(root, lock, source, source.sha, set(targets))
         lock.setdefault("profile", ",".join(layers))
         return targets
 
