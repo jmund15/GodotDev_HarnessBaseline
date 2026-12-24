@@ -1,6 +1,5 @@
 ---
 description: Bring the docs up to date with the code: refresh pages it has moved past, write pages for systems that have none, and keep the grouping clear.
-disable-model-invocation: true
 allowed-tools: Bash(python3 .claude/tools/doc_sync.py:*), Workflow, Skill, Read, Write, Edit
 ---
 
