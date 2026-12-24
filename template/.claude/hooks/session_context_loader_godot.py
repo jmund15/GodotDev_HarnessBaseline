@@ -149,12 +149,12 @@ def setup_runsettings(root: Path) -> str:
 
 
 def godot_docs_cache_issue(root: Path) -> str | None:
-    """One line when the version-pinned Godot class-reference cache is unusable,
+    """One line when the version-pinned Godot docs cache is unusable,
     None when it is healthy — the cache is the FIRST tier of the web order
     (docs.godotengine.org is Cloudflare-gated), so a silently stale one sends
     every doc lookup down a paid or blocked path.
 
-    A stamp alone is not health: the tree it names must actually be populated.
+    A stamp alone is not health: the class files and the guides it names must both be there.
     Pin SSOT is project_stack.md; never hardcode it here. Fails open — this is
     advisory context, and no cache state is worth breaking session start.
     """
@@ -169,12 +169,16 @@ def godot_docs_cache_issue(root: Path) -> str | None:
         classes = cache / "doc" / "classes"
         count = len(list(classes.glob("*.xml"))) if classes.is_dir() else 0
 
-        if stamp == pin and count > 0:
+        guides = any((cache / "guides").glob("*/*.rst"))
+
+        if stamp == pin and count > 0 and guides:
             return None
         if not stamp:
             state = "absent"
         elif count == 0:
             state = f"stamped {stamp} but 0 class files"
+        elif stamp == pin:
+            state = f"stamped {stamp} but no guides"
         else:
             state = f"stamped {stamp} ({count} classes)"
         return (

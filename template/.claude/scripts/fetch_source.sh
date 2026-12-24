@@ -65,7 +65,7 @@ for url in "$@"; do
   done
   [[ -n "$answered" ]] && continue
 
-  code="$(curl -sSL --max-time 45 -A 'Mozilla/5.0 (compatible; {{PROJECT_NAME}}-harness)' \
+  code="$(curl -sSL --max-time 45 -A 'Mozilla/5.0 (compatible; harness-fetch/1.0)' \
           -o "$art.part" -w '%{http_code}' "$url" 2>/dev/null || echo 000)"
   bytes=0; [[ -f "$art.part" ]] && bytes="$(wc -c < "$art.part" | tr -d ' ')"
 

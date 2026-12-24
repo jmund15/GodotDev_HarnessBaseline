@@ -4997,6 +4997,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_godot_docs_resolver.py",
+      "layer": "godot",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_godot_process_nested_worktree.ps1",
       "layer": "godot",
       "sync": "auto"
