@@ -202,6 +202,12 @@ class Verdicts(Base):
         self.assertEqual(code, 0, out)
         self.assertIn('FAILED_TEST=Tests.Logic.A.B', out)
 
+    def test_a_done_line_says_when_a_process_still_holds_the_log(self):
+        """A script that runs several suites in turn writes a terminal line per suite, so the first one is not its end."""
+        for held, said in ((True, True), (False, False)):
+            code, out = self.wait(self.log(SUITE_DONE), writer=lambda p: held)
+            self.assertEqual((code, 'still-held' in out), (0, said), out)
+
     def test_a_suite_that_refused_before_its_locks_is_done(self):
         code, out = self.wait(self.log('STATUS=HELD_REFUSED  label=x  unmet=lock-error\n'), writer=lambda p: False)
         self.assertEqual(code, 0, out)

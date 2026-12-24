@@ -1135,6 +1135,19 @@ def prepare_launches():
     del LAUNCHED[:]
 
 
+def a_review_with_no_fold_names_its_reviewed_files():
+    """`review_panel.py` refuses ledger flags that name no reviewed file. A fold names them; without one `prepare`
+    writes the blob map itself, over the ledger's files as they are when the seats are briefed."""
+    f = Fixture()
+    f.plan.write_text(f.plan.read_text(encoding="utf-8") + "\nan uncommitted line\n", encoding="utf-8", newline="\n")
+    proc = f.prepare(**prepare_fields(f, fold=None))
+    call = f.launch(proc)
+    path = Path(call.ledger_blobs) if call is not None and call.ledger_blobs else None
+    check("ledger: a review with no fold launches with the blob map of its ledger files",
+          path is not None and path.is_absolute() and json.loads(path.read_text(encoding="utf-8"))
+          == {"docs/plan.md": f.git("hash-object", str(f.plan)).strip()}, ok(proc))
+
+
 def launch_runs_in_the_session_project():
     """A prepare started outside the checkout its spec names still prepares a call for the session's project: it
     judges the receipt and starts the fan-out in `CLAUDE_PROJECT_DIR`, and every path it prints is absolute, so the
@@ -1195,7 +1208,8 @@ def main():
                  session_audit_code_seat_reads_the_frozen_diff, session_audit_code_seat_reads_no_citers,
                  spec_refused_before_any_write, retired_engine_keys_refuse,
                  harness_seat_with_no_file, doc_defined_none_placeholder, default_panels_run_through_the_fanout,
-                 printed_tiers_are_the_guards, record_contract, prepare_launches, launch_runs_in_the_session_project,
+                 printed_tiers_are_the_guards, record_contract, prepare_launches,
+                 a_review_with_no_fold_names_its_reviewed_files, launch_runs_in_the_session_project,
                  launch_refused):
         if NEEDS.get(case.__name__, "") and NEEDS[case.__name__] not in SHIPPED:
             print("skip %s: the %s lens registry is not installed" % (case.__name__, NEEDS[case.__name__]))
