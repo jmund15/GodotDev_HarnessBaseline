@@ -308,6 +308,22 @@ def main():
         stack.write_text("- Platform or framework: **<version>** (<edition>)\n", encoding="utf-8")
         check("an unfilled stack file pins nothing", scg.engine_pin(home) == ("", ""))
 
+    # A stamp names the release; the class files and the guides must both sit under it, or a lookup finds nothing there.
+    with tempfile.TemporaryDirectory(prefix="scg_docs_") as tmp:
+        root = Path(tmp)
+        cache = root / ".claude" / "cache" / "godot-docs"
+        node, guide = cache / "doc" / "classes" / "Node.xml", cache / "guides" / "tutorials" / "index.rst"
+        for path, text in ((root / ".claude/reference/project_stack.md", "- Godot engine: **9.1** stable mono\n"),
+                           (cache / ".stamp", "9.1\n"), (node, "x"), (guide, "x")):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        check("a full docs cache reports nothing", scg.godot_docs_cache_issue(root) is None, scg.godot_docs_cache_issue(root))
+        for label, missing in (("class files", node), ("guides", guide)):
+            missing.unlink()
+            issue = scg.godot_docs_cache_issue(root)
+            check("a docs cache without its %s names the rebuild" % label, "godot_docs_cache.sh" in (issue or ""), issue)
+            missing.write_text("x", encoding="utf-8")
+
     # CLAUDE_ENV_FILE lines must export: a sourced plain assignment never reaches child processes.
     with tempfile.TemporaryDirectory(prefix="scg_env_") as tmp:
         env_file = os.path.join(tmp, "env")

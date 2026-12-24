@@ -1000,6 +1000,7 @@
     ".claude/tests/test_git_run.py": "pure",
     ".claude/tests/test_go_quota_probe.py": "pure",
     ".claude/tests/test_godot_bin_contract.py": "godot",
+    ".claude/tests/test_godot_docs_resolver.py": "godot",
     ".claude/tests/test_godot_process_nested_worktree.ps1": "godot",
     ".claude/tests/test_godot_run_script_guard.py": "godot",
     ".claude/tests/test_guard_denials.py": "pure",
