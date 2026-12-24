@@ -598,14 +598,14 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES, f
     if full and proved_full == tip:
         skipped = "the tip %s is already proved in full" % tip[:12]
         put_record(repo, run_id, "start", {"tip": tip, "kind": kind, "skipped": skipped, "startedAt": began,
-                                            "ioPriority": IO_PRIORITY})
+                                            "ioPriority": IO_PRIORITY, "cpuPriority": CPU_PRIORITY})
         say("full pass skipped: " + skipped)
         return 0
     range_start = state["checkedTo"]
     live_until = began + job_minutes(repo, tip, WORKFLOW_FULL if full else WORKFLOW) * 60
     put_record(repo, run_id, "start", {"tip": tip, "rangeStart": range_start, "dispatched": dispatched, "kind": kind,
                                         "startedAt": began, "liveUntil": live_until,
-                                        "ioPriority": IO_PRIORITY})
+                                        "ioPriority": IO_PRIORITY, "cpuPriority": CPU_PRIORITY})
     run = {"id": run_id, "start": iso(began), "liveUntil": iso(live_until), "end": None, "stage": "close",
            "outcome": None, "detail": None, "wall": None}
     try:
@@ -1227,10 +1227,15 @@ def build_parser():
 IO_PRIORITY_CLASS = 33
 IO_NORMAL = 2
 IO_PRIORITY = None
+# The Windows priority classes below Normal. A scheduled task also starts its process below Normal, where Normal work that fills
+# the cores leaves every pass almost no CPU: the check yields by its width (`close_workers`), never by its class.
+CPU_BELOW_NORMAL = (0x40, 0x4000)
+CPU_NORMAL = 0x20
+CPU_PRIORITY = None
 
 
 def raise_io_priority(ntdll=None):
-    """Raises this process's I/O priority to normal when it is lower; CPU class and page priority stay as they are.
+    """Raises this process's I/O priority to normal when it is lower; page priority stays as it is.
     Returns `{"before", "after"}` (`after` is None where it could not be read) with an `error` when a read or the set failed, and never raises.
     None off Windows."""
     if sys.platform != "win32":
@@ -1269,12 +1274,43 @@ def raise_io_priority(ntdll=None):
     return got
 
 
+def raise_cpu_priority(kernel=None):
+    """Raises this process's CPU priority class to Normal when it is lower, never lowers it. Returns what `raise_io_priority`
+    returns, and never raises."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    got = {"before": None, "after": None}
+    try:
+        me = None
+        if kernel is None:
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel.GetPriorityClass.argtypes = [ctypes.c_void_p]
+            kernel.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+            me = kernel.GetCurrentProcess()
+
+        def read():
+            value = kernel.GetPriorityClass(me)
+            if not value:
+                raise OSError("GetPriorityClass failed %d" % ctypes.get_last_error())
+            return value
+
+        got["before"] = read()
+        if got["before"] in CPU_BELOW_NORMAL and not kernel.SetPriorityClass(me, CPU_NORMAL):
+            raise OSError("SetPriorityClass failed %d" % ctypes.get_last_error())
+        got["after"] = read()
+    except Exception as exc:
+        got["error"] = "%s: %s" % (type(exc).__name__, exc)
+    return got
+
+
 def main(argv=None):
     # The runner's console may be cp1252 while the gate's log is UTF-8: an echoed test title must never crash the run.
     for channel in (sys.stdout, sys.stderr):
         channel.reconfigure(errors="replace")
-    global IO_PRIORITY
-    IO_PRIORITY = raise_io_priority()
+    global IO_PRIORITY, CPU_PRIORITY
+    IO_PRIORITY, CPU_PRIORITY = raise_io_priority(), raise_cpu_priority()
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.session and not args.rows:

@@ -2331,6 +2331,70 @@ class IoPriority(StageCase):
         self.assertEqual(self.record('r1', 'start')['ioPriority'], {'before': 1, 'after': 2}, out)
 
 
+CHILD_CPU_PRIORITY = r"""
+import ctypes, json, subprocess, sys
+k32 = ctypes.WinDLL("kernel32")
+k32.GetCurrentProcess.restype = ctypes.c_void_p
+k32.GetPriorityClass.argtypes = [ctypes.c_void_p]
+before = k32.GetPriorityClass(k32.GetCurrentProcess())
+sys.path.insert(0, sys.argv[1])
+import main_check
+main_check.main(["--status", "--repo", sys.argv[2]])
+read = "import ctypes; k = ctypes.WinDLL('kernel32'); k.GetCurrentProcess.restype = ctypes.c_void_p; " \
+       "k.GetPriorityClass.argtypes = [ctypes.c_void_p]; print(k.GetPriorityClass(k.GetCurrentProcess()))"
+child = subprocess.run([sys.executable, "-c", read], capture_output=True, text=True)
+print(json.dumps([before, int(child.stdout)]))
+"""
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'the priority class is a Windows process attribute')
+class CpuPriority(StageCase):
+    """The check raises a CPU class below Normal to Normal, which every stage it starts inherits."""
+
+    def child_of(self, flags):
+        out = subprocess.run([sys.executable, '-c', CHILD_CPU_PRIORITY, str(SCRIPT.parent), str(ROOT)],
+                             capture_output=True, text=True, creationflags=flags)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout.strip().splitlines()[-1])
+
+    def test_a_check_started_below_normal_gives_its_children_normal(self):
+        # A scheduled task starts the runner below Normal, where Normal work that fills the cores starves every pass.
+        for flags in (subprocess.BELOW_NORMAL_PRIORITY_CLASS, subprocess.IDLE_PRIORITY_CLASS):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.child_of(flags), [flags, subprocess.NORMAL_PRIORITY_CLASS])
+
+    def test_a_class_at_or_above_normal_is_left_alone(self):
+        class Above:
+            def GetPriorityClass(self, me):
+                return subprocess.ABOVE_NORMAL_PRIORITY_CLASS
+
+            def SetPriorityClass(self, me, value):
+                raise AssertionError('a class above Normal is never lowered')
+
+        above = subprocess.ABOVE_NORMAL_PRIORITY_CLASS
+        self.assertEqual(main_check.raise_cpu_priority(Above()), {'before': above, 'after': above})
+
+    def test_a_class_that_cannot_be_set_is_recorded_and_stops_nothing(self):
+        class Refusing:
+            def GetPriorityClass(self, me):
+                return subprocess.BELOW_NORMAL_PRIORITY_CLASS
+
+            def SetPriorityClass(self, me, value):
+                return 0
+
+        got = main_check.raise_cpu_priority(Refusing())
+        self.assertIsNone(got['after'])
+        self.assertTrue(got['error'])
+
+    def test_the_close_start_record_keeps_the_class_it_ran_at(self):
+        self.land('first', **{'.claude__notes.md': 'a\n'})
+        self.plan_close('green')
+        planted = {'before': 16384, 'after': 32}
+        with patch.object(main_check, 'raise_cpu_priority', lambda: planted):
+            rc, out = self.stage('close', 'r1')
+        self.assertEqual(self.record('r1', 'start')['cpuPriority'], planted, out)
+
+
 if __name__ == '__main__':
     from _case_pool import run_sharded
     sys.exit(run_sharded(__file__))
