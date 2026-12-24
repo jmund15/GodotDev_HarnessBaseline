@@ -619,7 +619,7 @@ def _main(argv):
         return 2
     if args.plan:
         print("--plan is retired: pass --fold-subject <root>::<snapshot manifest>::<file>[,<file>...] "
-              f"(take the snapshot first: python3 {fanout._posix(Path(__file__).resolve().parent / 'post_check.py')} "
+              f"(take the snapshot first: python3 {shlex.quote(fanout._posix(Path(__file__).resolve().parent / 'post_check.py'))} "
               "snapshot --root <root> --files <file>... --out <manifest>)", file=sys.stderr)
         return 2
     ledger_flags = (args.ledger_stage, args.ledger_subject, args.ledger_roster)

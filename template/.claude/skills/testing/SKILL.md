@@ -56,16 +56,16 @@ Identify the domain before writing tests. The **Logic vs Gameplay split** lives 
 
 ## Test Hygiene
 
-- Never leave tests broken, even if unrelated to current work.
+- Never leave tests broken, even if unrelated to current work. A delegate returns a failure outside its task in `offers` (`guards/common.md`), and its dispatcher fixes it.
 - Failing tests obscure whether new changes introduced regressions.
 - Debug timeouts immediately — in Logic domain a timeout usually means an infinite loop, not slow execution.
 
 ## Verification rules
 
-- A test added in any project meets `reference/mechanism_litmus.md`'s litmus and cites the file: it names the failure it targets (L1) and why nothing cheaper catches it (L3).
+- A test added in any project meets `.claude/reference/mechanism_litmus.md`'s litmus: its commit message names the failure it targets (L1), why nothing cheaper catches it (L3) and the observation that retires it.
 - A new integration test that drives engine lifecycle (frames, spawns, scene-tree entry and exit, awaited signals), or a change that can affect its lifecycle timing, ordering or isolation, passes twice on the same tree digest before its pass counts. A mechanical edit that changes none of these needs no second pass. Two agreeing runs are the smallest sample that can show nondeterminism; a disagreeing pair is the defect (the `debugging` skill's reproduce phase).
 - An owner-reported number (an authored value, an observed value or a verdict: a distance, a timing, a curve point) becomes a regression test of the behaviour that value produces, never an assertion of the literal authored value (`rules/test_authoring.md` #12); an observed value or verdict may be asserted. The test's `<summary>` names where the owner said it (worklog item, checklist or task record). An agent never invents the number; without one, ask, or the behaviour stays owner-checked.
 
-## Pre-Commit Regression Gate
+## Regression Gate
 
 A drive closes with the scope run; the full `/regression_gate` runs in the main check after the land (`change_control` §Gate cadence). The gate owns applicability, suite coverage, the verdict and the exemptions.

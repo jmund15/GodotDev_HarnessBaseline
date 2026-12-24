@@ -87,6 +87,10 @@ def companion_checks():
         merged_tq = lens_briefs.checklist_for_tests(tq)
         check("the test-quality brief adds its godot companion after the base",
               merged_tq.index("**t**") < merged_tq.index("**tg**") and "x: y" not in merged_tq, merged_tq)
+    facing = lens_briefs.lens_facing("# R\n\n## Agent Spawn Rules\n\nspawn\n\n## Lens Roster & Trigger Rules\n\nroster\n\n"
+                                     "## Seat Notes\n\nseat\n")
+    check("a seat's preamble drops the sections that address the caller",
+          "seat" in facing and "spawn" not in facing and "roster" not in facing, facing)
 
 
 def job_tier_checks():

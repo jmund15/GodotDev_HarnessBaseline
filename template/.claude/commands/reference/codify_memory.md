@@ -29,7 +29,7 @@ Trigger: the new entity describes a *bug class* (not a *preference* or *fact*). 
 
 Entry format, ID and placement: [`checklists/known_failure_modes.md`](../checklists/known_failure_modes.md) §How to add an entry (autolearn) — `kfm.py` parses the five lines, so a malformed entry silently vanishes from the index.
 
-An entry with no concrete detection signal waits for the next pass, when the pattern surfaces a second time and the signal becomes clearer. Catalog entries are append-only; manual sweeps are not part of a landing.
+An entry with no concrete detection signal waits for the next pass, when the pattern surfaces a second time and the signal becomes clearer. A landing sweeps no other entry; `/memory_audit` retires dead ones.
 
 ## Brevity budget
 

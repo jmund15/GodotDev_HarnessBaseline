@@ -108,7 +108,7 @@ Workflow({
 
 | Rationalization | Reality |
 |---|---|
-| "Run 4 agents on the same divergence prompt to get more ideas." | The engine rejects <2 lenses. |
+| "Run 4 agents on the same divergence prompt to get more ideas." | Identical prompts buy about one lens's coverage at four times the cost, and the engine counts generators, not distinct lenses: give each its own. |
 | "Critics are just the generators re-reading their own output." | Critics are FRESH, independent agents over the merged pool. Generators self-grading share premises and bias the verdict. |
 
 ## Cross-references

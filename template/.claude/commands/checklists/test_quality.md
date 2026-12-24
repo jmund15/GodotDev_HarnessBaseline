@@ -6,15 +6,15 @@ description: Review tests, write tests under TDD, check coverage or assess testa
 
 Review every changed test file and every changed production file against these items.
 
-When the godot layer is installed, the companion of this file (same name plus `_godot`) holds engine items. Read it too: each `## Godot <Section>` extends the section of that name below. Without it, only the items below apply.
+When the godot layer is installed, the companion of this file (same name plus `_godot`) holds engine items. Each `## Godot <Section>` extends the section of that name below; read it too unless it already follows in your brief. Without it, only the items below apply.
 
-**Prototype boundary:** a prototype that needs tests is no longer a prototype. Prototype code is out of test scope by definition; the moment a test is written against it, it is production-intent and the Logic-Domain Iron Law applies retroactively (testing skill, The Iron Law).
+**Prototype boundary:** a prototype that needs tests is no longer a prototype. Prototype code is out of test scope by definition; the moment a test is written against it, it is production-intent: rewrite it test-first, never test it as it stands.
 
 ## Coverage
 
 A coverage gap is a finding when a user would miss the behaviour, because a test earns its cost by what it catches.
 
-- [ ] **Logic-domain TDD**: every new or modified file in the project's Logic paths (`adaptation.json` `pr_domains`) or a pure-logic core has a test, with RED-first evidence: the plan file's RED records (`.claude/plans/<plan>.md`, one line per slice: test name and failing count) or the PR body's RED note. Commit order proves nothing, because `feat` sorts before `test` and squashes erase it. An authored-data edit that changes Logic behaviour had a test asserting the expected value before the edit
+- [ ] **Logic-domain TDD**: every new or modified file in the project's Logic paths (`adaptation.json` `pr_domains`) or a pure-logic core has a test, with RED-first evidence: the plan file's RED records (`.claude/plans/<plan>.md`, one line per slice: test name and failing count) or the PR body's RED note. Commit order proves nothing, because `feat` sorts before `test` and squashes erase it. An authored-data edit that the project's test-first rule covers had a test asserting the expected value before the edit
 - [ ] **Critical paths untested**: Error handling, edge cases, and boundary conditions without test coverage
 - [ ] **Missing negative tests**: Validation logic without tests for invalid inputs
 - [ ] **Horizontal slicing**: Tests authored layer-by-layer (all resources, then all systems) instead of behavior-by-behavior — detection: a layer's suite is green while no user-visible behavior is exercisable end-to-end (testing skill, Primary Observable Behavior (POB) Rule)

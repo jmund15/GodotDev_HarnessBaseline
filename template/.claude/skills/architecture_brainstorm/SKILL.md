@@ -15,7 +15,7 @@ DO NOT INVOKE ANY IMPLEMENTATION SKILL, WRITE ANY CODE, OR
 SCAFFOLD ANY PROJECT UNTIL THE DESIGN HAS BEEN APPROVED.
 ```
 
-Reaching for `Edit`, `Write`, or an implementation skill (an authoring or refactor skill, `architecture_philosophy` code patterns) before approval — stop.
+Editing code or scenes, scaffolding, or invoking an implementation, authoring or refactor skill before approval — stop. The design doc and `decisions.md` are this skill's own writes.
 
 ---
 

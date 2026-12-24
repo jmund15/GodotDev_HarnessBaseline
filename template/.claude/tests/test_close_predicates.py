@@ -101,6 +101,7 @@ _KEYS = itertools.count()
 
 TRAILER = "Claude-Session: https://claude.ai/code/session_OWN"
 PEER_TRAILER = "Claude-Session: https://claude.ai/code/session_PEER"
+LOCAL_TRAILER = "Claude-Session: " + SID  # what the commit-msg hook stamps for a session with no remote link
 
 
 def append_record(transcript, record):
@@ -533,6 +534,33 @@ class SessionChangeTests(unittest.TestCase):
         self.assertIs(row["value"], True)
         self.assertEqual(row["basis"]["sample"], ["Wizard/Cut.cs"])
         self.assertEqual(row["basis"]["identity"], "trailer")
+
+    def test_a_session_with_no_remote_link_owns_the_commits_its_own_id_names(self):
+        tr = session_repo(self.repo)
+        cut_commit(self.repo, tr, "Wizard/Cut.cs", trailer=LOCAL_TRAILER)
+        row = run("regression_gate", self.repo, tr)
+        self.assertIs(row["value"], True)
+        self.assertEqual(row["basis"]["sample"], ["Wizard/Cut.cs"])
+
+    def test_one_named_commit_never_hides_another_the_session_cannot_match(self):
+        tr = session_repo(self.repo)
+        cut_commit(self.repo, tr, "Wizard/Unnamed.cs")
+        cut_commit(self.repo, tr, "Tools/Named.gd", trailer=LOCAL_TRAILER)
+        row = run("regression_gate", self.repo, tr)
+        self.assertIsNone(row["value"])
+        self.assertEqual(row["basis"]["unmatched_invocations"], 1)
+
+    def test_a_commit_both_printed_and_named_counts_once(self):
+        tr = session_repo(self.repo)
+        cut_commit(self.repo, tr, "Wizard/Unnamed.cs")
+        write(self.repo / "Tools" / "Both.gd", "x")
+        git(self.repo, "add", "--", "Tools/Both.gd")
+        append_shell_result(tr, git_out(self.repo, "commit", "-m", "both\n\n" + LOCAL_TRAILER))
+        git(self.repo, "commit", "-q", "--amend", "--no-edit",  # the new hash a rebase gives it
+            date=_iso(_NOW + datetime.timedelta(hours=1)))
+        row = run("regression_gate", self.repo, tr)
+        self.assertIsNone(row["value"])
+        self.assertEqual(row["basis"]["unmatched_invocations"], 1)
 
     def test_a_peers_trailer_or_one_before_the_window_is_not_the_sessions(self):
         tr = session_repo(self.repo)

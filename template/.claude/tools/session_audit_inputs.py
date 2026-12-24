@@ -102,7 +102,8 @@ def plain_path(path):
 
 
 def cat_file(root, specs, content=False):
-    """`git cat-file` on each spec (`rev:path` or an object id) in one call: (id, type, body), or None when absent."""
+    """`git cat-file` on each spec (`rev:path` or an object id) in one call: (id, type, body), or None when absent.
+    A gitlink reads as `submodule`; a git that prints `missing` for one is asked again through `ls-tree`."""
     if not specs:
         return []
     data = git_bytes(root, ["cat-file", "--batch" if content else "--batch-check"],
@@ -123,6 +124,20 @@ def cat_file(root, specs, content=False):
             body = data[pos:pos + int(size)]
             pos += int(size) + 1
         found.append((oid.decode("ascii"), kind.decode("ascii"), body))
+    absent = {}
+    for at, spec in enumerate(specs):
+        rev, colon, path = spec.partition(":")
+        if found[at] is None and colon:
+            absent.setdefault(rev, []).append((at, path.removeprefix("./")))
+    for rev, rows in absent.items():
+        links = {}
+        for chunk in chunked([path for _, path in rows]):
+            for record in (git(root, "ls-tree", "-z", rev, "--", *chunk, optional=True) or "").split("\0"):
+                meta, _, path = record.partition("\t")
+                if meta.startswith("160000 "):
+                    links[path] = (meta.split()[2], "submodule", None)
+        for at, path in rows:
+            found[at] = links.get(path)
     return found
 
 

@@ -40,7 +40,7 @@ you are unsure about; when unsure, drop.
    by its worklog entry, not by whether a symbol in its title exists in the repo.
 2. Stop early ONLY if no title plausibly relates by subject. Then return `{"overlaps": []}` with
    `checked.obsidianOpened = false`, which truthfully records that you never needed the doc.
-3. Otherwise **open the Obsidian worklog with the Read tool** and verify each shortlisted item there.
+3. Otherwise **verify each shortlisted item in the Obsidian worklog itself** (Grep its title in that file with `-C` context, or Read its block).
    This is the only verification source for this check — a repository Grep tells you whether code
    exists, never whether a backlog item relates to your scope, and must not stand in for this step.
    Confirm each item is still open, and read its body for context worth carrying. Drop anything
@@ -48,7 +48,7 @@ you are unsure about; when unsure, drop.
    and never `fold-in` — it was deliberately deferred, so pulling it into scope overrides that
    decision — but it MAY be `provides-context` / `read-first` when its body carries a design decision
    or constraint bearing on the scope; say so in the `domain` field. If the scope's subject suggests
-   an item the index would not show (the index lags), scan the doc's `##` domain headings for it
+   an item the index would not show (the index lags), scan the doc's `###` domain headings for it
    directly before concluding nothing exists.
 4. Classify each survivor.
 5. Final pass before emitting: re-read every `why` you wrote. Any entry whose `why` contrasts the
@@ -61,7 +61,7 @@ you are unsure about; when unsure, drop.
 - `same-scope` — the work is inside what the scope will already touch.
 - `provides-context` — different work, but its findings, constraints, or prior decisions change how
   the scope should be executed.
-- `adjacent` — same subsystem, disjoint surface. Worth knowing, not worth acting on.
+- `adjacent` — a real shared surface whose overlap is low priority for this scope.
 
 `recommendation` — what the calling session should do:
 - `fold-in` — pull the item into the current scope and complete it.
@@ -84,8 +84,8 @@ you are unsure about; when unsure, drop.
 - Never invent a title. Copy each title verbatim from the index or the Obsidian doc.
 - Supply each overlap's `evidence` and `checked.evidence` under `.claude/reference/evidence_contract.md`. Quote the title from the full vault source path. Provenance cites the index or vault text actually read, even for an empty result; a blocked read or triviality exit supplies an empty evidence array, never invented evidence.
 - **`checked` is mandatory and must be truthful.** An empty `overlaps` is only trustworthy if it says
-  what was actually inspected: `indexRead`, `obsidianOpened` (true ONLY if you opened `Worklog.md`
-  with Read), and `shortlisted` (the titles you carried out of step 1, before verification). An empty
+  what was actually inspected: `indexRead`, `obsidianOpened` (true ONLY if you consulted `Worklog.md`
+  itself, by Read or by Grep with context on that file), and `shortlisted` (the titles you carried out of step 1, before verification). An empty
   result with a non-empty `shortlisted` and `obsidianOpened: false` is a self-reported incomplete
   check — report it honestly rather than presenting it as "nothing overlaps".
 - `checked.stoppedAt` records where you ended: `triviality-gate` (step 0), `empty-shortlist`

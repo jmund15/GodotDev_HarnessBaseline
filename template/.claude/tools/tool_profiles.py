@@ -527,7 +527,8 @@ def _resolve_row(kind, row, tools_csv, add, remove, base_builtins, candidates, t
     if task_base and mode == "task-base":
         base_builtins = _legacy_spec(tools_csv)[0]
     if task_base and base_builtins is None:
-        raise ValueError("kind 'arm' needs its task's built-in list before resolution: pass "
+        raise ValueError("kind 'arm' needs its task's built-in list before resolution: in a jobs file set "
+                         "`toolsCsv` (\"Read\"), or `baseBuiltins` beside a `tools` delta; on the command line pass "
                          "-t <csv> or --base-builtins")
     add = csv_add + add
     remove = csv_remove + remove

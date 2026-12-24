@@ -13,7 +13,8 @@ description: >-
 Two physically separate logs:
 
 - **Test runs** → `<worktree>/TestResults/godot_test.log` (`.runsettings` `<GdUnit4><Parameters>--log-file TestResults/godot_test.log</Parameters>`, cwd-relative, one fixed file overwritten each run, no rotation, per-worktree). A tagged run (`-ResultsRoot`) logs instead under `TestResults/runs/<runId>/<safe>/godot_test.log`; `analyze_godot_logs.py --log test` reads the newest of either.
-- **Live/editor** (MCP `run_project`, manual play) → `%APPDATA%\Godot\app_userdata\<project name>\logs\godot.log`; Linux `~/.local/share/godot/app_userdata/<project name>/logs/`; macOS `~/Library/Application Support/Godot/app_userdata/<project name>/logs/`. Requires `project.godot` `[debug] file_logging/enable_file_logging=true`; `max_log_files=10`, truncated on EVERY Godot launch with timestamped siblings holding prior runs.
+- **Agent runs** (MCP `run_project`, the engine launchers) → `<USERDIR>/logs/godot.log`, an isolated folder per checkout: `%LOCALAPPDATA%\<project name>\agent-appdata\<checkout>-<hash>\Godot\app_userdata\<project name>\logs\` on Windows. The MCP's `<checkout>` is the one its server started from, not `projectPath`.
+- **Live/editor** (manual play, the owner's editor) → `%APPDATA%\Godot\app_userdata\<project name>\logs\godot.log`; Linux `~/.local/share/godot/app_userdata/<project name>/logs/`; macOS `~/Library/Application Support/Godot/app_userdata/<project name>/logs/`. Requires `project.godot` `[debug] file_logging/enable_file_logging=true`; `max_log_files=10`, truncated on EVERY Godot launch with timestamped siblings holding prior runs.
 
 Post-crash the active live log is empty — use `--log previous` (§1 analyzer) or the newest timestamped file. The appdata log is machine-global: check its mtime before attributing it to your change or to the user playing.
 
@@ -54,12 +55,12 @@ At process exit Godot prints one ObjectDB dump block: marker `WARNING: ObjectDB 
 ## 2. Orphan / leak accounting
 
 - **Per-run totals** — classifier (§1) or:
-  ```powershell
-  Select-String -Path "TestResults\godot_test.log" -Pattern 'Leaked instance:' -SimpleMatch | Measure-Object
+  ```bash
+  grep -c 'Leaked instance:' TestResults/godot_test.log
   ```
   `Leaked instance:` count = all leaked objects; `Cannot get path of node` count = the out-of-tree **Node** subset (the orphans proper). Live-session orphans: same query against the appdata log (§1).
 - **Attribution / bisection:** the test log carries no per-test orphan counter. Run ONE suspect suite/filter via `run_test_suite.ps1`, read the fresh `TestResults/godot_test.log` exit dump, narrow the filter until the count moves. GdUnit4 exit code `101` = warnings including orphan warnings (testing skill exit-code table).
-- **No numeric ceiling exists unless the project commits one** (testing skill `reference/authoring.md` §Teardown Doctrine & Orphan Prevention), so a naive log health-check stays permanently red. Exit code `-1073740791` = Godot crash correlating with orphan accumulation → run suites in batches.
+- **No numeric ceiling exists unless the project commits one**, so a naive log health-check stays permanently red. Exit code `-1073740791` = Godot crash correlating with orphan accumulation → run suites in batches.
 - Teardown rules (Node vs Resource, never `Free()` a Resource): testing skill.
 
 ## 3. Proof recipes — prediction → one measurement → decision

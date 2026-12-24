@@ -77,8 +77,7 @@ param(
     [switch]   $StaticOnly,
     # Evaluate and report WITHOUT writing Tests/regression_baseline.json. A recording
     # flag, not a width flag: coverage is unchanged, so it forks the reuse key but never
-    # lets a reduced-coverage run satisfy a full one. /test_compact needs it to capture
-    # counts without ratcheting.
+    # lets a reduced-coverage run satisfy a full one. The main check passes it.
     [switch]   $NoBaselineUpdate,
     # Keeps the Integration batches the state file recorded green for this exact tree and gate code
     # (IntegrationBatches.ps1 Restore-PriorGreens) and submits only the rest.

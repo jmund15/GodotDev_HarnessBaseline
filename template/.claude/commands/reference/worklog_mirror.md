@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 - **Mirror maintenance:** `.claude/worklog-titles.md` is not auto-injected — `Read` it first if you haven't this session. Patch it from the current verified Active block after a local edit, then `Write` it back. If the copy is stale or cannot account for a concurrent change, reread Worklog and rebuild the mirror.
   - **ADD** (Active path) → append the line you just composed.
-  - **COMPLETE** / triage-`delete` / triage-`promote` (Active→Future Scope) → remove that item's line.
+  - **COMPLETE** / triage-`delete` / triage-`park` (Active→Future Scope) → remove that item's line.
   - **UNBLOCK** → move each matched line from Ledger to Active, remove its ` [after: <condition>]` suffix.
   - **PROMOTE** (Future Scope→Active) → add the reconstructed line.
   - **TRIAGE** → rebuild once at end-of-walk from the complete Active-and-Ledger copy read in its Step 1.

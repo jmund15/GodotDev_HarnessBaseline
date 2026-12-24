@@ -300,6 +300,17 @@ class Given(Planted):
                                    for p in self.dir.glob("r.json*"))])
                 self.assertFalse([name for name, key in KEYS.items() if key in shown], "a key left its child's environment")
 
+    def test_a_childs_commits_name_the_session_that_launched_the_first_job(self):
+        own = "00000000-0000-4000-8000-0000000000cc"  # Planted's CLAUDE_CODE_SESSION_ID
+        for label, env, want in (
+                ("a session with no remote link", {}, own),
+                ("a job another job launched", {"SIDECAR_PARENT_BRIDGE_ID": "root-session"}, "root-session")):
+            with self.subTest(label):
+                self.plant()
+                code, _, err = self.launch(BASE, env=env)
+                self.assertEqual((code, len(Child.started)), (0, 1), err)
+                self.assertEqual(Child.started[0].env.get("SIDECAR_PARENT_BRIDGE_ID"), want)
+
     def test_the_launch_settings_stay_with_the_launch(self):
         settings = {"SIDECAR_REVIEW_CLAIM": "claim", "SIDECAR_TIMEOUT": "900", "SIDECAR_STALL_SEC": "901",
                     "SIDECAR_MAX_OUTPUT_TOKENS": "4000", "SIDECAR_CACHE_TTL": "5m"}

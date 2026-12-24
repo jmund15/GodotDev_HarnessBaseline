@@ -1,6 +1,6 @@
 # Part authoring: required evidence and artifact gates
 
-Read at [`SKILL.md`](../SKILL.md) Step 5, once every design section is approved. This is the skill's final mandatory phase.
+Read at [`SKILL.md`](../SKILL.md) Step 5, once every design section is approved. Before authoring Parts, present the load-bearing commitments for review, grouped with related ones, obtain approval for the taste-bearing or changed ones, and record each under `decisions.md` `## Decided`. Steps 6-8 follow.
 
 ## Author Parts for the roadmap
 
@@ -9,7 +9,7 @@ Decompose the design into Parts per the schema in [`_brainstorm_shared/roadmap_s
 For each Part:
 
 - Set **State** per the [roadmap_schema.md §6.3 vocabulary](../../_brainstorm_shared/roadmap_schema.md) (see *Part-readiness gate* below).
-- Enumerate **Deps** (other Parts; cross-folder via `../<folder>/roadmap.md#<part>`).
+- Enumerate **Deps** (other Parts; cross-folder as `(parent) <Part Name>` or `(<folder-slug>) <Part Name>`, per roadmap_schema.md §6.8).
 - Provide **Trigger** per [roadmap_triggers_mvp.md §6.10](../../_brainstorm_shared/roadmap_triggers_mvp.md) (required for `*-pending` / `*-rework` / `workshop-pending` / `user-owned` States; content shape varies by State — see §6.10 sub-table).
 - Set **Source** to the design-doc section that committed this Part.
 - Propose initial **Pos** from the Deps, per [`roadmap_schema.md`](../../_brainstorm_shared/roadmap_schema.md) §6.2 *Pos*.

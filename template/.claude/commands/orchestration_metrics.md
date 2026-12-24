@@ -16,7 +16,7 @@ Archiving is the point — an unarchived run is measured and then thrown away, a
 
 ## No-op gate
 
-If the collector prints `No Workflow runs found`, stop and say so. A session that dispatched no workflows has nothing to measure — do not synthesize estimates from the `Agent` tool (it records no per-agent usage). Sidecar-only sessions are still measurable: labeled ledger rows report even with zero Workflow runs.
+If the collector prints `No Workflow runs found`, it found no rows, sidecar or Workflow: stop and say so, and do not synthesize estimates. Sidecar-only sessions are measurable: labeled ledger rows report even with zero Workflow runs.
 
 ## Stop-gate — only real-world work enters the archive
 
@@ -24,7 +24,7 @@ This store calibrates pins against work done on the project's live tasks. A **be
 
 An **A/B run on a live task** is real work: the same active project task, run with different pins or guidance per arm. It archives with each arm's actual outcome.
 
-Classify by the run's declared purpose (the workflow description, the jobs' shapes and prompt paths), not by provider count or by an `arm`/`A-B` label alone. A `currencyReason` does not classify anything: the provider guard reads only a verified `owner:` citation out of one, so a class word there is not evidence of what the run was.
+Classify by the run's declared purpose (the workflow description, the jobs' shapes and prompt paths), not by provider count or by an `arm`/`A-B` label alone.
 
 Nothing else halts. The script's own refusals (already-archived run, unresolved `?` pin) are agent-resolvable and are reported, not escalated.
 

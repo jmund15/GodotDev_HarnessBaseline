@@ -33,13 +33,13 @@ Users rarely pass flags. Infer the invocation, state what you inferred in one li
 Apply every step that matches, in order; the `--mode summary` steps apply only when no earlier step did:
 
 1. **Crash, freeze or quit mentioned?** → add `--log previous` (see the log-selection trap).
-2. **Specific system, entity or domain named?** → map it with the Domain Mapping table.
+2. **Specific system, entity or domain named?** → pass the user's literal terms to `--target`; the script searches every block field (class name, node path, owner, message text, source file, method, tags, backtraces).
 3. **Temporal or recency cue?** → `--mode tail --last 20`.
 4. **Error or break framing?** → `--mode errors`, which returns the first errors in the log; when step 3 matched, keep `--mode tail --last 20` and add `--level error,exception` for the most recent errors.
 5. **Generic "check the logs"?** → `--mode summary`.
 6. **Bare invocation with no signal?** → `--mode summary`.
 
-Start with `--mode summary`; drill in when the summary shows a repeated or high-severity group the request bears on. Go straight to a targeted `--mode timeline` only when the user named a target — that timeline is then the cheapest useful answer.
+After `--mode summary`, drill in when it shows a repeated or high-severity group the request bears on. Go straight to a targeted `--mode timeline` only when the user named a target — that timeline is then the cheapest useful answer.
 
 ---
 
@@ -48,18 +48,6 @@ Start with `--mode summary`; drill in when the summary shows a repeated or high-
 `--log` takes `latest` (omitted), `test`, `previous`, an integer, or an explicit path; `--help` carries their meanings, and `rules/godot_files.md` is the canonical home for the log paths.
 
 **Why this matters:** After a crash and quit the active log is empty — use `--log previous`. A test run overwrites one file, so `--log test` reads the newest `godot_test.log`.
-
----
-
-## Domain Mapping
-
-Use these rows when the user's word is not the tag or node name.
-
-| User says | Script flags |
-|---|---|
-| "example agent" / "example agent entity" | `--node ExampleAgent` |
-
-When the user's topic is not here, pass their literal terms to `--target`; the script searches every block field (class name, node path, owner, message text, source file, method, tags, backtraces).
 
 ---
 

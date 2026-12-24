@@ -14,6 +14,9 @@ Presentation modes are deliberately separate:
       logs/session_digest_<sid8>.full.md and prints only a bounded receipt. It is not raw JSON or
       transcript parity; use --select/--evidence-page for exact machine evidence.
 
+--owner-words <file> is no presentation of one session: it writes every message the owner sent in any session of this
+project to <file>, oldest first, to search for a past ruling.
+
 All modes preserve the full JSON and evidence index before presentation. Workflow --workflow-full
 is a separate, hash-checked result operation and cannot be mixed with transcript presentation. It
 prints the run's full processed result from the local replay (tools/workflow_replay.mjs, `source`
@@ -510,6 +513,41 @@ def write_owner_turn_pages(session_id, out_dir, project_dir=None, *, page_chars=
         path.write_text(text, encoding="utf-8", newline="\n")
         written.append(path.resolve().as_posix())
     return written
+
+
+def _is_job_transcript(path) -> bool:
+    """Whether a launcher's child wrote `path` (entrypoint `sdk-cli`): its prompts are briefs, not the owner's."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if '"entrypoint"' in line:
+                try:
+                    return json.loads(line).get("entrypoint") == "sdk-cli"
+                except (ValueError, AttributeError):
+                    continue
+    return False
+
+
+def write_owner_words(out, project_dir):
+    """Write every substantive message the owner sent in any session of `project_dir` on this machine, oldest first, to `out`.
+
+    All checkouts and logins count. A message a resumed session copied is written once. Returns the count of
+    transcripts, of messages, and the transcripts that could not be read."""
+    paths = sorted({path for store in project_dirs(str(project_dir)) if store.is_dir() for path in store.glob("*.jsonl")})
+    words, unread = {}, []
+    for path in paths:
+        try:
+            if _is_job_transcript(path):
+                continue
+            for row in owner_prompts(path):
+                text = (row.get("content") or "").strip()
+                if is_substantive_owner_prompt(row):
+                    words.setdefault((row.get("timestamp") or "", text), path.stem[:8])
+        except OSError as exc:
+            unread.append("%s: %s" % (path.name, exc))
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    write_text_atomic(Path(out), "# Owner messages, every session of this project, oldest first\n\n" + "".join(
+        "## %s %s\n\n%s\n\n" % (stamp, sid, text) for (stamp, text), sid in sorted(words.items())))
+    return len(paths), len(words), unread
 
 
 def last_owner_timestamp(messages: list[dict]) -> str | None:
@@ -2238,6 +2276,8 @@ def main() -> None:
     ap.add_argument("--previous", action="store_true",
                     help="the nearest older prompt-bearing transcript before the exact active session")
     ap.add_argument("--list", type=int, metavar="N", help="list the newest N transcripts and exit")
+    ap.add_argument("--owner-words", metavar="PATH",
+                    help="write every message the owner sent in any session of the project to PATH, to search past rulings")
     ap.add_argument("--match", metavar="TEXT",
                     help="pick the transcript whose assistant wrote TEXT (a pasted closing message); token overlap, "
                          "so re-rendered markdown still matches")
@@ -2281,6 +2321,13 @@ def main() -> None:
             print(json.dumps(value, indent=1, ensure_ascii=True))
         except ValueError as exc:
             ap.error(str(exc))
+        return
+
+    if a.owner_words:
+        files, count, unread = write_owner_words(a.owner_words, a.project_dir)
+        print("%d messages from %d transcripts: %s" % (count, files, a.owner_words))
+        for line in unread:
+            print("not read: " + line)
         return
 
     if a.select or a.evidence_page:

@@ -1,6 +1,6 @@
 # The Appetite Invariant — design-hole vs taste-fork
 
-> Single source of truth for the design-hole-vs-taste-fork classification rule shared by [`/architecture_brainstorm_redteam`](../../commands/architecture_brainstorm_redteam.md) (its critic panel) and [`/part_drive`](../../commands/part_drive.md) (its convergence loop). Both reference this file via *"[Shared] See `_brainstorm_shared/appetite_invariant.md`."* and then add their own one-line application.
+> Single source of truth for the design-hole-vs-taste-fork classification rule. A surface that applies it cites this file and adds its own one-line application.
 
 ---
 

@@ -1,12 +1,11 @@
 ---
-disable-model-invocation: true
-allowed-tools: Bash(gh pr create:*), Bash(gh pr list:*), Bash(gh pr edit:*), Bash(gh pr view:*), Bash(gh label:*), Bash(git log:*), Bash(git diff:*), Bash(git status:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(rm:*), Glob, Grep, Read, Write, SlashCommand
+allowed-tools: Bash(gh pr create:*), Bash(gh pr list:*), Bash(gh pr edit:*), Bash(gh pr view:*), Bash(gh label:*), Bash(git log:*), Bash(git diff:*), Bash(git status:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(rm:*), Glob, Grep, Read, Write, Skill
 description: Create or update the branch's PR with enforced conventions - labels, body template, fidelity rules
 ---
 
 Create a {{PROJECT_NAME}} PR (or update the branch's existing one) with enforced conventions: labels, body template, and fidelity-preserving updates.
 
-**Prerequisite:** Branch is pushed to origin (run `/commit_push` or `/clean_push` first).
+**Prerequisite:** the work is committed. Step 1 pushes the branch when origin lacks its commits.
 
 Read the paired repos from `adaptation.json` `paired_repos` and each one's rule file from `paired_repo_rules`. A paired repo's PR must merge first, and its rule file leads to the pairing procedure: detect the pointer change after Step 1, create or find the paired PR before Step 3-Create, update it after Step 3, and cross-reference both bodies.
 
@@ -26,7 +25,7 @@ git diff main..HEAD --stat
 
 Verify:
 - Not on `main` — abort if so
-- Branch is pushed to origin (no unpushed commits)
+- Branch is pushed to origin: with unpushed commits, run `git push origin <branch>`, never `/commit_push`, which can land the branch on the default branch instead
 - There are commits ahead of `main`
 
 Extract the worktree name from the branch: `claude/<worktree-name>` → `<worktree-name>`.
@@ -58,7 +57,7 @@ Use `$ARGUMENTS` if provided. Otherwise, derive from commit history:
 
 ### Body Template
 
-**Body-file pattern (all PR bodies in this command):** per Shell Discipline, never `--body "$(cat <<'EOF' ...)"` — `$()` triggers a manual permission prompt every time. Instead, `Write` the body to a temp file (session scratchpad), pass `--body-file`, `rm` the temp after.
+**Body-file pattern (all PR bodies in this command):** `Write` the body to a temp file (session scratchpad), pass `--body-file`, `rm` the temp after, because inline quoting mangles a long body.
 
 `Write` this body to a temp file, then `gh pr create --title "<title>" --body-file "<temp-file>"`:
 
@@ -80,7 +79,7 @@ Use `$ARGUMENTS` if provided. Otherwise, derive from commit history:
 
 **Template rules:**
 - **Key design decisions:** Only include if there are notable architectural choices. Omit for simple fixes.
-- **Verification:** One optional notes line; omit when the Summary already makes it obvious. (A layer with a test suite replaces this with its own test-plan template.)
+- **Verification:** One optional notes line; omit when the Summary already makes it obvious. (Where the pairing procedure above holds a test-plan template, that template replaces this section in every PR, with or without a paired change.)
 
 ### Apply Labels (Step 2)
 
@@ -140,6 +139,6 @@ Print a summary:
 ## Constraints
 
 - **Read-only for code** — this command never modifies source files
-- **Prerequisite: pushed** — do not commit or push; that's `/commit_push`'s job
-- **No confirmation prompt** — invoking `/create_pr` authorizes `gh pr create` / `gh pr edit`; show the applied title and body in the Step 4 summary
+- **Never commit** — report uncommitted work and leave it; the only pushes are Step 1's push of the branch and the pairing procedure's push of a missing paired branch
+- **No confirmation prompt** — the request for a PR authorizes `gh pr create` / `gh pr edit`, and choosing to run this command yourself is no such request (`CLAUDE.interactive.md` §Landing what you finish); show the applied title and body in the Step 4 summary
 - **Labels at creation time** — don't defer them to merge time

@@ -69,10 +69,10 @@ public float Degrees => !(Speed > 0f) || !float.IsFinite(Along) ? 90f : ...;
 
 On assembly reload, `ScriptManagerBridge` recreates a managed instance for every script-bearing object and can only call a parameterless constructor. A class with only a constructor-injected form throws `MissingMemberException` there. The throw is caught and logged, never propagated — the editor then takes a native access violation frames later, so the crash record names only the AV and the explaining exception exists **only on the editor's stdout** (`godot.log` is the game's).
 
-Investigating any editor crash, capture stdout first:
+Investigating any editor crash, capture stdout first. An editor launches through `godot_bin.sh`, because `engine_run.ps1` would hold the checkout lock until the editor closes and block every run there:
 
 ```
-<install>/Godot_*_console.exe --editor --path <dir> > <log> 2>&1
+bash .claude/scripts/godot_bin.sh --editor --path <dir> > <log> 2>&1
 ```
 
 ## Test helpers

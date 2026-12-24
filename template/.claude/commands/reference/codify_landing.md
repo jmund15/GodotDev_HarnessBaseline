@@ -17,7 +17,7 @@ A trigger goes in `retire_when:` in the memory file's frontmatter, or a `<!-- re
 1. **A prose usage condition in the file**, when the rule's real failure is its own use and no log observes the usage — "re-check this once three checklists have been authored under it". No marker: a marker here is decoration.
 2. **`review-by: YYYY-MM-DD`**, only when nothing observable applies. A date says the rule may be stale, never why; it is the last resort, not the default.
 
-**Reach differs by location.** SessionStart evaluates `review-by` dates in `rule_retirement._review_scope` (CLAUDE.md, `rules/**`, top-level `auto-memory/*.md`). Put staleness that should prompt a review on an always-loaded surface; a command rule whose condition is usage takes the prose usage condition.
+**Reach differs by location.** SessionStart evaluates `review-by` dates in `rule_retirement._review_scope` (top-level `CLAUDE*.md`, `rules/**`, top-level `auto-memory/*.md`). Put staleness that should prompt a review in a file that scope lists; a command rule whose condition is usage takes the prose usage condition.
 
 `tools/rule_retirement.py` evaluates them, `/autolearn` proposes the retirement once one fires, and a trigger no kind matches (`claude >= X`, `tool:<name> absent`, `load_census budget` and `model-rule` are retired kinds) is reported as malformed — it retires nothing.
 

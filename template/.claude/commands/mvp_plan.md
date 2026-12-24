@@ -58,7 +58,7 @@ Exit without edits.
 
 ### Step 2 — Bundle design-doc context (one read_files call — it replaces the per-Part reads)
 
-For each Part, the Source-column wikilink points to a design-doc section. Bundle those design-doc paths into one `mcp__ai-worker__read_files` call (offline fallback: the scout tier per `doc_production.md §3`) asking for:
+For each Part, the Source-column wikilink points to a design-doc section. Bundle those design-doc paths into one `mcp__ai-worker__read_files` call (offline fallback: `CLAUDE.core.md` §9 *Search/fetch and every shell read*) asking for:
 - Per-Part playtest moment (if named in the doc body)
 - Per-Part design commitments (validates targets)
 - Per-Part test plan (acceptance criteria candidates)
@@ -112,7 +112,7 @@ For refine mode: revision log line names the affected MVP(s):
 - YYYY-MM-DD — Refined MVP-N (<what changed>) via /mvp_plan.
 ```
 
-Display the final diff and apply the already approved MVPs. Ask again only if rendering adds a taste-bearing choice not covered by the accepted field batches. `Edit` (or `Write` if creating) `roadmap.md`; bump `last_revised: YYYY-MM-DD` in frontmatter.
+Display the final diff and apply the already approved MVPs. Ask again only if rendering adds a taste-bearing choice not covered by the accepted field batches. `Edit` `roadmap.md`; bump `last_revised: YYYY-MM-DD` in frontmatter.
 
 ### Step 6 — Cross-link recommendation (advisory)
 

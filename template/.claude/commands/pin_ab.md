@@ -13,7 +13,7 @@ error. There is no output signal distinguishing "found nothing" from "found noth
 was too cheap", so a pin change adopted without a paired run is unfalsifiable in normal use. The
 paired run supplies the missing signal: the same input, scored against the other pin's findings.
 
-**Both pins read a frozen input** (`orchestration` §0), or the cheaper pin is scored on a file the expensive one never saw.
+**Both pins read a frozen input** (`orchestration` reference `model_evidence.md`), or the cheaper pin is scored on a file the expensive one never saw.
 
 **No new engine.** Two existing engines carry the comparison: `dispatch.js` for pins (N jobs with
 mandatory per-job `model`/`effort` pins, the same `promptPath` twice) and `tools/sidecar_fanout.py
@@ -27,7 +27,7 @@ mandatory per-job `model`/`effort` pins, the same `promptPath` twice) and `tools
 |---|---|
 | no argument | List the lens candidates (Phase 0), ask which to run, stop. |
 | `<lens-key>` only | Default pins from the lens's current pin (control) vs the challenger in the lens's Phase 0 `planned` row. |
-| `--pins opus:low sonnet:high` | Explicit `model:effort` pair. Both must validate against `dispatch.js`'s `VALID_MODELS` / `VALID_EFFORTS`, or stop — a bad pin fails the whole job, not one arm. Dispatch is Phase 2's Workflow call. |
+| `--pins opus:low sonnet:high` | Explicit `model:effort` pair. `dispatch.js` refuses the whole call, before any agent starts, when a model or effort is not one the session's transport serves. Dispatch is Phase 2's Workflow call. |
 | `--profiles 'arm' 'arm,+mcp:ai-worker'` | Explicit tool-profile pair (see §Profile pairs). Model, effort, transport and task built-ins stay identical on both sides. Its `--compare` call replaces Phase 2's dispatch. |
 | `--pins` and `--profiles` together | Refused before any child starts: one run answers one question. |
 | `--input <path>` | Use this CONTEXT instead of capturing a fresh one. Required when replicating an earlier run. |
@@ -105,7 +105,7 @@ that arm rather than recording it as a loss.
 
 ## Phase 3 — Adjudicate
 
-Per finding, from **both** arms pooled and merged by claim within a file (the engine's merge stage):
+Per finding, from **both** arms pooled and merged by claim within a file:
 
 | verdict | test |
 |---|---|
@@ -140,5 +140,5 @@ the run and leave the pin alone.
 Report the verdict as one of: `challenger matched` · `challenger lost — <axis>` · `inconclusive, n=<n>`.
 
 The scratch file is working state. At the floor, land the verdict where the ladder reads it: `/ladder_ingest` for a
-model-pair result, `/codify` for a registry row. The lens's pin lives in the ladder cell for its tier and in the
-command that dispatches it; this command edits neither, so the owner moves the pin.
+model-pair result, `/codify` for a registry row. The lens's pin is the ladder cell for its tier;
+this command edits no cell, so the owner moves the pin.

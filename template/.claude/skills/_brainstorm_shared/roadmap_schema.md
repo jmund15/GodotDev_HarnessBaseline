@@ -18,7 +18,7 @@ Maintained only by [`/update_roadmap`](../../commands/update_roadmap.md); it own
 created: YYYY-MM-DD
 topic: <one-line>
 scope-level: subsystem | feature | whole-game | project-game | family-index   # informs Part-granularity
-parent-roadmap: ../<parent>/roadmap.md             # optional, only if nested
+parent-roadmap: ../roadmap.md                      # optional, only if nested; relative to this folder
 status: active | complete | archived
 last_revised: YYYY-MM-DD
 ---
@@ -31,7 +31,7 @@ last_revised: YYYY-MM-DD
 | `subsystem` | A single named subsystem (per `project_subsystems` registry) — e.g., persistence or input routing | Impl-unit Parts (one `plan-pending` Part ≈ one plan-and-build session) |
 | `feature` | A narrower scope inside a subsystem — e.g., one parser mode or one transition family | Impl-unit Parts sized by independently buildable behaviors and cohesion; no Part-count target |
 | `whole-game` | Spans more than one subsystem — cross-system overhaul or retheme | Subsystem-shaped Parts per §6.9 (each row links a child roadmap) |
-| `project-game` | `whole-game` scoped to the {{PROJECT_NAME}} game layer specifically, on a roadmap that sits in a tree also carrying framework (Jmodot) roadmaps | Subsystem-shaped Parts per §6.9 |
+| `project-game` | `whole-game` scoped to the project's own game layer, on a roadmap that sits in a tree also carrying framework roadmaps | Subsystem-shaped Parts per §6.9 |
 | `family-index` | An index over a family of sibling roadmaps rather than a scope of its own — rows route to members, they do not decompose work | One Part per family member, nearly all `submap-pending` |
 
 ### §6.2 Parts table
@@ -43,13 +43,14 @@ Sequence-ordered, with un-sequenced Parts below a divider rule. Parallel-safe Pa
 
 | Pos | Part | State | Deps | Trigger | Source |
 |---|---|---|---|---|---|
-| 1 | Foundation+Refactor | plan-pending | — | — | [[arch#Session 1 — Foundation+Refactor\|arch.md §S1]] |
-| 2 | Static Fixtures | plan-pending | Foundation+Refactor | — | [[arch#Session 2 — Static Fixtures\|arch.md §S2]] |
-| 2 | Routing Core | plan-pending | Foundation+Refactor | — | [[arch#Session 3 — Routing Core\|arch.md §S3]] |
+| 1 | Core Contract | plan-pending | — | — | [[arch#Session 1 — Core Contract\|arch.md §S1]] |
+| 1 | Storage Contract | idea-rework | — | next idea session | [[YYYY-MM-DD-platform-redesign/ideas#Cluster 1 — Storage Contract\|ideas.md §c1]] |
+| 2 | Static Fixtures | plan-pending | Core Contract | — | [[arch#Session 2 — Static Fixtures\|arch.md §S2]] |
+| 2 | Routing Core | plan-pending | Core Contract | — | [[arch#Session 3 — Routing Core\|arch.md §S3]] |
+| 2 | Audit Dashboard | arch-pending | Storage Contract | when Storage Contract advances | [[YYYY-MM-DD-platform-redesign/ideas#Cluster 3 — Audit Dashboard\|ideas.md §c3]] |
+| 2 | Example Dataset | user-owned | — | author the representative sample files | [[arch#Session 5 — Example Dataset\|arch.md §S5]] |
 | 3 | Data Migration | plan-pending | Routing Core, Storage Contract | — | [[arch#Session 4b — Data Migration\|arch.md §S4b]] |
 |   | ─── unsequenced ─── |   |   |   |   |
-| — | Storage Contract | idea-rework | — | next idea session | [[YYYY-MM-DD-platform-redesign/ideas#Cluster 1 — Storage Contract\|ideas.md §c1]] |
-| — | Audit Dashboard | arch-pending | Storage Contract | when Storage Contract advances | [[YYYY-MM-DD-platform-redesign/ideas#Cluster 3 — Audit Dashboard\|ideas.md §c3]] |
 | — | Optional Tutorial | idea-pending | — | after user trial | [[YYYY-MM-DD-platform-redesign/ideas#Optional Tutorial\|ideas.md §future]] |
 ```
 
@@ -102,11 +103,12 @@ config:
 ---
 graph TD
     %% Generated from Parts table; do not hand-edit
-    P1[1: Foundation+Refactor]:::plan --> P2a[2: Static Fixtures]:::plan
+    P1[1: Core Contract]:::plan --> P2a[2: Static Fixtures]:::plan
     P1 --> P2b[2: Routing Core]:::plan
     P2b --> P3[3: Data Migration]:::plan
-    SC[Storage Contract]:::rework --> P3
-    SC --> AD[Audit Dashboard]:::arch
+    SC[1: Storage Contract]:::rework --> P3
+    SC --> AD[2: Audit Dashboard]:::arch
+    ED[2: Example Dataset]:::user
     classDef plan fill:#d4c5f9,stroke:#6a4fb8
     classDef arch fill:#ffe0b2,stroke:#fb8c00
     classDef idea fill:#bbdefb,stroke:#1e88e5
@@ -130,7 +132,8 @@ Three sections rendered below the Mermaid by `/update_roadmap`. Each heading bel
 ```markdown
 ## Currently ready to execute
 Parts where State ∈ {idea-pending, arch-pending, plan-pending, idea-rework, arch-rework} AND every Dep has State=complete.
-- Foundation+Refactor — /part_drive (Pos 1, no deps)
+- Core Contract — /part_drive (Pos 1, no deps)
+- Storage Contract — /idea_brainstorm (Pos 1, no deps)
 
 ## Blocked / awaiting deps
 Parts where State ∈ {idea-pending, arch-pending, plan-pending, idea-rework, arch-rework} blocked by incomplete deps.

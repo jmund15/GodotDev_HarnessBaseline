@@ -6,7 +6,7 @@ const engineRun = require('./_engine_run')
 
 // The vocabulary the provider guard injects on every Workflow call; the engine holds none of its own.
 const HOST_TRANSPORT = { name: 'host', ids: ['opus', 'sonnet', 'haiku', 'fable'], efforts: ['low', 'medium', 'high', 'xhigh'] }
-// The test pins the self-started verifier and merge steps through args.checker, the default critics through args.critic
+// The test pins the self-started verifier step through args.checker, the default critics through args.critic
 // and the fixtures' validator through args.validator; the engine never picks them.
 const HOST_CHECKER = { model: 'sonnet', effort: 'medium' }
 // The orchestrator pins every declared job; the engine takes no default. Fixtures here that omit a pin receive this host pin.

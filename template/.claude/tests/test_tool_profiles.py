@@ -118,6 +118,8 @@ check("a shape with no tier has no tier key", False,
 check("arm declares no built-ins of its own", None, TABLE["kinds"]["arm"]["builtins"])
 check("arm servers", ["semantic-search"],
       tp.resolve("arm", base_builtins=["Read", "Glob", "Grep"], candidates=CANDIDATES)[0]["mcpServers"])
+raises("an arm refusal names the jobs-file field, not only the command-line flag", "toolsCsv",
+       lambda: tp.resolve("arm", candidates=CANDIDATES))
 raises("arm without its task built-ins", "task's built-in list",
        lambda: tp.resolve("arm", candidates=CANDIDATES))
 check("godot is opt-in only", [],

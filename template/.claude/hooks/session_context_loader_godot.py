@@ -28,6 +28,8 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _checkout_root import linked_main_copy  # noqa: E402
 
 
 def godot_project(root: Path) -> bool:
@@ -163,7 +165,10 @@ def godot_docs_cache_issue(root: Path) -> str | None:
         if not pin:
             return None
 
-        cache = root / ".claude" / "cache" / "godot-docs"
+        # Gitignored, so a linked worktree reads the main checkout's until it builds its own (fetch_source.d/godot_docs.sh).
+        cache = next(home for home in (root / ".claude/cache/godot-docs",
+                                       Path(linked_main_copy(str(root)) or root) / ".claude/cache/godot-docs",
+                                       root) if home.is_dir())
         stamp_path = cache / ".stamp"
         stamp = stamp_path.read_text(encoding="utf-8").strip() if stamp_path.exists() else ""
         classes = cache / "doc" / "classes"

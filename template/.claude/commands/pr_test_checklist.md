@@ -1,6 +1,6 @@
 ---
 disable-model-invocation: false
-allowed-tools: Bash(git log:*), Bash(git diff:*), Bash(git show:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(git fetch:*), Bash(git -C Jmodot *), Bash(gh pr list:*), Bash(gh pr view:*), Glob, Grep, Read, Write, Edit, SlashCommand
+allowed-tools: Bash(git log:*), Bash(git diff:*), Bash(git show:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(git fetch:*), Bash(git -C Jmodot *), Bash(gh pr list:*), Bash(gh pr view:*), Glob, Grep, Read, Write, Edit, Skill
 description: Write the owner's short list of things to check by playing
 ---
 

@@ -9,7 +9,7 @@ Godot and Jmodot items for [`code_quality.md`](code_quality.md), which reads thi
 ## Godot Compliance (C)
 
 - [ ] **Naming**: casing per `skills/architecture_philosophy/structure_rules.md` R1/R2
-- [ ] **Node retrieval**: `GetNode()` used instead of `NodeExts` (`.GetFirstChildOfType<T>()`, `.TryGetNode<T>()`, `.GetChildrenOfInterface<T>()`)
+- [ ] **Node retrieval**: a path-string `GetNode()` where a `NodeExts` lookup (`.GetFirstChildOfType<T>()`, `.TryGetNode<T>()`, `.GetChildrenOfInterface<T>()`) or an `[Export]` slot (`rules/csharp_patterns.md` §Exports & Inspector) serves
 - [ ] **Logging**: `GD.Print`/`GD.PrintErr` — blocked at edit time by `hooks/pattern_enforcer.py`
 - [ ] **Nullability**: Missing `this.ValidateRequiredExports()` in `_Ready()` on a class carrying `[RequiredExport]` fields
 - [ ] **Lifecycle**: Game logic in a C# constructor (belongs in `_Ready()`/`_EnterTree()`)

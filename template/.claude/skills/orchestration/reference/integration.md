@@ -22,6 +22,6 @@ Then take the step that first gets whatever would change what the next step spen
 
 `dispatch.js` checks declared returns and recognized claims/findings fences against `reference/evidence_contract.md` and returns a `verification` block with applied verdicts. A job declaring `fold: {findings, digest, snapshot}` or `ledger: {stage, subject, roster, files}` selects its review closure. The parent checks each required standalone findings/claims deliverable's schema and completeness and runs its applicable `tools/post_check.py` route when no checked block was produced. In review mode the report carries fold results, held items, failures and ledger rows; the parent rules these per `commands/agents/orchestrator_action_protocol.md` Step 1.5. Preserve original findings and provenance on integration (Step 1 there owns location versus defect identity). `dispatch_result.py consume`, `take` and `check` print each unverified claim before the result they hand over.
 
-A missing label, or a brief mandate with no returned seat, is UNCOVERED (`orchestration` §2's coverage rule).
+A missing label, or a brief mandate with no returned seat, is UNCOVERED (`review_width.md`).
 
 Recover before another paid call (the spill file, then a review seat's `<brief>.findings.jsonl`), and confirm a job is terminal before replacing it. Rate a result that was wrong (`/orchestration_metrics` §Incremental rating).

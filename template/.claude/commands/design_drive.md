@@ -1,5 +1,5 @@
 ---
-allowed-tools: Workflow, Agent, Skill, Read
+allowed-tools: Workflow, Skill, Read
 description: Drive multi-Part design work to shipped code or design-only
 ---
 
@@ -33,7 +33,7 @@ When the topic is a user-authored design doc — the recurring intake shape for 
 systems — the preconditions above hold, with one addition: the doc IS the candidate pool, and the drive
 is refinement-plus-continuation, never ideation. Before drafting from a user-authored doc, record its commitments and open forks, establish shipped state and worklog context, verify scope-defining premises against code, and persist new user rulings when they arrive. Read in the order that exposes those facts with the least duplicate work.
 
-A user doc's sections are constraints to CONFIRM, not specifications to trust. Use its heading outline and per-section intent to classify decisions, ideas and open questions; use `/explore` claims and the session-once worklog-relevance check to establish what shipped and what prior drive/audit artifacts say; verify each scope-defining premise against code and record superseded claims; append user corrections and routing directives to `decisions.md` when they arrive.
+A user doc's sections are constraints to CONFIRM, not specifications to trust. Use its heading outline and per-section intent to classify decisions, ideas and open questions; use `/explore` claims and the worklog-relevance check to establish what shipped and what prior drive/audit artifacts say; verify each scope-defining premise against code and record superseded claims; append user corrections and routing directives to `decisions.md` when they arrive.
 
 ## Stance
 
@@ -55,13 +55,17 @@ N batched taste-forks are a SUCCESS state, not a halt ([`appetite_invariant.md`]
 
 This command runs only for size = parts (`execution_depth.md` §Entry routing). State the sizing (`drive_spine.md` §Sizing) as the first output, before the `/explore` floor, which stays because drive depth never narrows `/explore`'s coverage. The shape (`drive_spine.md` §Sizing *Shape*) is provisional there, read from the topic. Once the dossier returns, read size against the Size litmus and the shape against the checked claims before any design work, and state both in the design-lock report. The shape informs §Stance's choices of comparative read, fan-out and competing drafts. Each Part's plan check reads that Part's own shape (`/plan_check` collects the subsystems and contracts the plan touches), so the drive's reading never stands for a Part that differs. A size below parts stops here and hands the dossier to `/feature_drive`, which reuses it.
 
+## At design-lock
+
+If the `architecture_brainstorm` skill's Part-authoring MVP recommendation (the three firing conditions) holds, surface it at design-lock — same message as the brainstorm skill, including the REQUIRED Playtest plan (roadmap_triggers_mvp.md §6.11) — rather than silently skipping it. The user decides at the gate whether to run `/mvp_plan` now or defer.
+
 ## After design-lock approval
 
 The answered batch is the approval (`design_contract.md` clause 8): reconcile the doc to the answers and proceed.
 
 Run steps 1–3.
 
-1. Invoke `/update_roadmap`, present its diff informationally and apply it (clause 5 — single executor; the child-subfolder case uses the two invocations in the `architecture_brainstorm` skill's Doc-and-review Step 8 procedure). If the `architecture_brainstorm` skill's Part-authoring MVP recommendation (the three firing conditions) holds, surface it at design-lock — same message as the brainstorm skill, including the REQUIRED Playtest plan (roadmap_triggers_mvp.md §6.11) — rather than silently skipping it. The user decides at the gate whether to run `/mvp_plan` now or defer.
+1. Invoke `/update_roadmap`, present its diff informationally and apply it (clause 5 — single executor; the child-subfolder case uses the two invocations in the `architecture_brainstorm` skill's Doc-and-review Step 8 procedure).
 2. With `--design-only`: report the recommended starting Part and stop.
 3. Otherwise: carry every topic Part to shipped code on the spine's Parts path. A `plan-pending` Part runs `/part_drive <part>`. An `arch-pending` or `arch-rework` Part whose open piece needs no owner fork (a pin, a spike, an upstream Part) is this drive's design work under the approved lock: its pin or spike runs as a job once its inputs settle, `/update_roadmap` re-routes it, and it then runs `/part_drive`, with no second design-lock. An open piece that is an owner fork is H3.
    - **Halts:** the spine's Parts path and halts apply. A halt in any Part stops the chain; report Parts completed vs. remaining.

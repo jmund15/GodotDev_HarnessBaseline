@@ -1,5 +1,4 @@
 ---
-disable-model-invocation: true
 allowed-tools: Bash(git pull:*), Bash(git fetch:*), Bash(git status:*), Bash(git stash:*), Bash(git diff:*), Bash(git log:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(git ls-tree:*), Bash(git ls-files:*), Bash(git submodule:*), Bash(git -C:*), Bash(mv:*), Bash(python3:*)
 description: Pull the current branch fully up to date, guarding dirty work with a stash
 ---
@@ -37,7 +36,7 @@ runs. Paired repos are read from `paired_repos` in
    - Both equal and `git -C <path> status --porcelain` empty: run `git submodule update --init --recursive -- <path>`.
    - Otherwise leave the checkout alone and report its HEAD, its gitlink and its dirty state. A dirty, ahead or diverged checkout holds work; the repo's `paired_repo_rules` entry in `adaptation.json` names the rule that owns it.
 
-2c. **Post-pull checks**: `python3 .claude/tools/adaptation.py get post_pull` prints the project's entries one per line; an empty list prints nothing and the step is skipped. Run each entry from the repo root, replacing `{pre_pull}` with the SHA from step 2. An entry starting with `/` is a command: run it as one. Any other entry is a shell command line.
+2c. **Post-pull checks**: `python3 .claude/tools/adaptation.py get post_pull` prints the project's entries one per line; an empty list prints nothing and the step is skipped. Run each entry from the repo root, replacing `{pre_pull}` with the SHA from step 2. An entry starting with `/` is a command: run it through Skill, or, when it sets `disable-model-invocation`, read its file under `.claude/commands/` and follow it with the entry's arguments. Any other entry is a shell command line.
    - Exit 0: clean; the entry's output says what it checked or skipped, so note which in the summary.
    - Exit 1: findings. Report them in the summary; do not fix them here.
    - Any other exit, or a failed start: the check did not run; report what it named, never as clean.

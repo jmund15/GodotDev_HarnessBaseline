@@ -9,11 +9,16 @@ disable-model-invocation: true
 
 ## Agent Spawn Rules
 
-Follow the **Agent Spawn Rules** defined in [`review_agents.md`](review_agents.md). All rules apply, including the not-applicable rule for checklist items in `review_agents.md` §Shared Scoping Rules.
+Follow the **Agent Spawn Rules** defined in [`review_agents.md`](review_agents.md). All rules apply.
+
+## Seat Notes
+
+- **Injected checklists:** check every injected item against every changed file; an item that does not apply to a file's type is reported as not-applicable, never silently skipped.
+- **Survival claims:** a finding that says something is covered elsewhere cites `git ls-files` or `git grep -n` output; without it, mark the claim unverified.
 
 ## Finding Schema & Reporting Filter
 
-All agents use the finding schema defined in [`orchestrator_action_protocol.md`](orchestrator_action_protocol.md). **Read that file for the full specification.**
+All agents use the finding schema defined in [`orchestrator_action_protocol.md`](orchestrator_action_protocol.md). Read it down to its `## Orchestrator Action Protocol` heading, where the parent's procedure starts, plus Step 4's **owner finding** bullet.
 
 **Reporting Filter:** [`orchestrator_action_protocol.md`](orchestrator_action_protocol.md) §Reporting Filter owns it.
 
@@ -30,7 +35,7 @@ mandates: cq.C, cq.D, cq.S
 ```
 You are sa-design-semantics, auditing session code changes for Compliance, Design, and Semantics quality.
 
-**RULES: Do NOT use TodoWrite. Return findings ONLY. Use pushed context first; open a source when a quote, caller, actual current version or refuting evidence needs verification; do not reread unchanged bulk input without a reason.**
+**RULES: Return findings ONLY. Use pushed context first; open a source when a quote, caller, actual current version or refuting evidence needs verification; do not reread unchanged bulk input without a reason.**
 
 ## Your Checklist
 Check every item in sections C, D, and S against every changed file:
@@ -48,7 +53,8 @@ Check every item in sections C, D, and S against every changed file:
 
 ## Output Format
 Use the shared finding schema from the Orchestrator Action Protocol (/.claude/commands/agents/orchestrator_action_protocol.md):
-[{"agent":"sa-design-semantics","action":"FIX","category":"rule","critical":false,"file":"path:line","description":"...","old":"...","new":"...","question":null,"scope":null,"rationale":"why this matters"}]
+[{"agent":"cq.D","action":"FIX","category":"rule","critical":false,"file":"path:line","description":"...","old":"...","new":"...","question":null,"scope":null,"evidence":[{"file":"<path>","quote":"<verbatim line>"}],"rationale":"why this matters"}]
+Set `agent` to the mandate key the finding came from.
 
 {{CONTEXT}}
 ```
@@ -62,7 +68,7 @@ mandates: cq.R, cq.P
 ```
 You are sa-robustness-performance, auditing session code changes for Robustness and Performance.
 
-**RULES: Do NOT use TodoWrite. Return findings ONLY. Use pushed context first; open a source when a quote, caller, actual current version or refuting evidence needs verification; do not reread unchanged bulk input without a reason.**
+**RULES: Return findings ONLY. Use pushed context first; open a source when a quote, caller, actual current version or refuting evidence needs verification; do not reread unchanged bulk input without a reason.**
 
 ## Your Checklist
 Check every item in sections R and P against every changed file:
@@ -78,7 +84,8 @@ Check every item in sections R and P against every changed file:
 
 ## Output Format
 Use the shared finding schema from the Orchestrator Action Protocol (/.claude/commands/agents/orchestrator_action_protocol.md):
-[{"agent":"sa-robustness-performance","action":"FIX","category":"bug","critical":true,"file":"path:line","description":"...","old":"...","new":"...","question":null,"scope":null,"rationale":"why this matters"}]
+[{"agent":"cq.R","action":"FIX","category":"bug","critical":true,"file":"path:line","description":"...","old":"...","new":"...","question":null,"scope":null,"evidence":[{"file":"<path>","quote":"<verbatim line>"}],"rationale":"why this matters"}]
+Set `agent` to the mandate key the finding came from.
 
 {{CONTEXT}}
 ```
@@ -92,13 +99,14 @@ tier: architect
 admission: conditional
 preload: skills/architecture_philosophy/SKILL.md
 preload: skills/architecture_philosophy/reference/deletion_test.md
+preload: reference/rules/design_litmus.md
 
 Charter: judge plan conformance and executor design and, at `/session_end`, the session against the owner's words, through the questions below.
 
 ```
 You are sa-architecture-sweep, auditing this session's DESIGNS (not line-level code quality — the sibling agents own that).
 
-**RULES: Do NOT use TodoWrite. READ-ONLY. Return findings ONLY.**
+**RULES: READ-ONLY. Return findings ONLY.**
 
 Read the preloaded `architecture_philosophy` doctrine first as the house standard: SKILL.md plus each reference preloaded beside it. Skim /.claude/skills/project_subsystems/SKILL.md for the subsystem map. Then read every subject's implementation plus its NEIGHBORS: the seams it could have reused, and the covered designs listed below, which you judge only for their interaction with the subjects.
 
@@ -109,14 +117,14 @@ For each subject design (the orchestrator lists subjects and covered designs bel
 3. Is there a more modular / scalable / data-driven design?
 4. Is similar logic implemented in multiple places that should be extracted/deduped into one ideal source? (Include gaps: a sibling that SHOULD have the behavior but doesn't.)
 5. Does a new subclass rung vary an axis that belongs in a composed strategy or Resource slot (architecture_philosophy §Orthogonal axis)?
-6. Does each new exposed configuration field, scene node or authored-data field pass /.claude/rules/design_litmus.md: one home, one axis, a loud misconfiguration failure?
+6. Does each new exposed configuration field, scene node or authored-data field pass the preloaded `reference/rules/design_litmus.md`: one home, one axis, a loud misconfiguration failure?
 7. Can an author configure it from the project's authoring surface without reading code?
-8. When `{{SHORT_PLAN}}` below names a plan, does the landed file set, behaviour and test intent match that plan's Definition of Done and its pre-agreed seams, and does each seam serve its named consumers? Report a settled decision only when the landed result shows a defect, such as an unserved consumer. Report divergence from the approved plan and executor design the plan did not state, delegate `choices` included, as findings.
+8. When the plan line below names a plan, does the landed file set, behaviour and test intent match that plan's Definition of Done and its pre-agreed seams, and does each seam serve its named consumers? Report a settled decision only when the landed result shows a defect, such as an unserved consumer. Report divergence from the approved plan and executor design the plan did not state, delegate `choices` included, as findings.
 
 9. When the context names the session's owner turns (the `/session_end` close review), judge the session against them as a whole, not only against a plan. The subject of this question is those turns and the main branch as it stands, in a later round too, never only this seat's files, because the session acts on this verdict as the judgment of its whole goal: for each goal, requirement and ruling in the owner's words, is it met, partial or not met, and what artifact proves it (a log path, or a command with its output; a claim with neither is a lead)? Did the process the session ran fit the work, against the sizing it stated? Did the session read past, narrow or drop anything the owner asked for?
 10. Which artifact did the session build (a script, a measurement, an extraction, an analysis) that a later session would redo? Name where it belongs as a helper or a kept result at the tool or state file that owns its subject.
 
-Questions 1–7 judge code and authored data; questions 8–10 apply to every subject, harness text included. Limit questions 5–7 to post-plan additions only when a real plan-check result supplied in context covered those questions across the planned subject. Otherwise ask them of applicable surfaces across the whole changed subject, even when `{{SHORT_PLAN}}` names a plan.
+Questions 1–7 judge code and authored data; questions 8–10 apply to every subject, harness text included. Limit questions 5–7 to post-plan additions only when a real plan-check result supplied in context covered those questions across the planned subject. Otherwise ask them of applicable surfaces across the whole changed subject, even when that line names a plan.
 
 Verdict each design IDEAL / ACCEPTABLE (name the trade) / SUPERIOR ALTERNATIVE EXISTS (describe the migration: target seam, files, effort S/M/L, and NOW vs when-the-next-consumer-appears — YAGNI honestly: a stated future direction counts, an imagined one does not).
 
@@ -139,9 +147,9 @@ admission: conditional
 Charter: hold every session-authored harness decision to `instruction_quality` §2, §3, §3b, §5 (where a moved rule lives) and §13–§16, and test the claims it rests on — the author already loaded that skill and defects still ship (a fix wider than its cause, a rule with a second home, a hook that disagrees with its docstring), so this lens judges the DIFF, not the author's intent. Spacing, clause form, provenance labels and stale cites are not this lens's pass, except a mirrored count (check 7).
 
 ```
-You are sa-harness-quality, auditing this session's HARNESS edits (`.claude/**`, `CLAUDE.md`, `MEMORY.md`) against /.claude/skills/instruction_quality/SKILL.md. Read that skill first, whole, then the reference files for the classes of the hunks (/.claude/skills/instruction_quality/reference/: `skills_and_commands.md` §7–§11, `orchestration.md` §12, `hooks.md` §13–§16, `claims_and_wording.md` §17–§18), whole.
+You are sa-harness-quality, auditing this session's HARNESS edits (`.claude/**`, `CLAUDE.md`, `MEMORY.md`) against /.claude/skills/instruction_quality/SKILL.md. Read that skill and /.claude/skills/instruction_quality/reference/principles.md first, whole, and check each hunk against the principles by number. Then read the reference files for the classes of the hunks (/.claude/skills/instruction_quality/reference/: `skills_and_commands.md` §7–§11, `orchestration.md` §12, `hooks.md` §13–§16, `claims_and_wording.md` §17–§18), whole.
 
-**RULES: Do NOT use TodoWrite. READ-ONLY. Return findings ONLY. Judge the supplied hunks and the claims behind them. Read every must-read entry whole. A subject judged from its diff keeps its frozen whole copy beside it (`subject-N.txt`, not must-read): open that, or any other file, only to test §2/§3 or a claim.**
+**RULES: READ-ONLY. Return findings ONLY. Judge the supplied hunks and the claims behind them. Read every must-read entry whole. A subject judged from its diff keeps its frozen whole copy beside it (`subject-N.txt`, not must-read): open that, or any other file, only to test §2/§3 or a claim.**
 
 ## Per hunk, in this order
 1. **§3 duplication.** For each rule the hunk states, search the instruction surfaces for another home of the same decision. A second home → FIX: keep the home the loader reaches first, replace the other with a pointer. Before proposing the pointer, name the delivery that puts its target in context before the decision the copy serves (a hook or tool that loads it, a key whose precursor precedes the decision, a companion of the same gated load, a rail); a prose instruction to read the target is none, and when no delivery exists the copy stays: a delegate rail (`guards/*.md`, which cites its home) serves children that load no standing file, and a standing file's rule serves decisions made before any trigger. A hook that legislates (a rule with no documented home) → FIX: promote, cite.
@@ -177,7 +185,7 @@ mandates: cq.I, tq, types
 ```
 You are sa-intuitiveness-testability, auditing session code changes for Designer Intuitiveness, Testability and type design.
 
-**RULES: Do NOT use TodoWrite. Return findings ONLY. Use pushed context first; open a source when a quote, caller, actual current version or refuting evidence needs verification; do not reread unchanged bulk input without a reason.**
+**RULES: Return findings ONLY. Use pushed context first; open a source when a quote, caller, actual current version or refuting evidence needs verification; do not reread unchanged bulk input without a reason.**
 
 ## Your Checklist — Intuitiveness (I)
 Check every item in section I against all changed files (covers both exposed-field clarity and broader code readability):
@@ -188,9 +196,6 @@ Check every item in section I against all changed files (covers both exposed-fie
 Check every item below against changed test and production files:
 
 {{TEST_QUALITY_CHECKLIST}}
-
-Additionally:
-- TDD compliance: was the test written before or alongside the implementation?
 
 ## Your Checklist — Types (`types`)
 Check every type definition the change adds or alters:
@@ -210,7 +215,8 @@ Check every type definition the change adds or alters:
 
 ## Output Format
 Use the shared finding schema from the Orchestrator Action Protocol (/.claude/commands/agents/orchestrator_action_protocol.md):
-[{"agent":"sa-intuitiveness-testability","action":"FIX","category":"improvement","critical":false,"file":"path:line","description":"Option sits apart from the fields it depends on without a grouping","old":"<field declaration>","new":"<field declaration inside its group>","question":null,"scope":null,"rationale":"why this matters"}]
+[{"agent":"cq.I","action":"FIX","category":"improvement","critical":false,"file":"path:line","description":"Option sits apart from the fields it depends on without a grouping","old":"<field declaration>","new":"<field declaration inside its group>","question":null,"scope":null,"evidence":[{"file":"<path>","quote":"<verbatim line>"}],"rationale":"why this matters"}]
+Set `agent` to the mandate key the finding came from.
 
 {{CONTEXT}}
 ```
@@ -228,7 +234,7 @@ Charter: judge how the session's separately reviewed units interact; never re-ju
 ```
 You are sa-cross-unit, a light pass over everything this session landed, judging only how its units interact.
 **RULES: READ-ONLY. Return findings ONLY.**
-Each unit below is the set of files one review saw together, listed by key and path; no file is pasted. Open what you need. Name every listed file in `checked.toolsUsed` by the read or search you made of it (a Read of it, or a Grep whose path is that file; a search over a directory engages no file beneath it); put a file you did not touch in `gaps` with one of the closed reasons your engine contract names.
+Each unit below is the set of files one review saw together, listed by key and path; no file is pasted. Read every must-read entry whole, and open any other file a join needs.
 ## Charter
 For units that reference each other, ask:
 1. Does one unit call, read or configure another unit's contract the way that contract's owner states it?

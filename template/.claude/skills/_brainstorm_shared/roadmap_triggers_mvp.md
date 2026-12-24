@@ -11,7 +11,7 @@ The `Trigger` field is required for any Part whose State leaves un-resolved work
 
 | State | Required Trigger content |
 |---|---|
-| `arch-pending` / `idea-pending` | Inventory + source pointer + out-of-scope. **Canonical format:** `"Produces <output-shape> for <inventory> per <source-section>. Out of scope: <items>."` |
+| `arch-pending` / `idea-pending` | Inventory + source pointer + out-of-scope. **Canonical format:** `"Produces <output-shape> for <inventory> per <source-section>. Out of scope: <items>."` A deferred Part opens with `Ripens when <condition>.`, because an index may cut a long Trigger short. |
 | `workshop-pending` | The user-decision question + a source pointer to the doc section that surfaced it. Inventory / out-of-scope optional but encouraged. |
 | `prototype-pending` | The prototype question + the SHAPE of its answer (mirrors `prototypes/<slug>/QUESTION.md`) + a pointer to the `decisions.md` `## Blocked` entry it unblocks. |
 | `idea-rework` / `arch-rework` | What changed since the prior phase fired — spec-revealed scope creep, plan-production hard-stop reason, ripening signal that fired, conflicting evidence, etc. The point is to make the "came back" history legible to the next session. |
@@ -34,7 +34,7 @@ The `Trigger` field is required for any Part whose State leaves un-resolved work
 
 For top-level roadmaps whose Parts span enough surface that *operational readiness* (per §6.5 derived views) is hard to distinguish from *playable-milestone progress*, an optional `## MVP Checkpoints` section frames the roadmap as a sequence of playable surfaces — each MVP defined by which Parts MUST complete + what playtest validates the milestone. The authored fields are owned by `/mvp_plan`; `/update_roadmap` recomputes only the derived elements (see *Auto-computation* below). A cross-roadmap index, where the project generates one, may read this section too.
 
-**Roadmap-level applicability — top-level only.** MVPs are authored on TOP-LEVEL roadmaps only — those whose frontmatter has no `parent-roadmap` field, OR whose `scope-level` is `whole-game`. **Sub-roadmaps (per §5.1 *deeper scope* outcome, having `parent-roadmap: ../...` frontmatter) do NOT carry their own MVP Checkpoints section.** Parent MVPs reference sub-roadmap Parts directly (`encounter-extraction Pos 1 (Part Name) complete`, `encounter-extraction sub-roadmap fully complete`, etc.) — never sub-roadmap MVPs.
+**Roadmap-level applicability — top-level only.** MVPs are authored on TOP-LEVEL roadmaps only — those whose frontmatter has no `parent-roadmap` field. **Sub-roadmaps (per §5.1 *deeper scope* outcome, having `parent-roadmap: ../...` frontmatter) do NOT carry their own MVP Checkpoints section.** Parent MVPs reference sub-roadmap Parts directly (`encounter-extraction Pos 1 (Part Name) complete`, `encounter-extraction sub-roadmap fully complete`, etc.) — never sub-roadmap MVPs.
 
 *Rationale:* MVPs frame *player-facing playable surfaces*. The playable surface emerges at the project level where the player actually experiences the game, not at the subsystem / sub-roadmap level (which is impl-validation territory — that work belongs in test plans, acceptance criteria, and integration touch points within each Part, NOT in MVP-shaped milestones). Two MVP sections in the same brainstorm-topic folder is a category confusion AND a drift surface: readers would have to reconcile "subsystem playable surface" vs "project playable surface" framings that purport to be the same vocabulary at different scopes.
 

@@ -14,4 +14,4 @@ General signal: a `*Helper` / `*Utils` / `*Service` / `*Manager` class with stat
 
 **Where this complements existing rules:** `structure_rules.md` R9 ("no single-file folders") and R10 ("no mixed concerns in a flat folder") detect shallow patterns at the *folder* level; the Deletion Test extends the diagnostic to *interface signatures* — a folder of one-liner classes can pass R9 while still being shallow. *Resource Strategy Hierarchies* and *Composable Configuration Resources* are the *positive* form; this is the *negative* form.
 
-**When applied during diagnosis:** if the `debugging` skill's Phase 5 surfaces a "no correct seam exists" finding, the seam-less area is usually a chain of shallow modules each pushing responsibility downstream until the seam dissolved. Use this vocabulary in the Worklog `arch | <description>` entry to scope the future architectural work.
+**When applied during diagnosis:** if the `debugging` skill's Phase 5 surfaces a "no correct seam exists" finding, the seam-less area is usually a chain of shallow modules each pushing responsibility downstream until the seam dissolved. Use this vocabulary to scope the architectural work.

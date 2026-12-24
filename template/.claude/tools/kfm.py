@@ -12,7 +12,9 @@ all 48 bodies into every fan-out lens pays ~49KB per agent to use ~6KB of it.
                        generated index and separate Read-able body per entry
     check --dir .claude/scratch/<run>/kfm
                        fail if catalog or a body changed after materialization
-    next-id            lowest unused id (never trust a cached max)
+    next-id            one past the highest id, retired entries included (never trust a cached max)
+
+A retired entry is its heading alone, `### <ID>. (retired) <name>`: no reader lists it, and its number stays taken.
 
 The index is GENERATED, never stored: an index file would drift the first time
 autolearn appended without updating it.
@@ -47,6 +49,7 @@ ENTRY_RE = re.compile(r"^### (\d+)\. (.+)$")
 SECTION_RE = re.compile(r"^## (.+)$")
 TRIGGER_RE = re.compile(r"^\*\*Catches you when\*\*:\s*(.+)$")
 TRIGGER_CAP = 84
+RETIRED = "(retired)"
 
 
 class Entry:
@@ -56,6 +59,10 @@ class Entry:
         self.section = section
         self.start = start
         self.lines: list[str] = []
+
+    @property
+    def retired(self) -> bool:
+        return self.name.startswith(RETIRED)
 
     @property
     def trigger(self) -> str:
@@ -79,6 +86,11 @@ class Entry:
 
 
 def parse() -> list[Entry]:
+    """The entries a reader uses: every one that is not retired."""
+    return [entry for entry in parse_all() if not entry.retired]
+
+
+def parse_all() -> list[Entry]:
     if not CATALOG.exists():
         sys.exit(f"catalog not found: {CATALOG}")
     entries: list[Entry] = []
@@ -207,19 +219,18 @@ def cmd_get(entries: list[Entry], ids: list[str], section: str | None) -> None:
             sys.exit("ids must be integers")
         want = [e for e in entries if e.id in wanted]
         missing = sorted(set(wanted) - {e.id for e in want})
-        if missing:
-            print(f"<!-- no such entry: {', '.join(f'#{m}' for m in missing)} -->")
+        retired = {e.id for e in parse_all() if e.retired}
+        for label, group in (("no such entry", [m for m in missing if m not in retired]),
+                             ("retired, its failure can no longer happen", [m for m in missing if m in retired])):
+            if group:
+                print(f"<!-- {label}: {', '.join(f'#{m}' for m in group)} -->")
     for e in want:
         print(f"<!-- section: {e.section} -->")
         print(e.body())
 
 
-def cmd_next_id(entries: list[Entry]) -> None:
-    used = {e.id for e in entries}
-    n = 1
-    while n in used:
-        n += 1
-    print(n)
+def cmd_next_id() -> None:
+    print(max((e.id for e in parse_all()), default=0) + 1)
 
 
 def main() -> None:
@@ -250,7 +261,7 @@ def main() -> None:
             sys.exit("KFM snapshot stale or incomplete; materialize into a new run directory")
         print("CURRENT")
     else:
-        cmd_next_id(entries)
+        cmd_next_id()
 
 
 if __name__ == "__main__":

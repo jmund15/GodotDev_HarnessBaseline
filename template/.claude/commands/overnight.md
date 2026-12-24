@@ -38,12 +38,11 @@ Every fork that would have been a question routes here — gate FAIL adjudicatio
 
 Record it as `D<n>` in the Close doc with the one-line reason.
 
-A deletion is reversible when one of these proves it, with the proof pasted in `D<n>`:
+Removing a worktree is reversible when this proves it, with the proof pasted in `D<n>`:
 
 - **Worktree:** follow `CLAUDE.core.md` §Shell Discipline for ownership and removal authority. Find this session's own call that created the worktree, and check the worktree and each submodule for peer work; unproven ownership or peer work parks removal. Preserve delivered commits and wanted files in repositories or artifacts outside the directory being removed, including submodule commits held only in its local object store. Paste the ownership proof, resolved path and peer-work check in `D<n>`. Retire it per `skills/orchestration/reference/worktrees.md`, reading its retirement procedure first. Unpushed commits alone are not a blocker when preserved.
-- **Remote branch:** this session's push output or `D<n>` row records the push, `git fetch` succeeds, `gh pr list --head <branch> --state open` is empty, and `git cherry origin/main origin/<branch>` exits 0 with no `+` row. A cloud session still working on the branch goes undetected; its commits are already in `origin/main`.
 
-**Park** everything else: irreversible actions no owner prompt authorizes (a delete neither form above proves, force-push, publishing another branch, external publish); an owner-domain fork, meaning taste, an approval its command reserves to the owner, or an appetite (spend, risk, scope) the owner's words leave unstated, even when reversible; where the goal or a standing directive states that appetite, the fork is Decide once the run's own checks settle its facts; scope changes; and any step whose rerun reproduces the same failure with no new diagnostic information (`Park: failed-twice`). An `irreversible` Park names the owner prompts checked for authorization. An environment kill (low memory, timeout, dropped connection) is not a step failure: rerun it to separate it from a real failure before counting it. Record it as one parseable `Q<n>` row, then do everything that does not depend on it:
+**Park** everything else: irreversible actions no owner prompt authorizes (a remote branch delete, any other delete the proof above does not cover, force-push, publishing another branch, external publish); an owner-domain fork, meaning taste, an approval its command reserves to the owner, or an appetite (spend, risk, scope) the owner's words leave unstated, even when reversible; where the goal or a standing directive states that appetite, the fork is Decide once the run's own checks settle its facts; scope changes; and any step whose rerun reproduces the same failure with no new diagnostic information (`Park: failed-twice`). An `irreversible` Park names the owner prompts checked for authorization. An environment kill (low memory, timeout, dropped connection) is not a step failure: rerun it to separate it from a real failure before counting it. Record it as one parseable `Q<n>` row, then do everything that does not depend on it:
 
 `**Q<n> — <fork>. Options: <options>. Park: <irreversible|out-of-scope|owner-domain|failed-twice> — <why the owner must decide, not what the run failed to check>. Recommendation: <option>. Default: <what holds while it stays unanswered>.`
 `Evidence: <item>`
@@ -83,7 +82,7 @@ Then validate it; on nonzero, fix the doc and rerun. Rerun after any later edit 
 python3 .claude/hooks/overnight_ask_guard.py --validate-close <close-doc-path>
 ```
 
-Final message = the Close doc path, its Outcome and `Q` list as text, opening with the goal-level result, then one entry per deliverable per `reference/deliverable_report.md`, then the time split, never a recap of the run's last steps, and one closing line: `/overnight off` turns unattended mode off, and this session then asks the `Q` list and keeps working. Every headline number carries its coverage — *of N pins run; never run: …* — and its spread when reps exist; a table without a coverage column is a claim the reader cannot weigh.
+Final message = the Close doc path, its Outcome and `Q` list as text, opening with the goal-level result, then one entry per deliverable per `reference/deliverable_report.md`, then the time split, never a recap of the run's last steps, and one closing line: `/overnight off` turns unattended mode off, and this session then asks the `Q` list and keeps working. Every headline number says what it covers, what ran of how many and what never ran, and gives its spread when there are repeats; a number without coverage is a claim the reader cannot weigh.
 
 ## No-op
 

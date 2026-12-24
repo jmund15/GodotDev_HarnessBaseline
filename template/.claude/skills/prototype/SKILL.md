@@ -5,7 +5,7 @@ description: >-
   `prototype/<slug>` branch, answer-only), or a closed design needing a usable minimal surface
   while full implementation is deferred (PROVISIONAL: inline, totality-tracked via
   `// PROVISIONAL(<slug>)` + `.claude/prototype_registry.md`). SKIP converged, non-deferred work;
-  use `/part_drive` or `/feature_drive`. SKIP measurable engine facts; use `/part_drive`.
+  use `/part_drive` or `/feature_drive`. SKIP measurable engine facts; measure them in the work that needs them.
   SKIP sprite/shader asset authoring; use `sprite_authoring` or `shader_authoring`.
 ---
 
@@ -24,7 +24,7 @@ First decision:
 
 Provisional carries full production obligations — TDD strict in the Logic domain, gates per `change_control` §Gate cadence — because it is a disposition (architecture deferred), never a quality carve-out.
 
-An engine or runtime fact the agent can measure is a `/part_drive` spike, not a PROBE.
+An engine or runtime fact the agent can measure is not a PROBE: measure it with one bounded job in the work that needs it (`_brainstorm_shared/execution_depth.md` §What each element weighs, its Spike row), because a branch, variants and an owner verdict add nothing to a number.
 
 ## Containment
 
@@ -71,13 +71,13 @@ Different *approaches*, not tuned constants — a constant sweep is a tuning pas
 - **Human** — a `CanvasLayer` overlay showing the state that drives the feel judgment.
 - **Agent** — `JmoLogger`, never `GD.Print`, even in throwaway code: `analyze_godot_logs` parses only the former. Tag lines `[Subsystem][PROTO-<slug>]`; composition and cleanup: `logging_methodology`.
 
-  Prototypes INVERT the production logging rule (CLAUDE.md: log state changes, not state) — here the log IS the instrument. Two constraints:
+  Prototypes INVERT the production logging rule (`rules/csharp_patterns.md`: log state changes, not state) — here the log IS the instrument. Two constraints:
   - **Gate it behind an `[Export]`.** Verification pass on, feel pass off — per-event logging costs framerate and buries the log.
   - **Emit `key=value` data, never prose.** `variant=Wide hits=5 misses=0` is verifiable at a glance.
 
 ### 4b. Prove it runs before handing it over
 
-Before handing over, the prototype must have been OBSERVED executing its own mechanism. "Built and imported" is never the handover bar. The verification obligations, and the table of how a probe gets to execute at all, are in `reference/probe_verification.md`; the open forks and seams in `QUESTION.md` set how many apply.
+Before handing over, the prototype must have been OBSERVED executing its own mechanism. "Built and imported" is never the handover bar. Read `reference/probe_verification.md` before handing over: it holds the verification obligations and the table of how a probe gets to execute at all; the open forks and seams in `QUESTION.md` set how many apply.
 
 ### 5. Write scenario runners
 

@@ -323,6 +323,12 @@ def main():
             issue = scg.godot_docs_cache_issue(root)
             check("a docs cache without its %s names the rebuild" % label, "godot_docs_cache.sh" in (issue or ""), issue)
             missing.write_text("x", encoding="utf-8")
+        lane = root / "lane"
+        (lane / ".claude/reference").mkdir(parents=True)
+        (lane / ".claude/reference/project_stack.md").write_text("- Godot engine: **9.1** stable mono\n", encoding="utf-8")
+        with patch.object(scg, "linked_main_copy", lambda _root: str(root)):
+            check("a linked worktree with no cache is judged on the main checkout's", scg.godot_docs_cache_issue(lane) is None,
+                  scg.godot_docs_cache_issue(lane))
 
     # CLAUDE_ENV_FILE lines must export: a sourced plain assignment never reaches child processes.
     with tempfile.TemporaryDirectory(prefix="scg_env_") as tmp:

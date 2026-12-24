@@ -5,7 +5,7 @@ A pin is any object anywhere in the Workflow `args` that carries a `model` key (
 keys are not read), or a literal pin in inline `script` text or the file
 named by `scriptPath`. A pin computed at runtime inside a script is not statically visible and is not
 checked. No engine fills an omitted model or effort: each refuses the call before any agent starts. An
-engine's own verify and merge steps take `args.checker`; when the call names none, INJECTION fills it with
+engine's own verify step takes `args.checker`; when the call names none, INJECTION fills it with
 `computed_checker` (a choice the facts settle), and RULE 3 checks it as a verify-tier pin.
 
 RULE -1 -- TOOL PROFILE. Every job of a job engine (dispatch) names a `kind`, and so does the call of a single-kind engine (`args.kind`: the engines in
@@ -298,7 +298,7 @@ def checker_tier():
 
 
 def computed_checker(transport, data):
-    """{model, effort?} for an engine's own verify and merge steps when the call names no `args.checker`, else None.
+    """{model, effort?} for an engine's own verify step when the call names no `args.checker`, else None.
 
     The step runs on this transport's plan, so every row costs from the same allowance, and its output is checked
     mechanically: the facts settle the pin (`instruction_quality` §3). It is the cheapest row by ladder `cost`
@@ -346,7 +346,7 @@ def with_implied_tiers(tool_input, args):
                 implied.add(id(entry))
             filled.append(entry)
         args = dict(args, **{site: filled})
-    # An engine's own verify and merge steps run on `args.checker`: fanout-tier work in every engine.
+    # An engine's own verify step runs on `args.checker`: fanout-tier work in every engine.
     if isinstance(args.get("checker"), dict):
         checker = dict(args["checker"], tier=checker_tier())
         implied.add(id(checker))

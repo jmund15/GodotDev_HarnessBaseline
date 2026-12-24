@@ -10,6 +10,7 @@ Take ONE cause, with every correction and incident it produced, or ONE procedure
 - `/codify <text>` — codify that item.
 - **Bare `/codify`** — take the immediately-preceding correction and echo your reading back for confirmation before Step 0. If nothing is recoverable (invoked cold, or after a compaction), run `/autolearn`'s Step 0 compaction recovery; if that yields nothing, say so and stop. Never reconstruct a plausible correction — a fabricated one passes Step 0 triage cleanly, which is the silent failure.
 - **Caller contract `/autolearn`** — it runs Steps 0–5 on each signal it found, puts the decided rows in its packet, and runs Steps 6–7 on each row the owner approves. No echo-back: the packet is the confirmation.
+- **A harness change you would recommend** that answers no owner correction and no failure you can show — run Steps 0–5, then only Step 6's record call, with `--outcome recorded` and the change in `--reason`. It lands from the `/autolearn` packet, because nothing yet shows the harness needs it.
 - **More than one item** — group the items by shared cause, confirm the grouping, and run one pass per cause, sequentially.
 
 ## Independent derivation (an owner's correction)
@@ -79,7 +80,7 @@ Read [`codify_route.md`](reference/codify_route.md) for the rows: when each fire
 
 Applies only when Step 4 lands on an always-loaded home for its readers: the CLAUDE chain, `CLAUDE.interactive.md`, or `guards/common.md` and its kind files.
 
-A rule lands in its home, and the topic it concerns gets a `MEMORY.md` hook line with no path and no link; the line points at the topic's file and states no rule of its own, because an active rule living only in a recall index reaches no agent before its decision.
+A rule lands in its home and gets no `MEMORY.md` line, because the home's readers already hold it (`instruction_quality` §5 A4).
 
 The admission standard, the byte measurement, the focused audit and the cap response are `instruction_quality` §5 A1–A5.
 
@@ -89,7 +90,7 @@ The admission standard, the byte measurement, the focused audit and the cap resp
 
 Direct `Edit` for skills, rules, commands, hooks, cold memory. A memory landing follows [`codify_memory.md`](reference/codify_memory.md), including its `How to apply:` rule; read it at this step, before the first write: the hook also delivers it with the first write under `auto-memory/` in a context window, after that write's content is composed, so it backs up the read and never replaces it.
 
-**Write the verdict, not the incident.** The landed text is the rule, its trigger, and the one clause that makes it non-obvious. Its evidence goes to `auto-memory/archive/` or Obsidian, cited by name (`instruction_quality` §5).
+**Write the verdict, not the incident.** The landed text is the rule, its trigger, and the one clause that makes it non-obvious. The incident goes in the commit message. A measurement or analysis a future session would want goes to a cold memory note or the vault, cited by name (`reference/codify_memory.md`, `instruction_quality` §5).
 
 Focused audit admission and growth handling follow [`instruction_quality`](../skills/instruction_quality/SKILL.md) §5. Cut only what the audit classes unnecessary.
 

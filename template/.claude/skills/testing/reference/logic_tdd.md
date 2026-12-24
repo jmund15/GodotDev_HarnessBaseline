@@ -17,13 +17,13 @@ Read before writing or changing Logic-Domain production code; named from `SKILL.
 
 CLAUDE.md *Development Philosophy: Hybrid TDD* owns the Iron Law. Production logic-domain code written before the test: **delete it and start over.** Don't "adapt" it while writing tests — you will rationalize back into the existing implementation.
 
-**Retroactive trigger:** phrasing implying code already exists — **STOP**. The Iron Law fires retroactively; delete the implementation before any test work begins.
+**Retroactive trigger:** the same holds for logic you wrote earlier in this task, however finished it is: delete it before any test work begins. Code you did not write in this task (the owner's, a peer's, landed code) is never deleted for lacking a test: test it as it stands, and start each change you make to it from a failing test.
 
 ## Rationalizations to refuse
 
-**Refusal stance for every row:** state the rule as non-negotiable, then prescribe the action. Don't justify it technically under pushback; don't frame Logic-Domain TDD as a tradeoff.
+**Refusal stance for every row:** state the rule with the row's reason, then prescribe the action. Never offer skipping the test as an option.
 
-Catching yourself thinking any of these ⇒ **stop, delete, restart with a failing test**. The other excuses are tabled under `## detailed` at the end of this file:
+Catching yourself thinking any of these ⇒ **stop, delete the code you wrote ahead of its test, restart with a failing test**. The other excuses are tabled under `## detailed` at the end of this file:
 
 | Excuse | Reality |
 |---|---|

@@ -22,13 +22,13 @@ Applies when invoked from the `architecture_brainstorm` skill's Doc-and-review S
 | `created` | today |
 | `topic` | child topic slug (from brainstorm invocation) |
 | `scope-level` | inherited from parent-roadmap frontmatter |
-| `parent-roadmap` | `../<parent-folder>/roadmap.md` (relative path) |
+| `parent-roadmap` | `../roadmap.md` (relative to the child folder) |
 | `status` | `active` |
 | `last_revised` | today |
 | `parent-composite-part` *(optional)* | `"<parent-Part name>" (submap-pending on parent)` — human-legible linkage |
 | `brainstorm-source` *(optional)* | **Default `./arch.md` / `./ideas.md`** — the submap's own design doc is co-located in THIS child subfolder (doc_conventions.md §5.1). Use `../arch-<slug>.md` ONLY when the submap decomposes a pre-existing parent-folder cluster doc that legitimately stays in the parent (e.g. `arch-level-definition.md`). Prefer co-location; a `../` pointer with a freshly-authored submap doc is the mis-save signal. |
 
-Initial Parts populated from the `architecture_brainstorm` skill's *Author Parts for the roadmap* procedure. Cross-roadmap deps preserved with `(parent) <Part>` prefix or `[[../<parent>/roadmap#Part]]` wikilink (per roadmap_schema.md §6.8 lazy-resolution policy).
+Initial Parts populated from the `architecture_brainstorm` skill's *Author Parts for the roadmap* procedure. Cross-roadmap deps use the `(parent) <Part Name>` shape (per roadmap_schema.md §6.8 lazy-resolution policy).
 
 If parent dependencies make the child roadmap's boundaries hard to scan from its Parts table alone, also author the `## Cross-roadmap dependencies` section (roadmap_triggers_mvp.md §6.12) in this same batch. Omit it when the Parts table makes the boundaries easy to scan.
 

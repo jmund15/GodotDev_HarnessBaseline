@@ -433,12 +433,10 @@ def unpushed_commits(repo):
 
 
 def unpublished_peer_sessions(repo, transcript):
-    """Claude-Session URLs on HEAD's unpushed commits other than this session's own: a push would publish
-    them, the case `/session_end` Phase 7a defers to the last session out. None when the range or this
-    session's own trailer cannot be read, so the skip fails closed."""
+    """Claude-Session names on HEAD's unpushed commits other than this session's own: a push would publish
+    them, the case `/session_end` Phase 7a defers to the last session out. None when the range cannot be
+    read, so the skip fails closed."""
     own = {line.split(':', 1)[1].strip() for line in close_predicates.session_trailers(transcript)}
-    if not own:
-        return None
     try:
         base = published_ref(repo)
         if base is None:

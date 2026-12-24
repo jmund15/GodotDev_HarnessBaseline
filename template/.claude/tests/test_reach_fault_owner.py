@@ -414,14 +414,16 @@ def test_an_artifact_started_past_the_deadline_is_carried_and_an_unrelated_event
 def test_the_artifacts_after_a_mid_loop_deadline_are_carried_and_the_ones_before_it_delivered():
     import task_brief_facts
     plant = carry_plant(1)
-    plant.write(".claude/workflows/s.js", "// a planted workflow script\n")
-    plant.write(REFS + "car_s.md", reference("Decision of s", [("artifact", "workflow-script")], "s", "TOKEN-car_s " + "s" * 50))
+    second = ".claude/scratch/x/second.json"
+    plant.write(second, json.dumps([{"label": "b", "kind": "scout", "model": "m1", "effort": "high", "workdir": "../other"}]))
+    plant.write(REFS + "car_s.md", reference("Decision of s", [("artifact", "workdir")], "s", "TOKEN-car_s " + "s" * 50))
     ticks = iter([0.0, 5.0, 5.0, 5.0])
     clock = types.SimpleNamespace(monotonic=lambda: next(ticks))
     real = task_brief_facts.time
     task_brief_facts.time = clock
     try:
-        launch = plant.payload("Workflow", {"scriptPath": ".claude/workflows/s.js", "args": {"jobsFile": JOBS}})
+        fanout = "python3 .claude/tools/sidecar_fanout.py %s --detach"
+        launch = plant.payload("Bash", {"command": " && ".join((fanout % JOBS, fanout % second))})
         out = task_brief_facts.process(launch, 0, 1.0)
     finally:
         task_brief_facts.time = real

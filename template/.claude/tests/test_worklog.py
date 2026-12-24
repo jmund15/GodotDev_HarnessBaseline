@@ -632,6 +632,10 @@ before = snapshot(p)
 r = add(p, "Probe a domain no table lists", "chore", 1, "probe-none", "probe context")
 check("add project domain row: a name in no table is refused", r.returncode == 2, (r.returncode, r.stderr[-300:]))
 check("add project domain row: a refused name writes nothing", snapshot(p) == before)
+(p / "subsystems.md").write_bytes(b"```yaml\nsubsystems:\n  - id: probe-sub\n    paths: [probe/]\n```\n")
+r = add(p, "Probe a subsystem beside a project table", "chore", 1, "probe-sub", "probe context")
+check("add project domain row: a subsystem id is no domain beside the project's own rows",
+      r.returncode == 2 and snapshot(p) == before, (r.returncode, r.stderr[-300:]))
 
 # --- exact duplicate: case-insensitive, exit 2, nothing written ---
 p = stage(tempfile.mkdtemp(prefix="wl_add_dup_"), worklog=W4, mirror=M4)

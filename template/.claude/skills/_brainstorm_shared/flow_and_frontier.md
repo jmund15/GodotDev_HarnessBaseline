@@ -19,8 +19,6 @@ The three brainstorming phases (`/idea_brainstorm` → `/architecture_brainstorm
 
 **Plan production is owned by [`/part_drive`](../../commands/part_drive.md)** — `--plan-only` to an approval-ready plan, unflagged through to shipped code. The brainstorming surface describes the *handoff* (a `plan-pending` Part with bounded files-nameable scope), not their internals.
 
-**Per-skill diagrams.** Each brainstorm SKILL keeps a slim "you are here" ASCII diagram at its own §3 for orientation; the canonical cardinality + flow vocabulary lives here.
-
 ---
 
 ## §8. Decision frontier (`decisions.md`)

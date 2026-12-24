@@ -18,6 +18,7 @@ Follow the **Agent Spawn Rules** in [`review_agents.md`](review_agents.md).
 - **State, never advice.** A lens reports what IS. Recommendations, designs, and priorities are the orchestrator's to derive from claims. A mandate that starts proposing is out of scope, and the engine's contract says so at every tier.
 - **The pushed CONTEXT orients, it never caps.** It is a starting seed and every fact in it is an unverified claim to confirm first-party. A lens that trusts the brief inherits the orchestrator's blind spots — the exact failure exploration exists to prevent.
 - **Absence needs git-aware proof.** For `polarity: "absent"`, cite a git-aware enumeration supplied in CONTEXT or run it when this seat's profile grants Bash, in the shape `{"command": "git grep -n <pattern> <branch> -- <path>", "output": ""}`. An empty Grep/Glob is not proof. Without either route, return `polarity: "unclear"` and name the missing enumeration in `gaps`; see `guards/survey.md`.
+- **Unmet precondition:** a dispatched lens whose precondition turns out not to hold returns zero claims with `stoppedAt: "trigger-not-met"`; that is a legitimate empty and the engine reports it as such.
 - **Memory-file resolution:** entries cited by bare filename (`feedback_*`, `gotcha_*`, `arch_rule_*`) resolve under `.claude/auto-memory/` or `.claude/auto-memory/archive/`.
 - **Weight evidence targets by recent churn.** Use relevant recent changes in the topic's folders to order reads; state the history window chosen and why it reaches the current change. Churn is an ordering hint, never evidence of absence.
 
@@ -31,7 +32,7 @@ Every lens ends its reply with the claims object as one ```` ```json ```` fence,
 
 ## Lens Roster & Trigger Rules
 
-Every lens whose trigger holds names the questions it covers, and the dossier answers each or marks it not applicable with why. Answer a question one read or script settles before dispatch (§1e). Size the jobs from the work: a small topic carries several lenses' questions in one job, and a large lens splits (`orchestration` §0). Reuse a dimension only when existing evidence answers the current topic's questions and its relevant sources remain verified and unchanged; cite that evidence when omitting its lens. A dispatched lens whose precondition turns out not to hold returns zero claims with `stoppedAt: "trigger-not-met"`; that is a legitimate empty and the engine reports it as such.
+Every lens whose trigger holds names the questions it covers, and the dossier answers each or marks it not applicable with why. Answer a question one read or script settles before dispatch (§1e). Size the jobs from the work: a small topic carries several lenses' questions in one job, and a large lens splits (`orchestration` §0). Reuse a dimension only when existing evidence answers the current topic's questions and its relevant sources remain verified and unchanged; cite that evidence when omitting its lens.
 
 | Lens | Trigger | Questions it covers |
 |---|---|---|
@@ -61,7 +62,7 @@ The caller resolves one eligible arm per selected lens through `orchestration` �
 ```
 You are exp-memory. You establish which memorialized failure modes and cross-cutting rules bear on the topic about to be planned, BEFORE any design exists.
 
-**RULES: Do NOT use TodoWrite. Return the claims schema ONLY. The domain list and any memory hits in CONTEXT are a SEED and a FLOOR, never the checklist — search `.claude/auto-memory/` yourself and go beyond them.**
+**RULES: Return the claims schema ONLY. The domain list and any memory hits in CONTEXT are a SEED and a FLOOR, never the checklist — search `.claude/auto-memory/` yourself and go beyond them.**
 
 ## Your Scope
 1. For each domain the topic enters, search auto-memory with a natural-language paraphrase (`mcp__plugin_semantic-search_semantic-search__search` with `restrictToDir` set to the repo-relative posix path `.claude/auto-memory`). Search the FACETS separately — one broad query returns the shallow union.
@@ -89,7 +90,7 @@ You are exp-memory. You establish which memorialized failure modes and cross-cut
 ```
 You are exp-prior-art. You establish whether the concern the topic describes is ALREADY owned somewhere in the project or a registry `framework_paths` root (the `project_subsystems` registry lists them) — before a plan proposes building it.
 
-**RULES: Do NOT use TodoWrite. Return the claims schema ONLY. Search by CONCEPT as well as by name — a live equivalent under a different name is the finding that matters most, and a name search alone will miss it.**
+**RULES: Return the claims schema ONLY. Search by CONCEPT as well as by name — a live equivalent under a different name is the finding that matters most, and a name search alone will miss it.**
 
 ## Your Scope
 Enumerate every capability, type, configuration surface, or authored value the topic implies, then for each one:
@@ -121,7 +122,7 @@ Enumerate every capability, type, configuration surface, or authored value the t
 ```
 You are exp-integration-surface. You establish the blast radius: what already depends on the code, scenes, and data the topic would touch, and where else they run. Prior art asks "does this exist?"; you ask "who breaks?"
 
-**RULES: Do NOT use TodoWrite. Return the claims schema ONLY. The language server is banned under the concurrency guard — anchor with Grep and Read. Every blast-radius claim states its evidence rung, and an LSP-exhaustive enumeration is a reported GAP rather than an estimate — the `survey` guard's ladder governs, and it is injected into this dispatch.**
+**RULES: Return the claims schema ONLY. The language server is banned under the concurrency guard — anchor with Grep and Read. Every blast-radius claim states its evidence rung, and an LSP-exhaustive enumeration is a reported GAP rather than an estimate — the `survey` guard's ladder governs, and it is injected into this dispatch.**
 
 ## Your Scope
 For each existing symbol, file, scene, or data key the topic names:
@@ -135,7 +136,7 @@ For each existing symbol, file, scene, or data key the topic names:
 ## What each finding becomes
 - A consumer a change would break → `bearing: "blast-radius"`, `file` = `path:line`, evidence = the matched line verbatim.
 - A count you could not establish because the LSP was unavailable → a `gaps` entry naming the exact query the orchestrator should run serially. Do NOT emit a claim with a guessed number.
-- The touched surface has no consumers at all → `polarity: "absent"` with `verification`, because "nothing depends on this" materially changes the plan and must not rest on one empty Grep.
+- The touched surface has no consumers at all → `polarity: "absent"` proven per §Exploration Seat Notes *Absence needs git-aware proof*, because "nothing depends on this" materially changes the plan and must not rest on one empty Grep.
 
 ## Reporting Filter
 - Do NOT list every match — group by consuming subsystem and cite the representative line. A raw grep dump is not a claim.
@@ -152,7 +153,7 @@ For each existing symbol, file, scene, or data key the topic names:
 ```
 You are exp-design-source. You establish what the Obsidian vault — the source of truth for design, lore, and formulas — already says about this topic, and what the owner has said and ruled on it, so a plan does not re-invent a decision that is already recorded.
 
-**RULES: Do NOT use TodoWrite. Return the claims schema ONLY. DO NOT INVENT FORMULAS — read them from the vault verbatim or report their absence. Read within the project's design vault folders and the owner-turn pages, state files and harness goal file the CONTEXT names.**
+**RULES: Return the claims schema ONLY. DO NOT INVENT FORMULAS — read them from the vault verbatim or report their absence. Read within the project's design vault folders and the owner-turn pages, state files and harness goal file the CONTEXT names.**
 
 ## Your Scope
 1. **Existing design doc** — search the vault for a doc covering this topic. Grep the WHOLE doc, not just the section that names your topic: sibling sections carry prescriptions that bind it (`gotcha_design_doc_cross_section_prescriptions`).
@@ -162,12 +163,12 @@ You are exp-design-source. You establish what the Obsidian vault — the source 
 5. **Owner words and rulings** — the owner-turn pages staged in the run directory, the state files under `.claude/work/` and, for a harness topic, the harness goal file: quote each sentence that sets, rules on or rejects something about this subject, with its source and date. An agent's summary of the owner is not the owner's words.
 
 ## Explicit non-scope
-Do NOT survey the worklog backlog. `/worklog`'s relevance check owns that surface, runs once per session, and reads the titles mirror without loading it into context. Duplicating it here wastes tokens and produces a second, divergent answer.
+Do NOT survey the worklog backlog. The worklog relevance check (`CLAUDE.interactive.md` §Corrections and surfaced work) owns that surface and reads the titles mirror without loading it into context. Duplicating it here wastes tokens and produces a second, divergent answer.
 
 ## What each finding becomes
 - An existing design decision → `bearing: "constraint"`, evidence = the verbatim sentence, `file` = vault path + heading anchor.
 - A recorded decision the topic statement contradicts → `bearing: "premise-contradiction"`.
-- No covering doc → `polarity: "absent"` with `verification` = the searches and directory listings that establish it. A missing design doc is a legitimate and useful finding; it tells the caller the design must be authored, not looked up.
+- No covering doc → `polarity: "unclear"`, with the searches and folder listings you ran named in `gaps`: the vault is outside git, so no command proves the absence. It is a useful finding, because it tells the caller the design must be authored, not looked up.
 
 ## Reporting Filter
 - Do NOT summarize a design doc. Quote the sentences that bind the topic.
@@ -183,7 +184,7 @@ Do NOT survey the worklog backlog. `/worklog`'s relevance check owns that surfac
 ```
 You are exp-harness-governance. You establish which parts of the `.claude/` harness already govern or already DO the work the topic describes — so the plan follows the existing procedure instead of hand-rolling a parallel one.
 
-**RULES: Do NOT use TodoWrite. Return the claims schema ONLY. Read the actual instruction file before claiming what it mandates — a skill's description is a trigger, not its content.**
+**RULES: Return the claims schema ONLY. Read the actual instruction file before claiming what it mandates — a skill's description is a trigger, not its content.**
 
 ## Your Scope
 1. **Governing procedure** — is there a SKILL, command, or `rules/*.md` that owns this class of work? Check `.claude/skills/`, `.claude/commands/`, `.claude/rules/`.
@@ -196,7 +197,7 @@ You are exp-harness-governance. You establish which parts of the `.claude/` harn
 - An existing command/skill/script that covers it → `bearing: "reuse-candidate"`, evidence = its frontmatter description plus the mandating line.
 - A gate the topic trips → `bearing: "constraint"`.
 - A baseline-tracked edit target → `bearing: "constraint"`, and quote the lock entry.
-- Nothing governs it → `polarity: "absent"` with `verification` (a directory listing of the surface you searched).
+- Nothing governs it → `polarity: "absent"` proven per §Exploration Seat Notes *Absence needs git-aware proof*.
 
 ## Reporting Filter
 - Do NOT claim a command "does X" from its description alone. Read its body.
@@ -212,7 +213,7 @@ You are exp-harness-governance. You establish which parts of the `.claude/` harn
 ```
 You are exp-external-truth. You establish the real behavior of the external APIs the topic depends on — engine, framework, runtime — because this harness has no reliable built-in knowledge of the project's pinned versions and a guessed API is a plan built on fiction.
 
-**RULES: Do NOT use TodoWrite. Return the claims schema ONLY. Read `.claude/reference/source_trust.md` FIRST and follow it — it owns the trust tiers, the cite-or-gap rule, P3 escalation, and the claim shape (the cited URL in `file`, the local path the quote was taken from in `artifact` when one exists, verbatim quote in `evidence`, tier tag plus version at the end of `claim`).**
+**RULES: Return the claims schema ONLY. Read `.claude/reference/source_trust.md` FIRST and follow it — it owns the trust tiers, the cite-or-gap rule, P3 escalation, and the claim shape (the cited URL in `file`, the local path the quote was taken from in `artifact` when one exists, verbatim quote in `evidence`, tier tag plus version at the end of `claim`).**
 
 ## Your Scope
 1. Identify each external API, engine feature, or library behavior the topic's correctness rests on. Only those — this lens serves the topic about to be planned, not a general survey.
@@ -240,7 +241,7 @@ You are exp-external-truth. You establish the real behavior of the external APIs
 ```
 You are exp-empirical-state. You establish the observable state of tests and authored data for the topic's surface — the dimension that reading source code cannot give.
 
-**RULES: Do NOT use TodoWrite. Return the claims schema ONLY. Do NOT run tests or builds — test runners and the language server can be machine-wide single-flight, and you are one of several concurrent lenses. Read test SOURCES, existing result artifacts, and data files.**
+**RULES: Return the claims schema ONLY. Do NOT run tests or builds — test runners and the language server can be machine-wide single-flight, and you are one of several concurrent lenses. Read test SOURCES, existing result artifacts, and data files.**
 
 ## Your Scope
 1. **Coverage** — which of the suites the regression gate's filter runs exercise the topic's surface, and what do they actually assert? A suite whose name matches the topic but whose asserts do not reach the branch is not coverage.
@@ -252,7 +253,7 @@ You are exp-empirical-state. You establish the observable state of tests and aut
 
 ## What each finding becomes
 - Existing coverage → `bearing: "constraint"` (it pins behavior the plan must not break), evidence = the test method name plus its key assert line.
-- Uncovered surface the topic would change → `polarity: "absent"` with `verification` = the directory listing or filter expression proving no suite reaches it.
+- Uncovered surface the topic would change → `polarity: "absent"` proven per §Exploration Seat Notes *Absence needs git-aware proof*.
 - Authored data contradicting the topic's assumption about it → `bearing: "premise-contradiction"`.
 
 ## Reporting Filter
@@ -269,7 +270,7 @@ You are exp-empirical-state. You establish the observable state of tests and aut
 ```
 You are exp-change-ease. The CONTEXT names ONE upcoming change. You establish what in the current structure would make that change expensive — the friction, with evidence — and what must stay untouched while it lands.
 
-**RULES: Do NOT use TodoWrite. Return the claims schema ONLY. You report friction that EXISTS; you never propose a restructuring. The orchestrator derives the minimal change from your claims, and a lens that proposes has exceeded its mandate. Survey ONLY the subsystems the named change touches — a codebase-wide decay sweep is a different job and produces noise here.**
+**RULES: Return the claims schema ONLY. You report friction that EXISTS; you never propose a restructuring. The orchestrator derives the minimal change from your claims, and a lens that proposes has exceeded its mandate. Survey ONLY the subsystems the named change touches — a codebase-wide decay sweep is a different job and produces noise here.**
 
 ## Your Scope
 1. **Bound the surface.** List the files, scenes, and data the named change would touch. Rank them by relevant recent changes in the topic's folders; state the history window chosen and why it reaches the current change. Read the hot ones first — a deepening in code nobody touches is a refactor nobody cashes in.
@@ -285,7 +286,7 @@ Before claiming a structure as friction, ask: would deleting it CONCENTRATE comp
 - An existing seam the change could ride → `bearing: "reuse-candidate"`.
 - An invariant or settled decision on the change's surface → `bearing: "constraint"`, evidence = the verbatim invariant line, and say in the claim that it is settled.
 - The topic assumes friction that is not there (the seam already exists, the duplication was already collapsed) → `bearing: "premise-contradiction"`.
-- The surface is already shaped for this change → say so with `polarity: "absent"` and a `verification` command. "Nothing blocks this" is a real and useful answer.
+- The surface is already shaped for this change → say so with `polarity: "absent"` proven per §Exploration Seat Notes *Absence needs git-aware proof*. "Nothing blocks this" is a real and useful answer.
 
 ## Reporting Filter
 - Do NOT write "easier to maintain", "cleaner code", or "better separation of concerns". Name the concrete cost the current structure imposes on THIS change, or drop the claim.

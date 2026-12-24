@@ -4,7 +4,7 @@
 
 ## detailed
 
-- Logic Domain (the Logic subsystems CLAUDE.md §Hybrid TDD names) is strict TDD: NO production code without a failing test. RED (`[TestSuite]` in the Logic suites it names) → VERIFY the specific failure → GREEN minimum → REFACTOR. Includes `.tres` changes that affect Logic behavior. [CLAUDE.md §Hybrid TDD]
+- Logic Domain (the Logic subsystems CLAUDE.md §Hybrid TDD names) is strict TDD: NO production code without a failing test. RED (a `[TestSuite]` in a Logic suite) → VERIFY the specific failure → GREEN minimum → REFACTOR. Includes the `.tres` changes that section puts under this duty. [CLAUDE.md §Hybrid TDD]
 - "The logic is obvious, implement first and test after" is a named rationalization to refuse, not a carve-out. [CLAUDE.md §Development Philosophy: Hybrid TDD]
 - Gameplay Domain (the Gameplay subsystems CLAUDE.md §Hybrid TDD names): automate the deterministic via ISceneRunner; leave subjective feel to manual playtest. [CLAUDE.md §Hybrid TDD]
 - `.cs` changes owe the drive-close scope run, no carve-outs; your dispatcher runs it (`author.md`). The full gate runs in the main check after the land. [`change_control` §Gate cadence]

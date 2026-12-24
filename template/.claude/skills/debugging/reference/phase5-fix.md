@@ -16,9 +16,9 @@ Even when the domain classifies as Gameplay, if the bug class IS the integration
 
 The project's test-classification reference names the suite for each change. A memorialised integration regression requires a seam test.
 
-## An architectural cause goes to the Worklog as `arch`
+## An architectural cause goes through the Do-now gate
 
-No correct seam is itself the finding: the architecture is preventing the bug from being locked down. Note it explicitly and hand off to the **Worklog** with `arch | <description>`. Make the recommendation **after** the fix is in — you know more then. Do **not** invent a new slash command here, and do not repurpose a single-domain audit command or `/session_audit` (post-hoc, wrong shape).
+No correct seam is itself the finding: the architecture is preventing the bug from being locked down. Note it explicitly and route it through `worklog_reference` §Do-now gate; if a gate reason defers it, log it with class `design`. Make the recommendation **after** the fix is in — you know more then. Do **not** invent a new slash command here, and do not repurpose a single-domain audit command or `/session_audit` (post-hoc, wrong shape).
 
 For a "shallow module / leaky abstraction" smell, the **Deletion Test** in `architecture_philosophy` articulates it precisely.
 
@@ -41,14 +41,14 @@ For a "shallow module / leaky abstraction" smell, the **Deletion Test** in `arch
 
 ## After one plausibility fix fails
 
-[`../SKILL.md`](../SKILL.md) §Red Flags & Rationalizations owns the stop-and-question-the-design exit. The presumption inverts by who proposed the fix: when the *user* says "do the recommended fix," default to shipping (`feedback_recommended_fix_means_implement.md`); when *you* have proposed the fixes, default to stopping and asking.
+[`../SKILL.md`](../SKILL.md) §Red Flags & Rationalizations owns the stop-and-question-the-design exit. The presumption inverts by who proposed the fix: when the *user* says "do the recommended fix," implement it now rather than defer it (`feedback_recommended_fix_means_implement.md`), still under `../SKILL.md` §The Recurrence Law; when *you* have proposed the fixes, default to stopping and asking.
 
 ## Phase 6: clean up
 
 Required before declaring done:
 
 - [ ] **Original repro no longer reproduces**: re-run the Phase 1 loop.
-- [ ] **Regression test passes** (or absence of seam is documented in the Worklog).
+- [ ] **Regression test passes** (or the missing seam is stated in the commit message).
 - [ ] **All `[DIAG-...]` instrumentation removed**: `Grep` pattern `\[DIAG-` across source files, delete each line. Restore the Debug switch if you flipped it.
 - [ ] **Throwaway fixtures / harnesses deleted** (or moved to a clearly-marked fixtures location with a comment).
 - [ ] **The hypothesis that turned out correct is stated in the commit / PR message**, so the next debugger learns.

@@ -7,9 +7,9 @@ disable-model-invocation: true
 
 Turns a collaborator conversation transcript into a durable, deduped ledger of routed actionables, and folds the same transcript into a rolling per-participant collaboration profile.
 
-**Vault convention:** one folder per conversation at `<vault>/Claude/Meetings/YYYY-MM-DD-<slug>/`, holding `transcript.md` (verbatim) and `digest.md` (the processed ledger). A YouTube video gets `<vault>/Claude/References/YYYY-MM-DD-<slug>/` holding `digest.md` only; its transcript stays in the local cache `tools/yt_transcript.py` writes. The digest corpus — never the raw transcripts — is what future ingests dedup against.
+**Vault convention:** one folder per conversation at `<vault>/<project>/Claude/Meetings/YYYY-MM-DD-<slug>/`, holding `transcript.md` (verbatim) and `digest.md` (the processed ledger). A YouTube video gets `<vault>/<project>/Claude/References/YYYY-MM-DD-<slug>/` holding `digest.md` only; its transcript stays in the local cache `tools/yt_transcript.py` writes. The digest corpus — never the raw transcripts — is what future ingests dedup against.
 
-**One rolling doc** at `<vault>/Claude/Meta/Collaboration-Profile.md` accumulates across ingests: tendencies, communication, strengths, watch-fors, and per-person suggestions, each line carrying the number of distinct conversations behind it.
+**One rolling doc** at `<vault>/<project>/Claude/Meta/Collaboration-Profile.md` accumulates across ingests: tendencies, communication, strengths, watch-fors, and per-person suggestions, each line carrying the number of distinct conversations behind it.
 
 ## When to invoke
 
@@ -49,7 +49,7 @@ Seven steps in order. Read each step's reference file at the step that runs it �
 - The profile is derived, so a wrong line is repaired by correcting the digest evidence behind it and re-deriving, never by editing the conclusion alone.
 - The outside read addresses **decisions, never persons** — equal standing across participants, structurally free to land against the gate-holder's position.
 - The outside read cites its sources as `reference/ingest_conversation_verify.md` §Step 3.7 *Compare and write `## Outside read`* lists them (trend facts live in prior digests) — **never profile lines**: the digest folder is shareable with participants, the profile is not.
-- Vault folders may be created programmatically; renames route through the Obsidian UI (wikilink auto-update is UI-only — `obsidian_conventions`).
+- Vault folders may be created and renamed programmatically; a rename fixes every link to the old path in the same pass (`obsidian_conventions` §File Moves and Renames).
 
 ## Cross-references
 

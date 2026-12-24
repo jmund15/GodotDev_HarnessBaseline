@@ -11,14 +11,14 @@ Runs only when the staged tree differs from HEAD in a `.cs` or `.csproj` path, o
 160000 row: a Jmodot bump changes C# too). It then builds the first root `*.csproj` with `dotnet build`;
 `HARNESS_MERGE_BUILD_CMD` replaces that command in proofs and receives the csproj path as its last argument. A failed
 build prints the first 10 `error CS` lines and exits 1; git then refuses the commit and leaves the merge in progress.
-Fix the tree, then `git commit`. `--no-verify` bypasses the hook.
+Fix the tree, then `git commit`.
 
 Live-checkout safety: an in-place build on a checkout whose Godot editor or playtest is live rewrites the assemblies
 the editor holds and can strip `.tres` scripts (`scripts/run_test_suite.ps1` entry editor guard). Liveness is the one
 detector `editor_live_build_guard._is_live`. A live checkout is never built in place and never routed to its twin
 (`scripts/TwinCheckout.ps1`): the twin syncs HEAD plus the working-tree files that differ from the INDEX, and a
 merge's result is already staged, so the twin would build HEAD without the merge. The commit is refused with the
-reason; close the editor or playtest, or use `--no-verify`.
+reason; close the editor or playtest.
 
 `git merge` does not update a submodule checkout, so a moved pointer is built only when the checkout already sits at
 that commit. Otherwise the build would compile the old Jmodot and the commit is refused until `git submodule update`.
@@ -36,7 +36,7 @@ import _git_run  # noqa: E402
 from _msys import resolve_argv  # noqa: E402
 
 SHOWN_ERRORS = 10
-BYPASS = "`--no-verify` skips this check."
+BYPASS = "An agent's `git commit --no-verify` is denied."
 
 
 def child_env():

@@ -50,10 +50,9 @@ If R12 placement rules in [`structure_rules.md`](../skills/architecture_philosop
 
 ## Step 6: Report
 
-Print a final diff summary (added / removed / renamed / refreshed) so the user can review before commit. Stage edits but do not auto-commit.
+Print a final diff summary (added / removed / renamed / refreshed). Inside `/session_end`, its Phase 7 commits; on a manual run, commit per `CLAUDE.interactive.md` §Landing what you finish.
 
 ## What it does NOT do
 
 - Does not enforce placement decisions — the project's structure audit, where it ships one, owns that.
-- Does not auto-commit.
 - Does not run on every session — Step 0 gates it.

@@ -3,17 +3,11 @@ description: Provision or audit this harness on a workstation
 stamp-inputs:
   - ".mcp.json"
   - ".claude/reference/project_stack.md"
-  - ".claude/commands/workstation_setup.md"
-  - ".claude/commands/reference/workstation_setup_land_runner.md"
-  - ".claude/commands/reference/workstation_setup_git_config.md"
-  - ".claude/tools/vault_sync.py"
-  - ".claude/hooks/vault_mirror_start.py"
   - ".claude/tools/user_scope.py"
   - ".claude/user_scope/manifest.json"
   - ".claude/user_scope/statusline.py"
   - ".claude/user_scope/hooks/ollama_healthcheck.py"
   - ".claude/user_scope/hooks/large_read_reminder.py"
-  - ".claude/commands/reference/workstation_setup_defender.md"
   - ".claude/scripts/defender_exclusions.ps1"
   - ".claude/tools/semantic_search_idle_install.py"
   - ".claude/tools/semantic_search_idle_proxy.mjs"
@@ -31,11 +25,12 @@ holds this machine's ground truth and troubleshooting; this command owns provisi
 **Idempotency:** every phase starts with its verification check; a passing check skips the phase.
 A provisioned machine produces an all-green table and no writes.
 
-**`stamp-inputs:` above is the drift list, and this file is in it.** SessionStart hashes those paths,
+**`stamp-inputs:` above is the drift list.** SessionStart hashes those paths,
 plus the inputs each `commands/reference/workstation_setup_*.md` declares the same way, and compares
 them with this machine's last run of this command; a changed one is reported as
-`workstation STALE (changed: …)` until this command runs again. Add a path here when a new file
-joins the setup surface — the list is read from this frontmatter and is not duplicated anywhere.
+`workstation STALE (changed: …)` until this command runs again. List a file only when a
+change to it leaves the machine something to install, register or copy; a doc that pins no version, or a script
+that runs from the checkout, is not one. The list is read from this frontmatter and is not duplicated anywhere.
 
 **Start by recording this machine:** `python3 .claude/tools/workstation_profile.py record` probes
 `nvidia-smi` itself and stores `{gpu, local_tier}` in `~/.claude/workstation_profile.json`. Those
@@ -60,7 +55,7 @@ tool, and no caller here passes a VRAM count.
 
 | Check | Command | Requirement |
 |---|---|---|
-| claude CLI | `claude --version` | current; the sidecars and the MCP idle-timeout knob (Phase 3) depend on it |
+| claude CLI | `claude --version` | current; the sidecars depend on it |
 | Python | `python3 --version` from the Bash tool, not a WSL shell | 3.10+; UTF-8 mode comes from `settings.json` `env.PYTHONUTF8` |
 | git + gh | `git --version`, `gh auth status` | gh authenticated (baseline publish and PRs) |
 | Node | `node --version` | any LTS (workflow scripts, Node MCP servers) |

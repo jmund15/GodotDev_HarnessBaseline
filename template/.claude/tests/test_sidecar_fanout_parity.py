@@ -201,6 +201,15 @@ case("a child with no shell gets the no-shell variant rendered from the shared s
          SOURCE["header"] + "\n" + SOURCE["rule"] + SOURCE["noShell"] + SOURCE["stop"] + "\n")
      and "machine_slots.py" not in open(guard_files(_noshell_out, "w3")[0], encoding="utf-8").read())
 
+_gate_code, _gate_out = run_main(
+    {"contextPath": posix(CTX), "jobs": [
+        {"label": "w1", "model": "fakem", "promptPath": PROMPT, "kind": "author"},
+        {"label": "g1", "model": "fakem", "promptPath": PROMPT2, "kind": "gate"}]},
+    "gatebar", "--max-parallel", "2")
+case("a gate child gets no single-flight bar, because its named run is its own; its peer keeps the bar",
+     lambda: _gate_code == 0 and args_of(_gate_out, "g1") and not guard_files(_gate_out, "g1")
+     and len(guard_files(_gate_out, "w1")) == 1)
+
 _serial_code, _serial_out = run_main(WRAP, "serial", "--max-parallel", "1")
 case("--max-parallel 1 adds no guard",
      lambda: _serial_code == 0 and not guard_files(_serial_out, "w1") and not guard_files(_serial_out, "w2"))

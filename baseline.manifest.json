@@ -962,11 +962,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/commands/agents/transcript_nuance_recall.md",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/commands/analyze_godot_logs.md",
       "layer": "godot",
       "sync": "auto"
@@ -6188,6 +6183,11 @@
     },
     {
       "path": ".claude/tests/test_session_digest_bounds.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_session_digest_owner_words.py",
       "layer": "pure",
       "sync": "auto"
     },

@@ -12,12 +12,12 @@ Read at `/pr_pipeline` Phase 1c to present the review dashboard and conflict rep
 ╔══════════════════════════════════════════════════════════╗
 ║                   PR REVIEW DASHBOARD                    ║
 ╠══════════════════════════════════════════════════════════╣
-║ PR #5  │ feat: Split project overview  │ LOW  │ ✅ APPROVE  ║
-║ PR #6  │ feat: Launch jitter           │ MED  │ ⚠️  CHANGES ║
-║ PR #7  │ feat: Cast recoil             │ MED  │ ⚠️  CHANGES ║
-║ PR #8  │ refactor: Scene graph         │ HIGH │ ✅ APPROVE  ║
+║ PR #5  │ feat: Split project overview         │ ✅ APPROVE  ║
+║ PR #6  │ feat: Launch jitter                  │ ⚠️  REVISE  ║
+║ PR #7  │ feat: Cast recoil                    │ ⚠️  REVISE  ║
+║ PR #8  │ refactor: Scene graph                │ ✅ APPROVE  ║
 ╚══════════════════════════════════════════════════════════╝
-Issues: X Critical, Y Important
+Issues: X critical, Y other
 ```
 
 ## Conflict report

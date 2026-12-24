@@ -26,6 +26,7 @@ const KINDS = {
   scout: { ...ROW, kind: 'scout', builtins: ['Read', 'Glob', 'Grep', 'Bash'], agentType: 'lane-survey', tier: 'fanout', guard: 'survey' },
   reviewer: { ...ROW, kind: 'reviewer', builtins: ['Read', 'Glob', 'Grep', 'Bash'], agentType: 'lane-review', tier: 'executor', guard: 'review' },
   'bench-review': { ...ROW, kind: 'bench-review', builtins: ['Read', 'Glob', 'Grep'], agentType: 'lane-bench', tier: 'fanout', guard: 'review' },
+  gate: { ...ROW, kind: 'gate', builtins: ['Read', 'Grep', 'Bash'], agentType: 'lane-gate', tier: 'fanout', guard: 'gate' },
   author: { ...ROW, kind: 'author', builtins: ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash'], agentType: 'lane-author', tier: 'executor', guard: 'author' },
 }
 const profilesOf = (args) => {
@@ -105,6 +106,11 @@ const argsFor = (script, spillDir, jobs) => ({ spillDir, jobs })
   check('dispatch.js two-job run renders the no-shell variant, which tells no proof to run, for a kind without Bash',
     !shell.result.crash && shell.prompts[1] && shell.prompts[1].includes('\n' + render('noShell') + '\n')
       && !shell.prompts[1].includes('machine_slots.py'), shell.prompts[1])
+  // A gate job's named run is its own, so no concurrent peer bars it; its peers keep the bar.
+  const gate = await run('dispatch.js', { jobs: [job('author'), job('proof', 'gate')] })
+  check('dispatch.js hands a gate job no single-flight bar and its peer the full one',
+    !gate.result.crash && gate.prompts[1] && !gate.prompts[1].includes(src.header)
+      && gate.prompts[0].includes('\n' + render('writer') + '\n'), gate.prompts[1])
   const one = await run('dispatch.js', { jobs: [job('solo')] })
   check('dispatch.js single job carries no guard', !one.result.crash && one.prompts[0] && !one.prompts[0].includes(src.header), one.prompts[0])
 

@@ -17,8 +17,8 @@ runtime session (`CLAUDE_CODE_SESSION_ID`): a `Session:` sub-bullet on a BLOCK, 
 an FSLINE, and no BLOCK line when `--source` already is that session. `session_additions` reads them back. Class and domain are validated
 against the canonical tables in skills/worklog_reference/SKILL.md, read at run time (`--skill`
 names a different copy), the project's own rows, in any reference file of that skill's folder that carries the same table heading,
-add domains (`--domains` names a different folder; an absent folder or a file without the heading adds none), and each
-subsystem id in skills/project_subsystems/SKILL.md's registry is a domain whose long and short forms are that id
+add domains (`--domains` names a different folder; an absent folder or a file without the heading adds none), and, where
+the project has no such row, each subsystem id in skills/project_subsystems/SKILL.md's registry, its long and short forms that id
 (`--subsystems` names a different copy); a missing, unreadable or table-less owner is a refusal that names it, never
 an empty list. A domain is accepted in the table's long or short form, and the long form is what a
 section heading carries. Scope is 1-4; a scope-4 item needs a plan doc, which Future Scope does not
@@ -951,8 +951,9 @@ def add_paths(args):
     """apply an `add` invocation; returns the exit code."""
     try:
         classes, domains = read_canonical(Path(args.skill) if args.skill else REPO / SKILL)
-        domains = project_domains(Path(args.domains) if args.domains else REPO / PROJECT_DOMAINS, domains)
-        domains = subsystem_domains(Path(args.subsystems) if args.subsystems else REPO / SUBSYSTEMS, domains)
+        own = project_domains(Path(args.domains) if args.domains else REPO / PROJECT_DOMAINS, domains)
+        domains = own if own != domains else subsystem_domains(
+            Path(args.subsystems) if args.subsystems else REPO / SUBSYSTEMS, domains)
         paths = resolve_paths(args)
     except ValueError as exc:
         print("invalid: %s" % exc, file=sys.stderr)
@@ -1008,7 +1009,7 @@ def main(argv=None):
     add.add_argument("--from", dest="from_file", help="JSONL of item objects, one per line")
     add.add_argument("--dry-run", action="store_true", help="print the plan, write nothing")
     add.add_argument("--skill", help="SKILL.md holding the canonical class and domain tables")
-    add.add_argument("--subsystems", help="SKILL.md holding the subsystem registry; each id is a domain")
+    add.add_argument("--subsystems", help="SKILL.md holding the subsystem registry; each id is a domain where the project has no domain row of its own")
     add.add_argument("--domains", help="folder of reference files; each carrying the domain table heading adds its rows; absent adds none")
     add.add_argument("--worklog")
     add.add_argument("--archive")

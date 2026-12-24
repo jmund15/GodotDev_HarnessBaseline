@@ -169,7 +169,7 @@ that ends has its final message (the stdout `result` event its `-R` record summa
 deliverable; the result's `deliveryFlag` warns when that message answered a later turn. `tools/dispatch_result.py`
 owns the extraction.
 
-CONCURRENCY -- more than one flat job allowed at once (no --max-parallel, or one above 1) hands every child the single-flight
+CONCURRENCY -- more than one flat job allowed at once (no --max-parallel, or one above 1) hands every child but a `gate` job or a clean reader the single-flight
 guard dispatch.js injects, as a `-C` file rendered from `guards/single_flight.json` (the no-shell, writer or
 read-only wording by whether the job's resolved built-ins hold Bash, then a writing tool). A chain lane instead gets
 a lane guard: it owns its lane (a chain's `exclusiveResource`, such as its worktree, so it may build and run its
@@ -195,6 +195,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -281,7 +282,7 @@ def frozen_input_error(workdir):
     fix reports the defect ABSENT -- byte-identical to a genuine miss -- so the comparison scores the
     orchestrator's own edit as that model's blind spot. Nothing downstream can detect this: the run
     record's `harnessSession` sha does not move for uncommitted edits, so every arm reports the same
-    provenance while having read different bytes (`orchestration` section 0).
+    provenance while having read different bytes (`orchestration` reference `model_evidence.md`).
 
     A LINKED worktree at a DETACHED head is the structural answer: edits to the main checkout cannot
     reach it, so the freeze does not depend on anyone remembering the rule.
@@ -2065,12 +2066,13 @@ def concurrency_guard_text(variant):
 
 def add_concurrency_guard(planned, jobs, max_parallel, out_dir):
     """`planned` with the guard's `-C` file inserted before each `-P` when the jobs run at once. A clean reader
-    (`armDisclosure` none) keeps its argv: the bar is a delegate rail, and it reads nothing but its inputs."""
+    (`armDisclosure` none) keeps its argv: the bar is a delegate rail, and it reads nothing but its inputs. So does
+    a `gate` job, as in dispatch.js: its named run is its own."""
     if len(planned) < 2 or (max_parallel is not None and max_parallel < 2):
         return planned
     guarded = []
     for (label, argv, out_path), job in zip(planned, jobs):
-        if job.get("armDisclosure") == CLEAN_READER:
+        if job.get("armDisclosure") == CLEAN_READER or job.get("kind") == "gate":
             guarded.append((label, argv, out_path))
             continue
         variant = guard_variant(job_builtins(normalize_job(job)))
@@ -3134,12 +3136,12 @@ def resume_plan(jobs, results, out_dir, lanes):
                      f"{f['salvage'] or 'none kept (no -P stream)'}")
     # Absolute paths: a session copies these calls from wherever it runs, so neither the tool nor the jobs
     # file may depend on the cwd the fan-out happened to use.
-    tool = _posix(Path(__file__).resolve())
+    tool = shlex.quote(_posix(Path(__file__).resolve()))
     lines.append(f"  continue fresh on the same plan, from the brief and a note of what the stopped run left: "
-                 f"python3 {tool} {_posix(path.resolve())} --wait  ({count} job(s))")
+                 f"python3 {tool} {shlex.quote(_posix(path.resolve()))} --wait  ({count} job(s))")
     if session_path:
         lines.append(f"  resume the saved session ({', '.join(saved)}): "
-                     f"python3 {tool} {_posix(session_path.resolve())} --wait  ({session_count} job(s))")
+                     f"python3 {tool} {shlex.quote(_posix(session_path.resolve()))} --wait  ({session_count} job(s))")
     lines.append("  Choose per job: what its remaining work needs from the stopped history against the cost of "
                  "re-sending it (reference/sidecar_runs.md §Provider usage limit). A job runs from one file only; "
                  "the plan refuses launches until its reset.")
@@ -4018,7 +4020,7 @@ class Prepared(NamedTuple):
 def _main(argv):
     moved = [flag for flag in argv if flag.split("=", 1)[0].startswith(_REVIEW_PREFIXES)]
     if moved:
-        print(f"{', '.join(moved)}: a review is `python3 {_posix(Path(__file__).resolve().with_name('review_panel.py'))}"
+        print(f"{', '.join(moved)}: a review is `python3 {shlex.quote(_posix(Path(__file__).resolve().with_name('review_panel.py')))}"
               " <jobs.json>`, which takes the --fold-*, --ledger-* and --review-close flags; drop --review",
               file=sys.stderr)
         return 2
@@ -4199,7 +4201,7 @@ def launch(argv, args, run):
                 "--compare: these arms would not read a frozen input, so the comparison would "
                 "measure nothing:\n" + "\n".join(bad)
                 + "\n\nFreeze it:  git worktree add --detach .claude/worktrees/<slug> HEAD"
-                + "\n(orchestration section 0 -- arms that will be compared read a frozen input)")
+                + "\n(orchestration reference model_evidence.md -- arms that will be compared read a frozen input)")
 
         # Each arm being frozen is not the same as the arms sharing ONE input. Two detached
         # worktrees at different commits each pass the check above, and the run then measures the

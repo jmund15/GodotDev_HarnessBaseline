@@ -22,8 +22,8 @@ from test_instruction_quality_split import REFS, check, read, FAILURES  # noqa: 
 
 def main():
     declared = {l.key: getattr(l, "preloads", None) for l in lens.parse("plan_check")[1]}
-    want = ["skills/instruction_quality/SKILL.md"] + ["skills/instruction_quality/" + r for r in REFS]
-    check("the plan-check instruction-quality lens preloads SKILL.md and every moved file",
+    want = ["skills/instruction_quality/SKILL.md", "skills/instruction_quality/reference/principles.md"] + ["skills/instruction_quality/" + r for r in REFS]
+    check("the plan-check instruction-quality lens preloads SKILL.md, the principles and every moved file",
           sorted(declared.get("plc-instruction-quality") or []) == sorted(want), declared.get("plc-instruction-quality"))
 
     audit = read(CLAUDE, "commands", "agents", "session_audit_agents.md")

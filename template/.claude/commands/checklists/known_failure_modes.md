@@ -15,7 +15,7 @@ Reach entry bodies only through `.claude/tools/kfm.py`; read `reference/known_fa
 | `python3 .claude/tools/kfm.py index` | one line per entry — `#ID name — trigger`, grouped by section |
 | `python3 .claude/tools/kfm.py get <ID> [<ID> ...]` | full bodies of the named entries |
 | `python3 .claude/tools/kfm.py get -s <section-substring>` | full bodies of one whole section |
-| `python3 .claude/tools/kfm.py next-id` | lowest unused ID; flags duplicates |
+| `python3 .claude/tools/kfm.py next-id` | one past the highest ID, retired entries included; `/memory_audit` says how an entry retires |
 
 The `kfm.py` docstring owns the flags.
 

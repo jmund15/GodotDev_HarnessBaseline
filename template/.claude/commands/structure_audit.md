@@ -94,16 +94,12 @@ Ask once before applying tiers. Then process FIX, ASK, and PLAN in order.
 - Before a move, rename, or delete, find inbound path, basename, UID, and source references.
 - Use `git mv` for moves. Update all references in the same change.
 - A delete with any inbound reference becomes ASK.
-- Apply the approved FIXes through the protocol's standalone fold: a blob subject whose `files` are each
-  FIX's `file`, with path FIXes per [`review_fold.md`](agents/review_fold.md) and each FIX's `new` path
-  declared in `--new-paths` at the snapshot. The reference search for a moved `.cs`/`.tscn`/`.tres` file
-  includes its UID (from the `.cs.uid` or the resource header) beside the old basename.
+- Apply the approved FIXes yourself or through one executor job (protocol Step 4; the fold transcribes only literal `.md`/`.txt` edits). The reference search for a moved `.cs`/`.tscn`/`.tres` file includes its UID (from the `.cs.uid` or the resource header) beside the old basename.
 - After the approved FIX batch, run the drive-close scope run once, not per fix:
   `.claude/scripts/verify.ps1 -Scope <domains of the moved files>`, the row `change_control` §Gate cadence
   gives for drive close. `dotnet build` alone is not this check: it passes while a serialized `.tres`/`.tscn`
   reference is broken.
-- Walk ASK findings one at a time. An answered folder-restructure ASK is applied by a refold over its id,
-  the same path-FIX rule.
+- Ask the open ASK findings as one packet. An answered folder-restructure ASK is applied the same way.
 - Apply a resolved PLAN from `options[0]` on the tier approval, after the protocol's Step 4 ratification.
   An open PLAN gets its decision from the user, then routes through the project's normal planning flow.
 

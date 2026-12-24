@@ -25,6 +25,7 @@ import _hook_state  # noqa: E402
 import job_runner  # noqa: E402
 import job_state  # noqa: E402
 import sidecar_fanout  # noqa: E402
+from _transport_fixture import planted_workstation_profile  # noqa: E402
 
 SID = "00000000-0000-4000-8000-00000000c0de"
 GONE_PID = 99999999
@@ -49,7 +50,8 @@ class JobPlant:
         os.makedirs(self.out)
         env = {name: value for name, value in os.environ.items() if name not in AMBIENT}
         env.update(HARNESS_HOOK_STATE_DIR=os.path.join(self.root, "state"), CLAUDE_CODE_SESSION_ID=self.session,
-                   SIDECAR_EXHAUSTED_DIR=os.path.join(self.root, "exhausted"), CLAUDE_CONFIG_DIR=os.path.join(self.root, "login"))
+                   SIDECAR_EXHAUSTED_DIR=os.path.join(self.root, "exhausted"), CLAUDE_CONFIG_DIR=os.path.join(self.root, "login"),
+                   WORKSTATION_PROFILE_PATH=planted_workstation_profile())
         self._env = unittest.mock.patch.dict(os.environ, env, clear=True)
         self._env.start()
         real = job_state.process_started

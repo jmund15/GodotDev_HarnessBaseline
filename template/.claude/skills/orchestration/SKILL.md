@@ -44,7 +44,7 @@ A `reference/` path below without "read" arrives on its own, when its artifact i
 - Each job lists every row that meets its bar, each with its effort (the jobs file's `rows`), by the ladder's selection line; the fan-out applies that line across them (§5b). Availability is checked.
 - The job declares one `kind` (`reference/sidecar_dispatch.md` §Job kind), the lowest one whose tools and guard text the work needs, and the commands (a slash command as `/<name>`) and paths its brief orders (`runs`, `writes`), so the fan-out checks that kind against them.
 - The brief's premises, paths, done-condition and the change's runs, a judged job's launch check and the return checklist: `reference/brief_checks.md`.
-- Read the preflight (`tools/dispatch_size.py`): its fit line gives each job's reading against its compaction point with room for work, and it lists every unmet launch precondition; a clean preflight is the launch's go. Check required reading outside its scan, including standing doctrine. If the set does not fit, hand paths and search targets for on-demand reads. Pin a larger window (`-M`) only when the work needs everything resident at once; it can bill at a long-context rate (`reference/dispatch_rows.md` §A larger window).
+- Read the preflight (`tools/dispatch_size.py`): its fit line gives each job's reading against its compaction point with room for work, and it lists every unmet launch precondition; a clean preflight is the launch's go. Check required reading outside its scan, including standing doctrine. If the set does not fit, hand paths and search targets for on-demand reads. `-M` only resumes a run already past its default window, because it can bill the whole run at a long-context rate (`reference/dispatch_rows.md` §A larger window).
 - A multi-job run is marked concurrent, and `guards/single_flight.json` owns what its rail bars. A job needing a machine-wide single-flight tool gets its own dispatch; runtime-test jobs use a solo dispatch or a chain lane within the runtime-slot rule (§2).
 - Tell the owner one line before dispatch: the jobs, their models, and what waits on them.
 - Which rows a job lists and its cache lifetime: `reference/dispatch_rows.md`.
@@ -76,7 +76,7 @@ A brief states its own task first, then context, purpose, the expected write set
 - A job over enumerable items returns one checklist line per item, done with evidence or not done with its blocker.
 - A delegate that writes returns a `choices` block, `changedPaths` instead of a commit in the shared checkout (plus, for a doctrine edit, the commit message as a file you commit with `-F`), an `offers` block, and a `reach` block when it changes gated code (`reference/writer_returns.md`).
 
-Debugging lanes gather discriminating evidence before fixes, especially after a failed fix. An executor's brief orders only runs sized by its change. A run sized by the product or a corpus (the gate, a whole suite or spec file, a second project or mode, a full replay or timing run, all-state renders) is the dispatcher's, once at merge or close, since the job idles through it and merge reruns it. A findings or claims job's post-check follows §8.
+Debugging lanes gather discriminating evidence before fixes, especially after a failed fix. An executor's brief orders only runs sized by its change. A run sized by the product or a corpus (the gate, a whole suite or spec file, a second project or mode, a full replay or timing run, all-state renders) is the dispatcher's, once at merge or close (a gate only where `change_control` §Gate cadence places it), since the job idles through it and merge reruns it. A findings or claims job's post-check follows §8.
 
 A running job's course changes by amendment, never by a relaunch or a stop: write the brief's full file name plus `.amend.md` beside it (`brief.md.amend.md`; any other name is never delivered), and never edit a running writer's write set (`reference/integration.md` §While a job runs).
 
@@ -86,11 +86,11 @@ Before the first pinned dispatch since a start, a compaction or a ladder edit, `
 
 Pin the row per slice by whether its test intent scores what the executor must discover and then judge, never by size, file count or the cost of a mistake. A shape's tier admits both the ambiguous-execution and tight-spec rows; the test intent picks one. The clearly-defined and ambiguous tests and the `pick`/`spec` fields that record the reading: `reference/slice_pins.md`.
 
-A same-task comparison needs an explicit request, named arms, frozen inputs and a finite budget; a model on probation for its tier (owner-marked, or one `for-role` does not list for it) takes the evidence in `reference/model_evidence.md`.
+A same-task comparison needs an explicit request, named arms, frozen inputs and a finite budget; a model on probation for its tier (owner-marked, or with neither a `roles` claim nor a clean dispatch at it) takes the evidence in `reference/model_evidence.md`.
 
 ### Per-dispatch harness cost
 
-Read-only built-ins omit project context and cannot write artifacts; supply the rule a lean child needs explicitly, or choose a fuller profile.
+A client built-in agent type such as `Explore`, unlike a job kind, may omit project context: put the rule such a child needs in its prompt.
 
 ### Effort
 

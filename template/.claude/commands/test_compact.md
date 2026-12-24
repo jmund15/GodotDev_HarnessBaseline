@@ -8,24 +8,26 @@ Takes no arguments — always audits the whole `Tests/` tree.
 
 ## Constraints
 - **Retention Policy**: Keep all behavior tests. Delete only when: feature removed, test is genuinely redundant, or test checks implementation details (not behavior). See [testing `reference/choosing.md`](/.claude/skills/testing/reference/choosing.md) §Retention & Curation Policy.
-- **Verification**: Full gate BEFORE and AFTER (Steps 1 and 5). Every count change must be attributable to an approved removal.
+- **Verification**: The same scope run BEFORE and AFTER (Steps 1 and 5). Every count change must be attributable to an approved removal.
 - **User Approval**: Propose ALL changes before executing. Group by category for efficient review.
 
 ## Procedure
 
 ### 1. BASELINE — Capture current test metrics
 
+Run this after Step 2 finds a candidate and before any edit; a compact suite needs no baseline.
+
 ```bash
-pwsh -NoProfile -File .claude/scripts/regression_gate.ps1 -NoBaselineUpdate -Detach
+pwsh -NoProfile -File .claude/scripts/verify.ps1 -Scope <domains>
 ```
-`-Detach` is mandatory (`/regression_gate` owns why); poll its `OUT=` file until a line begins `VERDICT=`. Take per-suite counts from the `SUITE` lines. `-NoBaselineUpdate` is required here — a baseline capture must not ratchet.
+`<domains>` are the domain names `verify.ps1` takes whose tests hold the candidate files, and the destination's domain for a file that moves. `Tests/Sanity/` sits in no domain: run it with `-Filter "FullyQualifiedName~Tests.Sanity"`. The full gate runs in the main check after the land (`change_control` §Gate cadence).
 
-Record the three counts and note any pre-existing failures; **do NOT fix them here** (separate task). A `VERDICT` other than `PASS` means you have no trustworthy baseline — resolve it before scanning, or the Step-5 comparison is meaningless.
+Record the passed count of each suite and note any pre-existing failures; **do NOT fix them here** (separate task). A run that does not end `VERIFY=PASS` gives you no trustworthy baseline — resolve it before editing, or the Step-5 comparison is meaningless.
 
-**Reuse a gate run from earlier in this session if the tree hasn't changed since** — the counts are the same.
+**Reuse a run of the same scope from earlier in this session if the tree hasn't changed since** — the counts are the same.
 
 ### 2. SCAN — Identify compaction candidates
-Search the `Tests/` directory for these categories, in priority order. Also run `python3 .claude/tools/test_profile.py <TRX_DIR> --top 20` on the Step-1 run (the gate prints `TRX_DIR=`). A slow case is a candidate: make it cheaper, or cut it if it earns no run.
+Search the `Tests/` directory for these categories, in priority order. Also run `python3 .claude/tools/test_profile.py <TRX_DIR> --top 20` on the newest gate run's TRX folder (the gate prints `TRX_DIR=`); with none, run Step 1's command over the domains you scan and profile that run. A slow case is a candidate: make it cheaper, or cut it if it earns no run.
 
 **Category A — Dead Weight (Safe to Remove)**
 - Skipped tests (`Skipped`, `[IgnoreUntil]`) without an active reason or linked issue
@@ -51,7 +53,7 @@ Search the `Tests/` directory for these categories, in priority order. Also run 
 
   Prioritize **blocking interface families with no baseline entry** — those are wholly new duplication, not inherited debt. Consolidate by promoting one double to `Tests/Framework/Mocks` as a public double parameterised over whatever the variants differ on, then delete the copies. Advisory subclasses may carry distinct test behavior; judge whether they share a contract before proposing consolidation. **After consolidating, rerun with `--write-baseline`** to lock the reduction in.
 
-  > New files under `Tests/Framework/Mocks/` are untracked. A pathspec-scoped commit that stages only the edited test files silently drops the new mock and breaks the build for everyone else — stage the mock too (`archive/feedback_pathspec_commit_stage_infra_deps.md`).
+  > New files under `Tests/Framework/Mocks/` are untracked. A pathspec-scoped commit that stages only the edited test files silently drops the new mock and breaks the build for everyone else — stage the mock too.
 - **Setup boilerplate**: Repeated `new <Context> { ... }` or archetype loading → extract factory methods into fixtures/builders
 - **Event assertion pattern**: `bool fired = false; comp.Event += () => fired = true; ...` → extract helper if 5+ instances
 
@@ -105,18 +107,12 @@ After user reviews and approves (may approve per-category):
 
 ### 5. VERIFY — Final comparison
 
-```bash
-pwsh -NoProfile -File .claude/scripts/regression_gate.ps1 -NoBaselineUpdate -Detach
-```
+Run Step 1's command again over the same domains and compare each suite's count against the Step-1 baseline. Report: tests removed, merged, parameterized, hygiene fixes applied, net change. Confirm zero behavioral coverage lost.
 
-Poll `OUT=` for `VERDICT=` as in Step 1. Compare per-suite counts against the Step-1 baseline. Report: tests removed, merged, parameterized, hygiene fixes applied, net change. Confirm zero behavioral coverage lost.
+**This command is the one workflow that legitimately shrinks the suite, so its commit lowers the baseline too:**
 
-**This command is the one workflow that legitimately shrinks the suite, so read the gate's ratchet correctly:**
-
-- `Tests/regression_baseline.json` **only ever ratchets up automatically.** A negative delta is never auto-applied — that rule exists so a real regression can't quietly lower the bar.
-- A small compaction (under 10% of a suite) still reports `VERDICT=PASS` with a negative delta and leaves the baseline untouched. That is not "clean": the committed baseline now overstates the suite, and the gap persists into every future run, eating the Tier-2 WARN margin.
-- So after an approved compaction, **lower the baseline deliberately**: confirm the drop equals exactly the removals you approved, then write the new counts and re-stamp `updated_on_commit`. Never fold this into a run that also has unexplained losses.
-- A compaction large enough to cross `warn_ratio` (0.90) returns exit 3 / `VERDICT=WARN`. That is expected here, not a failure — acknowledge it with the user rather than re-running.
+- The main check's gate compares the whole suite with `Tests/regression_baseline.json`. A drop it cannot explain from committed test deletions, which includes every Integration drop, ends `WARN`, and the land then has no gate verdict (`/regression_gate` §Reading the verdict).
+- So after an approved compaction, **lower the baseline deliberately** in the same commit: confirm the drop equals exactly the removals you approved, subtract it from each suite's `passed`, and set `updated_on_commit` to the commit you build on (`change_control` §Stamp trust). The Step-4 approval is the user's yes to that drop. Never fold this into a run that also has unexplained losses.
 - Consolidating doubles (Category C) usually leaves counts flat; parameterizing (Category A) reduces method count while preserving cases. Predict the expected delta per category *before* running, and treat any unexplained difference as a lost test.
 
 ## Scope Exclusions

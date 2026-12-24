@@ -142,12 +142,10 @@ def scan(root, ctx):
 
 
 def _review_scope(claude_root):
-    """CLAUDE.md, every `rules/**/*.md`, and top-level `auto-memory/*.md` except the MEMORY.md index:
+    """Every top-level `CLAUDE*.md`, every `rules/**/*.md`, and top-level `auto-memory/*.md` except the MEMORY.md index:
     the instruction files a session loads before any search, plus hot memory."""
-    paths = []
-    top = os.path.join(claude_root, "CLAUDE.md")
-    if os.path.isfile(top):
-        paths.append(top)
+    paths = [os.path.join(claude_root, name) for name in (sorted(os.listdir(claude_root)) if os.path.isdir(claude_root) else [])
+             if name.startswith("CLAUDE") and name.endswith(".md")]
     for dirpath, dirnames, filenames in os.walk(os.path.join(claude_root, "rules")):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         paths.extend(os.path.join(dirpath, name) for name in sorted(filenames) if name.endswith(".md"))

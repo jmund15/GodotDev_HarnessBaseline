@@ -9,7 +9,6 @@
 # the engine opens, so runs on two checkouts never share a log or a save.
 # ENGINE_OWNER_USERDATA=1 explicitly opts into inherited owner data. USERDIR on stderr
 # names the actual user:// folder (including Godot/app_userdata/{{PROJECT_NAME}}), once per run.
-# Doctrine home: CLAUDE.md §Shell Discipline "Auto mode fails closed" + gotcha_auto_mode_classifier_fail_closed.md.
 # It imports nothing, because it holds no checkout lock: it refuses a project changed since its last import
 # (engine_import.py --check) and names engine_run.ps1, which imports first. engine_run.ps1 passes --harness-imported
 # as the first argument, stripped here, when it has just imported: an argument reaches this process and nothing later.

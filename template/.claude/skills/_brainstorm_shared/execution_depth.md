@@ -20,11 +20,11 @@ imports, derives standing reach. The other fields are judged.
 | Design | settled · open | settled: an approved design doc or plan (the owner's approval of a concrete design in the conversation counts), a known root cause, or one pattern the codebase already uses for this. Design stays open while any owner fork on it is open |
 | Grounding | verified · assumed | assumed: a load-bearing fact the plan relies on was not verified first-party this session. A rich brief carries a fact only after it is verified |
 | Oracle | gate · new-test · runtime · owner | runtime: only an engine boot, live launch, client run or integration run can show it. owner: feel, taste or look |
-| Size | one-context · milestones · parts | Decides decomposition, the plan file and the record. It bounds the fast path and never sets depth by itself. parts: some milestone cannot be planned concretely until earlier work lands, because its plan needs an outcome (a playtest, a measurement, a landed contract), or the whole cannot be planned and reviewed as one plan. Otherwise milestones, or one-context when one sitting carries it. Decide size after grounding, or from the design's hand-off after the simpler-path answer (`design_contract.md` clause 9); a later stage changes it through §Re-triage, as `drive_spine.md` H2's promotion does |
+| Size | one-context · milestones · parts | Decides decomposition, the plan file and, outside a drive, the record. It bounds the fast path and never sets depth by itself. parts: some milestone cannot be planned concretely until earlier work lands, because its plan needs an outcome (a playtest, a measurement, a landed contract), or the whole cannot be planned and reviewed as one plan. Otherwise milestones, or one-context when one sitting carries it. Decide size after grounding, or from the design's hand-off after the simpler-path answer (`design_contract.md` clause 9); a later stage changes it through §Re-triage, as `drive_spine.md` H2's promotion does |
 
 Size counts plan files. A Part is one plan, with one plan check, one approval and one drive; a roadmap orders two or
 more Parts. A milestone is a checkpoint inside one plan where the drive reports. A slice is one test-first change
-inside a milestone, landed in one commit. A plan that grows re-plans its milestones (`drive_spine.md` H2), and its task
+inside a milestone. A plan that grows re-plans its milestones (`drive_spine.md` H2), and its task
 record is the handoff across compactions and sessions.
 
 ## Reversibility
@@ -76,9 +76,9 @@ Each element's depth is the sizing's call (`drive_spine.md` §Sizing), except a 
 
 | Element | Weigh when | Owner |
 |---|---|---|
-| Task record | size ≥ milestones, a background job, oracle = owner, owner away, reach ≥ shared, or a run condition to record (§Conditions) | `task_record.py`, `orchestration` reference `checkpointing.md` |
+| Task record | every drive opens one at Intake (`drive_spine.md` §Stages); outside a drive: size ≥ milestones, a background job, oracle = owner, owner away, reach ≥ shared, or a run condition to record (§Conditions) | `task_record.py`, `orchestration` reference `checkpointing.md` |
 | Grounding | grounding = assumed; reach ≥ shared and one search cannot enumerate the consumers; the work adds an authored or shared configuration surface whose owning family has not been inventoried this session; or the work has no nameable oracle | `/explore` |
-| Spike | a load-bearing fact is empirical (engine behaviour, cost, feel viability) and cheaper to measure than to reason about; retire the spike when first-party sources settle the uncertainty | the prototype route, PROBE or PROVISIONAL |
+| Spike | a load-bearing fact is empirical (engine behaviour, cost, feel viability) and cheaper to measure than to reason about; retire the spike when first-party sources settle the uncertainty | a fact the agent can measure: one bounded job inside the work that needs it, with no production write, its measured value kept as Ground evidence; anything else: the prototype route, PROBE or PROVISIONAL |
 | Design | design = open, and the item is not PROBE or PROVISIONAL | `/feature_drive`'s Design capture below size = parts, `/design_drive` at size = parts, or the brainstorm skills, per §Entry routing |
 | Decomposition | size = parts | `architecture_brainstorm` Part authoring, applied through `/update_roadmap` |
 | Owner design decision | design = open, and the answer depends on appetite or taste (`_brainstorm_shared/appetite_invariant.md`) or commits reach = external; never for PROBE or PROVISIONAL items | the calling command's owner question |
@@ -100,10 +100,10 @@ A plan the Plan file row does not admit stays in the conversation, and fast-path
 
 When no Plan stage is admitted, the fast path writes a brief inline scope, files, test intent and done-condition;
 it needs no shaped sections. Shaped sections (`plan_file_format.md`) apply only when a Plan stage is admitted. An admitted plan without a Plan check uses a short plan with no open
-question, pinned per `orchestration` §5. Moving, merging or de-duplicating rules with their meaning intact adds no
+question, pinned per `orchestration` §5. Its convergence rests on the Ground claims (`drive_spine.md` §Stages Ground), never on the skip itself, and the approval presentation says plan check was skipped and what replaced it. Moving, merging or de-duplicating rules with their meaning intact adds no
 new decision; verify its consumers by grep instead.
 
-Settled, mechanical or cheaply reversible work goes straight to execution. An admitted candidate review carries the design-conformance mandate the skipped plan check would have held. Prototype work spends on building and measuring, not on a spec.
+Settled or mechanical work goes straight to execution. An admitted candidate review carries the design-conformance mandate the skipped plan check would have held. Prototype work spends on building and measuring, not on a spec.
 
 ### Candidate width
 
@@ -125,7 +125,7 @@ table holds when each conditional one runs.
 | `/session_audit` | `sa-harness-quality` | the change adds or changes a decision in standing or shared harness text, or rigor through §Conditions Rigor is thorough; apply the Harness-quality review seat row's kind, reach and rigor weighing |
 | `/session_audit` | `sa-cross-unit` | at `/session_end`, the session landed work no single review saw together: the audit reviewed more than one unit |
 | `/pr_ready` | the parity and API lenses | the change holds code or authored data; a meta-only change holds no input for them |
-| `/session_audit` and the review commands | the code-quality and test-quality checklists | an admitted review changes code or tests those checklist items check; load only the applicable sections |
+| `/session_audit` and the review commands | the code-quality and test-quality checklists | an admitted review changes code or tests those checklist items check |
 | the prototype route | the composed-encounter verification obligations | the question has an open fork (design = open), or its answer spans more than one mechanism (oracle = runtime) |
 
 ### Entry routing
@@ -136,7 +136,7 @@ inside the chosen route (the Owner design decision row), never a reason to chang
 | Fields | Entry |
 |---|---|
 | an approved plan file exists | `/part_execute`, which enters at execute |
-| the work is a roadmap Part | `/part_drive`; `--plan-only` stops at an approved plan |
+| the work is a roadmap Part | `/part_drive`; `--plan-only` presents the plan for approval before execution |
 | the work is logged worklog items | `/worklog drive` |
 | design = open, and no candidate approaches exist yet, except work a person sees where the project's UI skill supplies the candidates (the size rows below then route it) | `/idea_brainstorm` |
 | the owner asks to design in dialogue | `architecture_brainstorm`, optionally `--red_team` |
@@ -184,9 +184,9 @@ Recording and reading the level, the bar and every panel's rule are `orchestrati
 
 Mode is how the owner wants this run driven: `fix-now`, `attended` or `unattended`. Set it at drive Intake, in the step that records rigor, from the owner's words, with those words recorded as a request condition (§Other conditions). Read it with `python3 .claude/tools/triage.py mode [--task <task id>]` and store it with `python3 .claude/tools/task_record.py set <task id> --mode fix-now|attended|unattended`. When the owner's words name none, it is `unattended` while this session holds an armed `/overnight` marker, else `attended`.
 
-- **fix-now:** the first report gives the owner rendered frames, and a preview link where the project declares one, before any hardening slice runs; the Owner acceptance row (§Admission) runs then, not at close; the lane/Part-close and per-merge scope runs (`change_control` §Gate cadence) are skipped and one scope run runs at close. Urgency's rule (§Other conditions) applies.
+- **fix-now:** the first report gives the owner rendered frames, and a preview link where the project declares one, before any hardening slice runs; the Owner acceptance row (§Admission) runs then, not at close; the lane/Part-close scope runs (`change_control` §Gate cadence) are skipped and one scope run runs at close. Urgency's rule (§Other conditions) applies.
 - **attended:** milestone reports carry frames.
-- **unattended:** the full gate and the acceptance walk run at close, and the owner checklist waits at their return.
+- **unattended:** the drive-close run (`change_control` §Gate cadence) and the acceptance walk run at close, and the owner checklist waits at their return.
 
 Mode orders the owner touchpoints and the merge tier, nothing else; rigor keeps the review width. In a round the project's UI skill runs, the order is that skill's loop.
 
@@ -194,7 +194,7 @@ Mode orders the owner touchpoints and the merge tier, nothing else; rigor keeps 
 
 - **Room:** room is low when `python3 .claude/tools/model_registry.py for-role <tier> --json` returns `plansLow: true`, read across every plan paying for the tier's rows, never from the transport an agent chose. Low room narrows a panel (`orchestration` §2) and waits for a window with room; work that does not depend on the waiting review proceeds. Room never moves an admitted pre-code review after the code and never lowers a lens's tier or effort.
 - **Models:** the review a model's work gets follows its evidence, keyed by the declared tier and the domain (the triage tag names, or `untagged`). The evidence is its ladder row and its rated dispatch verdicts (`/orchestration_metrics`) and, for inline work, its ledger outcomes by author model (`review_ledger.py rows`). A driver note or rail tier compensates a recorded weakness, and a weakness admits the mandate that covers it. Probation (`orchestration` reference `model_evidence.md`) runs the spine's spec verifier. The same evidence sizes delegation: a thinner brief and fewer handoffs for work the evidence covers.
-- **Urgency:** an owner-stated deadline trades latency, never coverage. An admitted pre-code review runs beside execution, and the commit waits on its verdict.
+- **Urgency:** an owner-stated deadline trades latency, never coverage. An admitted pre-code review still gives its verdict before the first slice (`drive_execution.md` §Slices), because a slice its revision rewrites costs more time than the wait. Run beside it only what the verdict cannot change (a worktree, a build, a baseline run).
 - **Owner requests:** an explicit owner request to add or drop process overrides admission, except floor elements and owner approvals.
 - **Spend:** the owner's lean condition makes cost the row bar; it changes pins, never fields, admission or width (`orchestration` reference `spend_lean.md`).
 

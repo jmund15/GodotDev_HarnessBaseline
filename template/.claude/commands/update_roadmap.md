@@ -6,7 +6,7 @@ description: Create or update a roadmap and Part states; /mvp_plan authors MVP n
 
 Single executor for `roadmap.md` edits. Source of truth for the roadmap schema: [`_brainstorm_shared/roadmap_schema.md`](../skills/_brainstorm_shared/roadmap_schema.md) §6.
 
-**Mode: batch-propose.** All proposed edits assembled into one diff; single user approval applies everything (Parts table + Mermaid + derived views + Spawned sub-brainstorms + MVP check-mark/Status recompute + Revision Log). Iterative per-edit confirmation is NOT this command's job, and batch mode is single approval, never zero approval: the vault is not a git repository, so the diff is the owner's only checkpoint against silent drift, and a second approval would re-ask the same diff.
+**Mode: batch-propose.** All proposed edits assembled into one diff; single user approval applies everything (Parts table + Mermaid + derived views + Spawned sub-brainstorms + MVP check-mark/Status recompute + Revision Log). Iterative per-edit confirmation is NOT this command's job, and batch mode is single approval, never zero approval: the diff is where the owner sees every change before it lands, and a second approval would re-ask the same diff.
 
 **Gate inheritance:** when invoked from a flow whose own human gate just approved the exact Parts list (e.g. `/design_drive` design-lock batch answers), present the diff informationally and apply WITHOUT a second approval prompt — the upstream gate was the approval; the user redirects after the fact. Standalone/user-driven invocations keep the approval prompt.
 
@@ -51,12 +51,11 @@ Read each step's reference file when you reach that step; none of them auto-load
 | `/update_roadmap mark complete <part>` | State → `complete`; revision log entry. |
 | `/update_roadmap retire <part>` | State → `abandoned` with user-supplied reason in revision log. |
 | `/update_roadmap rename <old> <new>` | Rewrite Part cell + every Deps cell + every `## MVP Checkpoints` Required-Parts wikilink referencing `<old>`. Revision log records count (Deps + MVP wikilinks separately). |
-| `/update_roadmap split <part> into <new-1>, <new-2>` | Replace Part with N new Parts. Prompt for Pos values + Deps redistribution. **If any `## MVP Checkpoints` Required-Parts line references the split Part, prompt per-MVP for which child(ren) inherit the reference** and rewrite in the same batch — 1→N is ambiguous so it can't auto-rewrite the way `rename` does, but it must not silently orphan the MVP ref (the Step 3 coherence validator is only the reactive backstop). |
+| `/update_roadmap split <part> into <new-1>, <new-2>` | Replace Part with N new Parts. Prompt for Deps redistribution. **If any `## MVP Checkpoints` Required-Parts line references the split Part, prompt per-MVP for which child(ren) inherit the reference** and rewrite in the same batch — 1→N is ambiguous so it can't auto-rewrite the way `rename` does, but it must not silently orphan the MVP ref (the Step 3 coherence validator is only the reactive backstop). |
 | `/update_roadmap transition <part> to <state>` | Direct State change. Prompt for reason → revision log. |
-| `/update_roadmap promote <part> to <pos>` | Move from un-sequenced to sequenced at given Pos. |
-| `/update_roadmap demote <part>` | Move from sequenced to un-sequenced (Pos → `—`). |
+| `/update_roadmap move <part> to <pos>` | Reorder a sequenced Part for priority. Step 3 keeps a Pos later than the Part's Deps need and raises an earlier one. An un-sequenced Part gets its Pos when its State, or the State of the Dep that holds it, changes (`transition`). |
 
-All standalone ops route through Steps 3-9 (validate, regen, present diff, apply, regenerate the cross-roadmap index).
+All standalone ops run Steps 1-9; at Step 2 the verb's Effect is the resolved edit.
 
 ### Standalone error handling
 

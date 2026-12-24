@@ -8,6 +8,7 @@ owners, run in process.
 
     python3 .claude/tests/test_lens_briefs_prepare.py
 """
+import shlex
 import functools
 import json
 import os
@@ -83,6 +84,8 @@ NEEDS = {"mode_explore": "explore", "mode_plan_check": "plan_check", "mode_pr_re
          "task_text_not_backticked": "explore", "task_default_checks": "explore",
          "plan_check_default_carry": "plan_check",
          "mixed_roster_code_seat_keeps_its_files": "session_audit",
+         "a_packet_seat_keeps_the_files_its_spec_names": "session_audit",
+         "a_merged_seat_reads_the_subject_its_code_lens_covers": "session_audit",
          "session_audit_code_seat_reads_the_frozen_diff": "session_audit",
          "session_audit_code_seat_reads_no_citers": "session_audit",
          "retired_engine_keys_refuse": "redteam"}
@@ -210,7 +213,6 @@ class Fixture:
     def launch(self, proc):
         """The fan-out call `prepare` launched (the stubbed seam prints it as `launch: ...`), parsed by the fan-out's own
         parser, or None when no call was printed or the parser refused it."""
-        import shlex
         import sidecar_fanout
         line = next((l[len("launch: "):] for l in proc.stdout.splitlines() if l.startswith("launch: python3")), "")
         try:
@@ -286,7 +288,6 @@ def mode_explore():
         placed, kinds, refused = [], [], str(exc)
     check("explore: the fan-out accepts the jobs file and keeps the scout kind", kinds == ["scout"] and not refused,
           refused or kinds)
-    import shlex
     line = next((l[len("next: "):] for l in proc.stdout.splitlines() if l.startswith("next: python3")), "")
     try:
         parsed = parse_call(shlex.split(line))
@@ -636,14 +637,16 @@ def sidecar_target():
           jobs.read_text(encoding="utf-8")[:400] if jobs.exists() else "absent")
     seats = json.loads(jobs.read_text(encoding="utf-8")) if jobs.is_file() else []
     check("sidecar: each seat's brief names the findings file the review tail reads back, beside the brief itself",
-          bool(seats) and all("seat_findings.py add " + Path(j["promptFile"]).resolve().as_posix()
+          bool(seats) and all("seat_findings.py add " + shlex.quote(Path(j["promptFile"]).resolve().as_posix())
                               in Path(j["promptFile"]).read_text(encoding="utf-8") for j in seats), seats)
+    check("the recording command a brief prints runs from a checkout whose path holds a space",
+          "add 'C:/a b/seat.md' --json" in lens_briefs.findings_block("C:/a b/seat.md").replace("\\", "/"),
+          lens_briefs.findings_block("C:/a b/seat.md")[:500])
     sys.path.insert(0, str(TOOLS))
     import review_result
     check("sidecar: the ledger roster prep writes passes sidecar_fanout's --ledger-roster check",
           roster.is_file() and review_result._roster_problems(str(roster)) == [],
           review_result._roster_problems(str(roster)) if roster.exists() else "absent")
-    import shlex
     import sidecar_fanout
     line = next((l[len("launch: "):] for l in proc.stdout.splitlines() if l.startswith("launch: python3")), "")
     try:
@@ -814,6 +817,50 @@ def mixed_roster_code_seat_keeps_its_files():
     harness = f.out / "must_sa-harness-quality.txt"
     check("mixed roster: the harness seat still reads the frozen packet",
           harness.exists() and "doctrine-commits" in harness.read_text(encoding="utf-8"), proc.stdout[-300:])
+    check("mixed roster: the harness seat gains no shared subject file its view leaves out",
+          diff is not None and not any(path.endswith(diff) for path in seat_listing(f, "sa-harness-quality")), diff)
+
+
+def a_merged_seat_reads_the_subject_its_code_lens_covers():
+    """A seat merging a harness lens with a code lens reads the packet's view and every subject file's frozen diff."""
+    f = Fixture()
+    checklist = f.write("ctx/cds.md", "C1. planted check\n")
+    f.write(".claude/rules/planted.md", "# Rule\n\nplanted\n")
+    f.git("add", "-A")
+    f.git("commit", "-qm", "harness change")
+    files = ["src/thing.py", ".claude/rules/planted.md"]
+    key = "sa-design-semantics+sa-harness-quality"
+    proc = f.prepare(mode="session-audit", seats=[{"key": key, "effort": EFFORT}],
+                     pins={"panel": PANEL}, efforts={"panel": EFFORT}, subs=[f"CHECKLIST_CDS={checklist}"],
+                     subjectFiles=files,
+                     sessionAudit={"sessionBase": f.base, "baseRef": f.base, "files": files, "session": "prepsess"})
+    paths, diff = seat_listing(f, key), packet_diff_for(f, "src/thing.py")
+    check("a merged harness and code seat reads the packet and the code file's frozen diff",
+          any("doctrine-commits" in path for path in paths)
+          and diff is not None and sum(path.endswith(diff) for path in paths) == 1, (diff, paths, proc.stderr[-300:]))
+
+
+def a_packet_seat_keeps_the_files_its_spec_names():
+    """A seat the frozen packet holds a view for still reads its `seatFiles`: a named file is never dropped unsaid."""
+    f = Fixture()
+    owner_words = f.write("ctx/owner.md", "planted owner words\n")
+    f.write(".claude/rules/planted.md", "# Rule\n\nplanted\n")
+    f.git("add", "-A")
+    f.git("commit", "-qm", "harness change")
+    rel = ".claude/rules/planted.md"
+    proc = f.prepare(mode="session-audit", seats=[{"key": "sa-harness-quality", "effort": EFFORT}],
+                     pins={"panel": PANEL}, efforts={"panel": EFFORT},
+                     seatFiles={"sa-harness-quality": [str(owner_words), rel]}, subjectFiles=[rel],
+                     sessionAudit={"sessionBase": f.base, "baseRef": f.base, "files": [rel], "session": "prepsess"})
+    listing = f.out / "must_sa-harness-quality.txt"
+    paths = [line.replace("\\", "/") for line in listing.read_text(encoding="utf-8").splitlines()] if listing.exists() else []
+    diff = packet_diff_for(f, rel)
+    check("a packet seat reads the packet and the file its spec names",
+          any("doctrine-commits" in path for path in paths)
+          and any(path.endswith("ctx/owner.md") for path in paths), (paths, proc.stderr[-300:]))
+    check("a named subject file stays the packet's one frozen diff",
+          diff is not None and sum(path.endswith(diff) for path in paths) == 1
+          and not any(path.endswith(rel) for path in paths), (diff, paths))
 
 
 CODE_SEAT = "sa-design-semantics+sa-robustness-performance+sa-intuitiveness-testability"
@@ -976,7 +1023,6 @@ def default_panels_run_through_the_fanout():
     """A spec naming no `target` prepares the fan-out's jobs file and prints the fan-out call, never a Workflow call:
     the fan-out places each seat by the ladder's selection line. the engine path `target: "native"` is retired."""
     sys.path.insert(0, str(TOOLS))
-    import shlex
     import sidecar_fanout
     builds = []
     if "plan_check" in SHIPPED:
@@ -1051,7 +1097,6 @@ def printed_tiers_are_the_guards():
     """The `tiers pinned` line names the slices the fan-out's doctrine gate asks for the printed call: the gate's own
     `launch_tiers` over that call (a job's written tier, else its kind row's, and a fold's author row)."""
     import re
-    import shlex
     sys.path[:0] = [str(TOOLS), str(TOOLS.parent / "hooks")]
     import launch_checks as gate
     cases = {
@@ -1093,7 +1138,6 @@ def prepare_cli(f, *flags):
 def prepare_launches():
     """A prepare whose launch preconditions hold starts the fan-out itself, once, with the call it used to print; the
     stop-after-prepare flag starts nothing. (The launcher is stubbed at `launch_fanout`.)"""
-    import shlex
     import sidecar_argv
     import sidecar_fanout
     f = Fixture()
@@ -1153,7 +1197,6 @@ def launch_runs_in_the_session_project():
     judges the receipt and starts the fan-out in `CLAUDE_PROJECT_DIR`, and every path it prints is absolute, so the
     printed call runs from the session's project. The doctrine gate reads the launch's working directory, so a call
     run from the spec's checkout would be judged against a context the session never loaded."""
-    import shlex
     f = Fixture()
     elsewhere = Path(tempfile.mkdtemp(prefix="prep_elsewhere_")).resolve()  # another checkout's cwd, no .claude tree
     f.spec(**prepare_fields(f))
@@ -1204,7 +1247,8 @@ def main():
                  mode_session_audit, over_window_refusal, refusals_state_their_shape, sidecar_target, stale_kfm_snapshot,
                  task_text_not_backticked, task_default_checks, plan_check_default_carry,
                  base_sizes_past_a_command_line,
-                 mixed_roster_code_seat_keeps_its_files,
+                 mixed_roster_code_seat_keeps_its_files, a_packet_seat_keeps_the_files_its_spec_names,
+                 a_merged_seat_reads_the_subject_its_code_lens_covers,
                  session_audit_code_seat_reads_the_frozen_diff, session_audit_code_seat_reads_no_citers,
                  spec_refused_before_any_write, retired_engine_keys_refuse,
                  harness_seat_with_no_file, doc_defined_none_placeholder, default_panels_run_through_the_fanout,
