@@ -12,4 +12,8 @@ The date is the last commit that changed the vault, not the fetch time; a quiet 
 
 ## Held-back paths
 
-A workstation's SessionStart line `[vault] sync pushed but HELD BACK` means the sync pushed everything except the listed paths, which match a key pattern. Open each path and decide. A real key: run `python3 .claude/tools/vault_sync.py mask "<path>"` (quote the path), then tell the owner to rotate that key, since it sat in the vault. A key-shaped example (a placeholder or a documented format): reword it so it no longer matches the pattern. The line shows at most the first few paths; the full list is in the sync status file.
+A workstation's SessionStart line `[vault] sync pushed but HELD BACK` means the sync pushed everything except the listed paths. `[vault] sync REFUSED` with this rule cited means it pushed nothing and names the paths it holds. Each line shows at most the first few paths; the full list is in the sync status file. Open each path and act on its reason:
+
+- **A key pattern (`secret`).** A real key: run `python3 .claude/tools/vault_sync.py mask "<path>"` (quote the path), then tell the owner to rotate that key, since it sat in the vault. A key-shaped example (a placeholder or a documented format): reword it so it no longer matches the pattern.
+- **`blank`.** The file holds only zero bytes: its text is lost on this machine, and the `vault` branch still holds the last pushed copy. Run `git fetch origin vault`, read `git show "origin/vault:<path>"`, and write those bytes back to the file. If that copy is blank too, take the newest good one from `git log origin/vault -- "<path>"`. If the branch never held the path, tell the owner the text is lost.
+- **`forbidden`.** The path is one the sync never carries. Leave it in place and tell the owner.

@@ -8,6 +8,7 @@
   precommit [--allow-deletions N]
       Judge staged changes, never working content. Prints JSON: refusals [{kind, path, ...}],
       deletions, caseRenames, conflictCopies. Exit 1 for forbidden/unlisted paths, staged secrets,
+      a blank (a file of only zero bytes, whose text is lost),
       deletion of an existing path, or deletions above DELETION_CAP (or N); exit 2 for unreadable
       blobs. Renames are not deletions. Conflict copies are reported, not refused.
       VAULT_SYNC_ALLOW_DELETIONS=N equals the flag.
@@ -20,7 +21,7 @@
   sync [--worktree DIR] [--git-dir DIR] [--allow-deletions N] [--first-push]
       Under a lock (taken over after LOCK_STALE_S), fetch origin/vault, point the branch at it,
       add -A (working tree wins), precommit, commit, push fast-forward. A refusal tied to one path
-      (a secret hit, a forbidden or unlisted path) unstages that path and commits and pushes the rest;
+      (a secret hit, a blank, a forbidden or unlisted path) unstages that path and commits and pushes the rest;
       the refusals stay in the report and sync_status.json. Refusals that judge the whole change
       (deletions over the cap, an existing path deleted, an unreadable blob, a missing remote branch
       without --first-push) commit nothing. Exit 0 pushed (held paths included), no change, or busy;
@@ -109,7 +110,7 @@ except ImportError:  # the same mirror has no hooks/ and no transport: one local
 
 DEFAULT_ROOT = vault_read.DEFAULT_VAULT / 'DevProjects'
 DELETION_CAP = 10
-PATH_REFUSALS = frozenset({'secret', 'forbidden'})
+PATH_REFUSALS = frozenset({'secret', 'blank', 'forbidden'})
 BRANCH = 'vault'
 SYNC_INTERVAL_MIN = 15
 LOCK_STALE_S = 600
@@ -349,6 +350,8 @@ def precommit(repo=None, git_dir=None, allow_deletions: int | None = None,
         if data is None:
             report['refusals'].append({'kind': 'unreadable', 'path': rel})
             unreadable = True
+        elif data and not data.strip(b'\0'):
+            report['refusals'].append({'kind': 'blank', 'path': rel})
         else:
             report['refusals'] += [{'kind': 'secret', 'path': rel, 'pattern': name} for name in scan_bytes(data)]
     kinds = {r['kind'] for r in report['refusals']}

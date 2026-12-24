@@ -140,6 +140,17 @@ class Precommit(unittest.TestCase):
         git(self.repo, 'add', '-A')
         self.assertEqual(self.kinds(), (1, ['secret']))
 
+    def test_a_file_of_only_zero_bytes_is_refused(self):
+        self.committed({'Proj/n.md': 'good text'})
+        plant(self.repo, {'Proj/n.md': '\0' * 9})
+        git(self.repo, 'add', '-A')
+        self.assertEqual(self.kinds(), (1, ['blank']))
+
+    def test_an_empty_file_and_a_binary_file_with_zero_bytes_pass(self):
+        plant(self.repo, {'Proj/empty.md': '', 'Proj/image.png': '\0\0PNG\0'})
+        git(self.repo, 'add', '-A')
+        self.assertEqual(self.kinds(), (0, []))
+
     def test_all_reasons_are_named_in_one_report(self):
         self.committed({'Proj/a.md': 'one'})
         git(self.repo, 'rm', '-q', '--cached', 'Proj/a.md')

@@ -200,6 +200,20 @@ class Sync(Vault):
         code, report = vs.sync(worktree, git_dir)
         self.assertEqual((code, report['pushed']), (1, False), report)
 
+    def test_a_blanked_file_is_held_back_and_origin_keeps_its_text(self):
+        worktree, git_dir = self.machine('a')
+        plant(worktree, {'Proj/page.md': 'good text'})
+        vs.sync(worktree, git_dir, first_push=True)
+        plant(worktree, {'Proj/page.md': '\0' * 9, 'Proj/clean.md': 'fine'})
+        code, report = vs.sync(worktree, git_dir)
+        self.assertEqual((code, report['pushed']), (0, True), report)
+        self.assertEqual([(r['kind'], r['path']) for r in report['refusals']], [('blank', 'Proj/page.md')])
+        self.assertIn('Proj/clean.md', self.remote_files())
+        self.assertEqual(git('show', 'refs/heads/vault:Proj/page.md', git_dir=self.remote), 'good text')
+        plant(worktree, {'Proj/page.md': 'good text'})
+        code, report = vs.sync(worktree, git_dir)
+        self.assertEqual((code, report['refusals']), (0, []), report)
+
     def test_a_forbidden_path_is_held_back_and_the_rest_pushes(self):
         worktree, git_dir = self.machine('a')
         self.first(worktree, git_dir)
