@@ -1,6 +1,5 @@
 ---
 description: Document a subject in full, in the fewest docs that answer its readers.
-disable-model-invocation: true
 allowed-tools: Workflow, Skill, Read, Write, Edit
 ---
 
