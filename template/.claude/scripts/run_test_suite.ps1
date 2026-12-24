@@ -182,7 +182,7 @@ $skipRecompile = [bool]($heldRecord -and $heldRecord.recompiled -eq $true)
 if (-not $IgnoreEditor -and -not $ReapReport -and -not $HeldCheckout) {
     $route = Resolve-RunCheckout -Repo $repo
     if ($route.Failed) {
-        Write-Output "STATUS=EDITOR_OPEN  label=$Label  (editor/playtest live on this checkout and its twin could not be synced; refuse rather than race its build -- wait for it to close)"
+        Write-Output "STATUS=EDITOR_OPEN  label=$Label  (editor/playtest live on this checkout and its twin could not be synced; refuse rather than race its build. The TWIN_SYNC_FAILED line above says why: fix a build error it names, else wait for the editor to close)"
         exit 126
     }
     $repo = $route.Path
