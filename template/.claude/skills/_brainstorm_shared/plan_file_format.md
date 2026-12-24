@@ -1,9 +1,10 @@
 # Plan-file format (shared)
 
-What a plan file must read like — the artifact presented for the user's approval and that [`/part_execute`](../../commands/part_execute.md) executes. Referenced by [`/part_drive`](../../commands/part_drive.md), `/part_execute`, and CLAUDE.md.
+What a plan file must read like — the artifact presented for the user's approval and that [`/part_execute`](../../commands/part_execute.md) executes.
 
 A plan file is a **context-free execution document** — for a cold reader (the executor, AND the user reviewing it for approval) who wants the final realized procedure, not the discovery history.
 
+- **The header names the task record.** A plan written in a drive carries `**Task:** <task_id>` in its header block, so a cold executor writes to the drive's own record.
 - **Resolved design as fact.** Never "the design said X, we changed to Y" — write Y. A prototype-settled answer is one of these facts: pin it under `Constraints` citing `prototypes/<slug>/ANSWER.md`, never restate it as a question the executor re-decides.
 - **Constraints cite their evidence, never copy it.** The `Constraints` section names the `/explore` dossier path, then lists each constraint as its dossier claim id plus a one-line statement. `/plan_check`'s memory lens reads the quotes from the dossier, so copying them only lengthens what every reviewer re-reads. A constraint no dossier holds, such as a user ruling or a hand memory search, carries its own evidence quote.
 - **Plan size follows the work.** Every reviewer and the executor read the whole plan, so it carries what they need to act and cites evidence by dossier id. Keep cohesive slices in one plan while the complete plan fits its reviewers and executor. If it cannot be planned and reviewed whole, the split is `drive_spine.md` §Halts H2's.

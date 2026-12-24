@@ -1,16 +1,16 @@
 ---
 description: Audit release readiness before a PR; the project's regression gate runs the tests
-allowed-tools: Write, Bash(git rev-parse:*), Bash(git -C * diff:*), Bash(git -C * status:*), Bash(git -C * show:*), Bash(git -C * grep:*), Bash(git diff:*), Bash(git log:*), Bash(git status:*), Bash(git show:*), Bash(git grep:*), Bash(git ls-files:*), Bash(git fetch:*), Bash(gh pr view:*), Bash(python3 .claude/tools/adaptation.py:*), Bash(python3 .claude/tools/review_ledger.py:*), Bash(python3 .claude/tools/lens_briefs.py:*), Read, Agent, Workflow
+allowed-tools: Write, Bash(git rev-parse:*), Bash(git -C * diff:*), Bash(git -C * status:*), Bash(git -C * show:*), Bash(git -C * grep:*), Bash(git diff:*), Bash(git log:*), Bash(git status:*), Bash(git show:*), Bash(git grep:*), Bash(git ls-files:*), Bash(git fetch:*), Bash(gh pr view:*), Bash(python3 .claude/tools/adaptation.py:*), Bash(python3 .claude/tools/review_ledger.py:*), Bash(python3 .claude/tools/lens_briefs.py:*), Read, Workflow
 ---
 
 # /pr_ready — Release-Readiness Battery
 
-Consolidates the "done but not actually done" invariants into one gate at the highest-stakes moment — pre-commit (after the project's regression gate is green) and pre-PR/pre-merge.
+Consolidates the "done but not actually done" invariants into one gate at the highest-stakes moment — pre-commit (after the change's verification run is green) and pre-PR/pre-merge.
 
-**Does NOT run tests.** The project's regression gate (`change_control` §Gate cadence names it) stays the separate single-flight serial gate. Run this battery AFTER the gate is green. Every lens is static read-only analysis over a frozen diff snapshot; a project step (Step 0) may add one bounded probe of its own, such as a boot-log read, never a test suite.
+**Does NOT run tests.** The project's regression gate (`change_control` §Gate cadence names it) stays the separate single-flight serial gate. Run this battery after the change's verification run is green. Every lens is static read-only analysis over a frozen diff snapshot; a project step (Step 0) may add one bounded probe of its own, such as a boot-log read, never a test suite.
 
 ## When to use
-- Pre-commit after the project's regression gate passes, before `/commit_push`.
+- Pre-commit after the change's verification run passes, before `/commit_push`.
 - Pre-PR before `/create_pr`, or pre-merge — `/pr_pipeline` Phase 3a's READY checklist carries a row for this battery, so the batch path reaches it too.
 - Which lenses run for a change follows [`execution_depth.md`](../skills/_brainstorm_shared/execution_depth.md) §Mandate admission.
 
@@ -18,21 +18,21 @@ Consolidates the "done but not actually done" invariants into one gate at the hi
 
 The fanned agents must NOT discover files themselves (`gotcha_workflow_fanout_search_false_absence.md` owns the false-absence failure mode). Claude assembles the snapshot via `git` (reliable) and pushes it into every agent prompt. Keep what each agent receives lean — pushing verbatim code into many nested agent prompts is the `gotcha_workflow_args_generation_fidelity.md` death case (see the generation-fidelity guard in Step 1).
 
-Scope: `$ARGUMENTS` may give a range; else default to `main...HEAD` (three-dot — diff from the merge-base, i.e. what this branch *added*; two-dot `main..HEAD` diffs endpoint-to-endpoint and mis-scopes a stale branch) plus uncommitted working-tree changes. Malformed range → fall back to the default and say so.
+Scope: `$ARGUMENTS` may give `<base>...<head>`; else default to `main...HEAD` (three-dot — diff from the merge-base, i.e. what this branch *added*; two-dot `main..HEAD` diffs endpoint-to-endpoint and mis-scopes a stale branch) plus uncommitted working-tree changes. Malformed range → fall back to the default and say so. Call the result `<range>`. When the range's head is not this checkout's HEAD, `ROOT` is the worktree holding it (`git worktree list`), and every command here and in the project steps runs against that `ROOT`.
 
 ```bash
 ROOT="$(git rev-parse --show-toplevel)"
-git -C "$ROOT" diff --stat main...HEAD
-git -C "$ROOT" diff main...HEAD            # full hunks
+git -C "$ROOT" diff --stat <range>
+git -C "$ROOT" diff <range>                # full hunks
 git -C "$ROOT" diff                        # uncommitted
 git -C "$ROOT" status --porcelain
 ```
 
-**No-op gate:** if `diff --stat main...HEAD` AND `status --porcelain` are both empty, there is nothing to review — report "clean, nothing to gate" and exit without dispatching agents.
+**No-op gate:** if `diff --stat <range>` AND `status --porcelain` are both empty, there is nothing to review — report "clean, nothing to gate" and exit without dispatching agents.
 
 For the **parity** lens, also capture the OLD version of each changed method/file so the agent can diff behavior, not just read the new code:
 ```bash
-git -C "$ROOT" show main:<path>            # per changed source file
+git -C "$ROOT" show <base>:<path>          # per changed source file
 ```
 
 Run the **cheap critical checks Claude-side** (do NOT spend an agent on them) and fold results into the snapshot as pre-computed critical candidates:
@@ -41,7 +41,7 @@ git -C "$ROOT" grep -nE "\[DIAG-" -- <changed source paths>        # leftover di
 git -C "$ROOT" status --porcelain -- .claude/scratch               # orphaned scratch
 ```
 
-**Project steps.** `python3 .claude/tools/adaptation.py get pr_ready` prints the project's steps one per line; an empty list prints nothing and the step is skipped. Run each entry from the repo root, replacing `{base}` and `{head}` with the range's refs. An entry starting with `/` is a command: run it as one. Any other entry is a shell command line. A step's critical candidates join the snapshot beside the checks above, and the context it prints goes to every seat; Step 2 presents both.
+**Project steps.** `python3 .claude/tools/adaptation.py get pr_ready` prints the project's steps one per line; an empty list prints nothing and the step is skipped. Run each entry from the repo root, replacing `{base}` and `{head}` with the range's refs. An entry starting with `/` is a command: run it through Skill, or, when it sets `disable-model-invocation`, read its file under `.claude/commands/` and follow it with the entry's arguments. Any other entry is a shell command line. A step's critical candidates join the snapshot beside the checks above, and the context it prints goes to every seat; Step 2 presents both.
 
 Also read into the snapshot: `.claude/worklog-titles.md` (worklog state) and the relevant topic-folder `roadmap.md` Parts table (roadmap state) for the reconcile lens.
 
@@ -53,7 +53,7 @@ Each lens reads a different input, so a branch's first run runs one seat per man
 
 ### Step 1a: parity lens — `dispatch.js`, brief as a file
 
-Write the brief (mandate + OLD from `git show main:…` + NEW per changed source file, verbatim with file:line) to `.claude/scratch/pr_ready/parity_<branch>.md` and pass that path, never the payload in `args` — `parity` is the one lens heavy enough to hit the generation-fidelity limit (`gotcha_workflow_args_generation_fidelity.md`) — then:
+Write the brief (mandate + OLD from `git show <base>:…` + NEW per changed source file, verbatim with file:line) to `.claude/scratch/pr_ready/parity_<branch>.md` and pass that path, never the payload in `args` — `parity` is the one lens heavy enough to hit the generation-fidelity limit (`gotcha_workflow_args_generation_fidelity.md`) — then:
 
 ```
 Workflow({
@@ -90,7 +90,7 @@ python3 .claude/tools/lens_briefs.py prepare --spec .claude/scratch/pr_ready/spe
 
 `prepare` launches the panel and waits for it, so run it with `run_in_background` and `timeout` 7200000 (`reference/sidecar_dispatch.md` owns the recipe). Issue the `NATIVE` Workflow call it prints for the seats on this session's plan in the same message as the Step 1a call; the `--review-close` call it prints consolidates every seat once they have all ended.
 
-Every lens runs `git diff`/`git grep` itself. Resolve all five lenses' pins through `orchestration` §5; each `<resolved effort>` is the chosen row's review effort (ladder §Role guidance). Send OLD+NEW *signature lines* only, never whole methods — `parity` already owns method bodies, and duplicating them here walks back into the generation-fidelity envelope. `api-consume` is line-precision work — demand verbatim file:line.
+Every seat may run `git diff`/`git grep` to check what was pushed; only the reachability lenses search for candidates themselves. Resolve all five lenses' pins through `orchestration` §5; each `<resolved effort>` is the chosen row's review effort (ladder §Role guidance). Send OLD+NEW *signature lines* only, never whole methods — `parity` already owns method bodies, and duplicating them here walks back into the generation-fidelity envelope. `api-consume` is line-precision work — demand verbatim file:line.
 
 ## Step 2: Present findings by weight
 
@@ -100,7 +100,7 @@ Every lens runs `git diff`/`git grep` itself. Resolve all five lenses' pins thro
 
 Present as:
 - **Critical** (`critical: true`, `minRigor` light; holds at every rigor, H4): parity-dropped branch, leftover `[DIAG-]`, probe-confirmed UNREACHED, and each critical candidate a project step reported — must resolve before PR.
-- **`minRigor` normal**: unmigrated call site, state drift, missing doc coverage, NARROW reachability. An INDETERMINATE reachability finding is an ASK and counts at every rigor.
+- **`minRigor` normal**: unmigrated call site, state drift, missing doc coverage, NARROW reachability. An INDETERMINATE reachability finding is an open PLAN and counts at every rigor.
 - **`minRigor` thorough**: reachability roll-ups and each thorough-tier result a project step reported.
 
 The tiers above are examples of each weight: the lens grades each finding it reports by the bar in `orchestration` reference `rigor.md`, and the orchestrator changes a tag only when it re-runs a probe.

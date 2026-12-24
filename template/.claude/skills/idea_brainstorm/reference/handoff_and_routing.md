@@ -42,7 +42,7 @@ The detail of the Step 5 subsections of `SKILL.md` that assign a cluster's Routi
 | `(now)` | Fire immediately | Pos=1 for the recommended starting cluster |
 | `(after Cluster X lands)` | Sequential dependency | Deps=`<Cluster X Part name>` |
 | `(parallel-safe with Cluster X)` | Concurrent-safe | same Pos as Cluster X's Part |
-| `(future scope — when Y triggers)` | Deferred; name ripeness trigger | un-sequenced Pos=`—`, Trigger=`Y` |
+| `(future scope — when Y triggers)` | Deferred until condition Y; when Y is a cluster landing, use `(after Cluster X lands)` | Pos after every placed Part (`—` for `idea-pending` and `workshop-pending`, `roadmap_schema.md` §6.2); Trigger opens with `Ripens when Y.` |
 | `(blocked on Z)` | Blocked on external decision/asset | Trigger=`blocked on Z` until resolved |
 
 **Worked examples:**

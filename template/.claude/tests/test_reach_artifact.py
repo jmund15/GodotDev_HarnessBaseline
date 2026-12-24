@@ -295,7 +295,7 @@ def test_launch_artifacts_reads_the_files_a_launch_names_though_they_were_writte
     fanout = pairs("Bash", {"command": "python3 .claude/tools/sidecar_fanout.py %s --detach" % (SCRATCH + "jobs.json")})
     assert fanout == {jobs_path: jobs_text}, fanout
     workflow = pairs("Workflow", {"scriptPath": script, "args": {"jobsFile": SCRATCH + "jobs.json"}})
-    assert workflow == {script.replace("\\", "/"): "// probe\n", jobs_path: jobs_text}, workflow
+    assert workflow == {jobs_path: jobs_text}, "a launched script is no artifact: %r" % workflow
     argsfile = pairs("Workflow", {"script": "x", "args": {"argsFile": SCRATCH + "args.json"}})
     assert list(argsfile) == [], "argsFile is retired: its path names no launch artifact"
     direct = pairs("Bash", {"command": "bash .claude/tools/claude_sidecar.sh -m m1 -l a -f %sb.md" % SCRATCH})
@@ -414,8 +414,8 @@ def test_a_launch_delivers_the_units_of_an_artifact_no_write_of_its_window_deliv
     got = _context(_launched(plant, "Bash", fanout, "late"))
     assert "UNIT-ARTIFACT-ROWS" in got and "[dispatch-prep]" not in got, got
     assert _launched(plant, "Bash", fanout, "late") is None, "a second launch in the window draws nothing"
-    workflow = _context(_launched(plant, "Workflow", {"scriptPath": script, "args": {}}, "wf"))
-    assert "UNIT-ARTIFACT-WORKFLOW-SCRIPT" in workflow, workflow
+    workflow = _launched(plant, "Workflow", {"scriptPath": script, "args": {}}, "wf")
+    assert workflow is None, "launching a script is not writing one: %r" % workflow
 
 
 def test_a_launch_whose_artifact_a_write_already_delivered_draws_nothing():

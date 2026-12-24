@@ -474,18 +474,14 @@ def commit_time(message_path, environ=None, cwd=None):
     return None
 
 
-SESSION_KEY = "Claude-Session"
-
-
 def stamp_session(message_path, environ=None, claude_dir=None):
-    """Add the landing session's `Claude-Session` trailer to a commit message that carries none, because the main
-    check gives a red to the session its commits name and a commit naming none reaches nobody. The session is the
-    dispatcher's (`SIDECAR_PARENT_BRIDGE_ID`, which `sc_scrub_env` passes a delegate), else this session's own. Only a
-    project with a main check is stamped, so no other project's commits gain a session URL. An empty message stays
+    """Add the landing session's trailer (`_commit_scope.session_trailers`) to a commit message that carries none,
+    because the main check gives a red to the session its commits name and a commit naming none reaches nobody. Only a
+    project with a main check is stamped, so no other project's commits gain a session name. An empty message stays
     empty, so git still aborts it."""
-    environ = os.environ if environ is None else environ
-    bridge = environ.get("SIDECAR_PARENT_BRIDGE_ID") or environ.get("CLAUDE_CODE_BRIDGE_SESSION_ID")
-    if not re.fullmatch(r"session_\w+", bridge or ""):
+    import _commit_scope
+    trailers = _commit_scope.session_trailers(os.environ if environ is None else environ)
+    if not trailers:
         return
     claude_dir = claude_dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     sys.path.insert(0, os.path.join(claude_dir, "tools"))
@@ -496,7 +492,7 @@ def stamp_session(message_path, environ=None, claude_dir=None):
         if not any(line.strip() and not line.startswith("#") for line in handle):
             return
     subprocess.run(["git", "interpret-trailers", "--in-place", "--if-exists", "doNothing", "--trailer",
-                    "%s: https://claude.ai/code/%s" % (SESSION_KEY, bridge), message_path], check=True)
+                    trailers[0], message_path], check=True)
 
 
 def _commit_msg_main(argv):
@@ -513,7 +509,7 @@ def _commit_msg_main(argv):
     try:
         stamp_session(argv[0] if argv else "")
     except Exception as exc:  # noqa: BLE001 - attribution, not a floor check: the commit goes on and says so
-        sys.stderr.write("[commit-msg] no %s trailer was added (%s: %s)\n" % (SESSION_KEY, type(exc).__name__, exc))
+        sys.stderr.write("[commit-msg] no Claude-Session trailer was added (%s: %s)\n" % (type(exc).__name__, exc))
     return 0
 
 

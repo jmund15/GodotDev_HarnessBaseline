@@ -9,8 +9,8 @@ description: >-
 ## Procedure
 
 1.  **Search:** Use LSP `findReferences` for C# symbol references, plus `Grep` for `.tscn`/`.tres` text references (LSP doesn't cover resource files).
-2.  **Plan:** List files that will break. Identify if scene files need to be recreated (if source folder deleted).
-3.  **Execute:** Move/Rename the file. If folder is deleted, create new scene file with same UID.
+2.  **Plan:** List files that will break. Identify any scene file that was deleted and must be recreated.
+3.  **Execute:** `git mv` each moved file with its `.uid` companion (`rules/godot_files.md` §C# class ↔ file). Recreate a scene, keeping its UID, only when the scene file itself was deleted.
 4.  **Patch:** Update `.tscn` text:
     *   `[ext_resource]` paths to new locations
     *   Node names if convention changed (e.g., `CauldronUI` → `PotionUI`)
@@ -21,13 +21,14 @@ description: >-
     *   Search `.tres` and `.tscn` files for references to the old pattern
     *   Ensure legacy `[Export]` fields still function (not just present in code)
     *   Test with existing data files to catch silent breaking changes
+    *   When the refactor adds an API to replace a workaround, confirm the callers use it and the old pattern is gone
     *   Parity can preserve defects: read each relocation destination as well as its source, and verify deletion and migration coverage
 7.  **Regression gate:** each slice runs its items' targeted tests, the refactor's close runs `verify -Scope` once, and the full gate runs in the main check after the land (`change_control` §Gate cadence).
 
 ## Cross-references
 
 - [`testing`](../testing/SKILL.md) — `/regression_gate` step 7; legacy-data tests for step 6.
-- [`architecture_philosophy`](../architecture_philosophy/SKILL.md) — Deletion Test before refactoring; *Consume new APIs or migration is incomplete*.
+- [`architecture_philosophy`](../architecture_philosophy/SKILL.md) — Deletion Test before refactoring.
 - `.claude/rules/scene_authoring.md` (auto-loads on `**/*.tscn`, `project.godot`, `UI/**/*.cs`) — scene-vs-programmatic construction, teardown anti-patterns.
 - `.claude/rules/csharp_lsp.md` (auto-loads on `**/*.cs`) — LSP-first call-site enumeration for step 1.
 - `feedback_dont_defer_existing_framework_abstractions.md` — grep BBDataSig + Jmodot.Core before saying "X varies per project".

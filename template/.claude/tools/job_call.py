@@ -441,8 +441,10 @@ def _shared_env(job, env):
     for name, value in (
             ("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", env.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS")),
             ("SIDECAR_PARENT_SESSION_ID", job.parent_session),  # tools/reap.py proves the child is this session's
-            # git's commit-msg hook stamps it on the child's commits, so their reds reach the session that lands them
-            ("SIDECAR_PARENT_BRIDGE_ID", env.get("CLAUDE_CODE_BRIDGE_SESSION_ID")),
+            # git's commit-msg hook stamps it on the child's commits, so their reds reach the session that lands them:
+            # the one that launched the first job, by its remote link, else by its id
+            ("SIDECAR_PARENT_BRIDGE_ID", env.get("SIDECAR_PARENT_BRIDGE_ID") or env.get("CLAUDE_CODE_BRIDGE_SESSION_ID")
+             or env.get("CLAUDE_CODE_SESSION_ID")),
             ("CLAUDE_CODE_SIDECAR_PROMPT_FILE",
              os.path.abspath(job.prompt_file).replace("\\", "/") if job.prompt_file else ""),
             ("CLAUDE_CODE_SIDECAR_LABEL", job.label),

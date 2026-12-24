@@ -43,4 +43,4 @@ Promote only when comparable complete-task evidence meets the quality floor acro
 
 ## Cross-session roll-up
 
-`python3 .claude/tools/metrics_report.py --archive-summary` is the sanctioned surface for `effort` and `roles` proposals (`CLAUDE.interactive.md` §Corrections and surfaced work: aggregate before tuning). It derives the over-pin candidate queue and prints the convergence line. After a session's `--archive`, `metrics_report.py --session <id>` prints that session's per-effort roll-up and names each `defects`, `rework` or `discarded` agent with its cost.
+`python3 .claude/tools/metrics_report.py --archive-summary` is the sanctioned surface for `effort` and `roles` proposals. It derives the over-pin candidate queue and prints the convergence line. After a session's `--archive`, `metrics_report.py --session <id>` prints that session's per-effort roll-up and names each `defects`, `rework` or `discarded` agent with its cost.

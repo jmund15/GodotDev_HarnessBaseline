@@ -1,7 +1,6 @@
 ---
 disable-model-invocation: true
 stamp-inputs:
-  - ".claude/commands/reference/workstation_setup_toolchain.md"
   - "global.json"
   - "nuget.config"
 ---
@@ -87,8 +86,8 @@ Local only; cloud sessions disable it:
 ## T7 — Smoke checks (inside the command's Phase 9)
 
 1. The T5 build is green.
-2. One small Logic suite via `testing` rules (`--filter`, `--settings .runsettings`, in the
-   background) reports real pass counts, not zero-match. Runs take this checkout's test lock plus a
+2. One small Logic suite run as `testing` §Quick Start states (never bare `dotnet test`), in the
+   background, reports real pass counts, not zero-match. Runs take this checkout's test lock plus a
    runtime slot: while a suite on this checkout is live, or `LOCK_TIMEOUT` shows the slots full,
    mark the row DEFERRED-PEER-CONTENTION with the exact command.
 3. Godot MCP boots the project: `mcp__godot__run_project {projectPath: <linked worktree>}`

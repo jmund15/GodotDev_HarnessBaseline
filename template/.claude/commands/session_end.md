@@ -76,7 +76,7 @@ Gate: the plan's `harness_prune` row, which runs the phase only when the live pl
 
 ## Phase 6: Worklog Sweep
 
-Run the completion-sweep against touched items from `/worklog sweep`; the promotion pass (Future Scope ripening) stays on demand through `/worklog promote`. The plan's `halves` shows an owner-skipped completion half, which stays skipped. Vault edits remain outside the git commit.
+Run the completion-sweep against touched items from `/worklog sweep`; the promotion pass (Future Scope ripening) stays on demand through `/worklog sweep`. The plan's `halves` shows an owner-skipped completion half, which stays skipped. Vault edits remain outside the git commit.
 
 Then run `worklog_reference` §Do-now gate again over each open item this session added (`session_end_check.py --session <id> --stage final` lists them): finish or dispatch every item the gate does not defer before Phase 7. An item stays open only with the gate reason its Context names, and the close report's what-is-left names that reason.
 

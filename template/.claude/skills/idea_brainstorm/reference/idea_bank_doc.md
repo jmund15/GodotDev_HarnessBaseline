@@ -12,7 +12,7 @@ reach:
 - **Fresh topic** (default): `YYYY-MM-DD-<kebab-case-topic>/ideas.md` (folder per topic, flat filename inside)
 - **Deeper-scope sub-topic** (§5.1 *child subfolder* — own ideation, parent-confined audience): `<parent-topic-folder>/<sub-slug>/ideas.md`, in a NEW child subfolder, NOT the parent folder. Recurring mis-save target; create it if absent.
 - **Cross-cutting sibling topic** (§5.1 all 3 criteria met): `YYYY-MM-DD-<sibling-slug>/ideas.md`, a NEW top-level folder at the parent's depth.
-- Frontmatter `phase: idea_brainstorm`, `status: ideation-active` (bump to `ideation-complete` on user approval).
+- Frontmatter `phase: idea_brainstorm`, `status: ideation-active` (bump to `ideation-complete` once the user review gate below passes).
 
 **Doc shape (lighter than an arch doc):**
 - Context & Scope
@@ -30,12 +30,12 @@ reach:
 
 Evaluate each cluster against three criteria before assigning a Routing action; the result decides arch vs rerun.
 
-Read [`handoff_and_routing.md`](handoff_and_routing.md) §Per-cluster handoff-readiness gate for the criteria, the pass-status table, the workshop override and the rerun stop-condition.
+[`handoff_and_routing.md`](handoff_and_routing.md) §Per-cluster handoff-readiness gate, delivered with this skill, holds the criteria, the pass-status table, the workshop override and the rerun stop-condition.
 
 #### Per-Cluster Routing — action × timing
 
 Each cluster's `Routing` subsection: exactly ONE action + zero-or-more timing modifiers. Cross-Cluster Workshop Topics carry their own per-topic Routing line.
 
-Read [`handoff_and_routing.md`](handoff_and_routing.md) §Per-Cluster Routing for the action and timing-modifier tables, worked examples, the roadmap state mapping and the recommended-starting-cluster rule.
+[`handoff_and_routing.md`](handoff_and_routing.md) §Per-Cluster Routing, delivered with this skill, holds the action and timing-modifier tables, worked examples, the roadmap state mapping and the recommended-starting-cluster rule.
 
 **[Shared] Rationale spot-check** — `doc_production.md §2`. **[Shared] User review gate** — `doc_production.md §4`.

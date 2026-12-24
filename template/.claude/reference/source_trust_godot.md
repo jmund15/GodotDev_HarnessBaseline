@@ -9,7 +9,9 @@ The Godot-stack sources and exceptions for `reference/source_trust.md`, whose ti
   first-party source the HTML reference is *generated from*, tagged to the exact pin, so it outranks
   the rendered page on both authority and version-exactness. Read it directly — no fetch, no model,
   no truncation. Discovery ("which class does X?") goes to `.claude/reference/godot_class_index.md`.
-  It is fetch-order step 1, the version-pinned local docs cache.
+  It is fetch-order step 1, the version-pinned local docs cache. Git ignores the cache, so in a linked
+  worktree that has not built its own, read and search it under the main checkout, whose path
+  `python3 .claude/hooks/_checkout_root.py .` prints; `fetch_source.sh` finds it there by itself.
 - Godot tutorials, guides and engine details — `.claude/cache/godot-docs/guides/**/*.rst`, the docs
   repository's branch for the pinned minor release, built by the same script. Also fetch-order step 1.
   Search it with `rg -uu`, by the C# or GDScript name; a page's URL maps to its path

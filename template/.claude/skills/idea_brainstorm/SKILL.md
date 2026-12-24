@@ -27,7 +27,7 @@ Produce the idea-bank doc and STOP.
 
 ## 2. When Ideation Runs
 
-One litmus decides: *is the design space unpopulated?* Run this skill when candidate ideas would have to be invented for a creative or spatial topic that no idea-bank or design doc covers (Step 1's check). Route to `/architecture_brainstorm` when canon or the user already populates the space: a mature domain whose named approaches you can list without searching, a convergent tactical or mechanical topic, a user who says to skip to design, or an `ideation-complete` doc. Whether a brainstorm skill runs at all is the sizing's call (`drive_spine.md` §Sizing).
+One litmus decides: *is the design space unpopulated?* Run this skill when candidate ideas would have to be invented for a creative or spatial topic that no idea-bank or design doc covers (Step 1's check). Route to `/architecture_brainstorm` when canon or the user already populates the space: a mature domain whose named approaches you can list without searching, a convergent tactical or mechanical topic, a user who says to skip to design, or an `ideation-complete` doc whose pool nothing asks to reopen. Whether a brainstorm skill runs at all is the sizing's call (`drive_spine.md` §Sizing).
 
 ## 3. Workflow Position
 
@@ -40,7 +40,7 @@ This skill runs before `/architecture_brainstorm`. Phase cardinality and flow to
 **[Shared]** [`existing_doc_check.md §1`](../_brainstorm_shared/existing_doc_check.md) — required asks, dispatched as [`/explore`](../../commands/explore.md) lenses selected under [`explore_agents.md`](../../commands/agents/explore_agents.md) §Lens Roster & Trigger Rules. Prior-art records existing ownership without constraining idea generation.
 
 **Two doc-hit cases:**
-- **Same topic** (digest doc IS this topic, status-tagged): resume per `existing_doc_check.md` §1.1. `ideation-active` → resume mid-procedure; `ideation-complete` → hand off to `/architecture_brainstorm`.
+- **Same topic** (digest doc IS this topic, status-tagged): resume per `existing_doc_check.md` §1.1. `ideation-active` → resume mid-procedure; `ideation-complete` → hand off to `/architecture_brainstorm`, unless a `rerun` routing, an `idea-rework` Part or a request for more ideas reopens a cluster: set `status: ideation-active` and resume there.
 - **Adjacent design space** (doc covers a neighboring system whose commitments touch this topic but were not authored against it — a meta-economy brainstorm hitting a pre-existing event-system doc): proceed. Its claims are **priors to validate**, not canon. Surface competing ideas on merit; flag conflicts for `/architecture_brainstorm` (§6 *deference-filter*).
 
 ### Step 2: Scope-framing Socratic (often optional)
@@ -124,9 +124,9 @@ The step's procedure is [`idea_bank_doc.md`](reference/idea_bank_doc.md), and it
 
 ### Step 6: Invoke `/update_roadmap`
 
-After the user approves the idea-bank doc:
+After the idea-bank doc passes Step 5's user review gate:
 
-- Bump `status` to `ideation-complete` + mirror in the Revision History footer (same edit; `doc_conventions.md §5`).
+- Bump `status` to `ideation-complete` (`doc_conventions.md §5`).
 - Invoke `/update_roadmap` with: the saved `ideas.md` path (identifies the topic folder); the Step 5 per-cluster Routing actions (its Step 2 translates them to Part States); the recommended starting cluster (becomes Pos=1).
 
 It runs batch-propose — one approval applies all `roadmap.md` edits (Parts table, Mermaid block, derived views, revision log). With no roadmap in the folder, it creates one from the `roadmap_schema.md §6` schema.

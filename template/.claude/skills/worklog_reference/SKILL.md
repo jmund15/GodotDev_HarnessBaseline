@@ -22,7 +22,7 @@ Doc topology (Active / Ledger / Future Scope buckets, opaque `Worklog-Archive.md
 
 **The mirror is a discovery index, not a spec.** When planning or scoping a logged item, read its full `Context` / `Where` / `Source` block in `Worklog.md` — the title-only mirror (`worklog-titles.md`) can mislead about scope entirely (a title naming one concept whose Context is about a different subsystem). Plan from the source block, not the mirror line.
 
-**Overlap discovery is a dispatch, not a skim.** The backlog is not in session context; to learn whether an open item overlaps work about to start, run the relevance check that `CLAUDE.interactive.md` §Corrections and surfaced work names; `.claude/workflows/worklog_relevance.prompt.md` defines it. Consume its applied `verification` through `commands/agents/orchestrator_action_protocol.md` Step 1.5 before routing an overlap.
+**Overlap discovery is a dispatch, not a skim.** The backlog is not in session context; to learn whether an open item overlaps work about to start, run the relevance check that `CLAUDE.interactive.md` §Corrections and surfaced work names, as `Workflow({scriptPath: ".claude/workflows/worklog_relevance.js", args: {scope, kind: "scout", tier: "fanout", model, effort, checker: {model, effort}}})`, each pin from the model ladder; `.claude/workflows/worklog_relevance.prompt.md` defines it. Consume its applied `verification` through `commands/agents/orchestrator_action_protocol.md` Step 1.5 before routing an overlap.
 
 ## Classification (required on every item)
 
@@ -43,7 +43,7 @@ Scope comes from the Scope table's litmus, not from the class. A `design` item i
 
 **Reclassification rule:** when an item's nature changes (e.g., `debug` resolves into a known root cause), update its class in-place — don't open a new entry. Bump the date stamp via `- updated YYYY-MM-DD` if the change is non-trivial.
 
-**Title the diagnosis, not the presumed fix.** If you cannot cite direct evidence isolating the cause, the item is `debug`, and its title names the bisection — not a hypothesized remedy. A title like "isolate X" commits a future session to one mechanism and biases it away from cheaper explanations; put the candidate mechanisms in Context as branches. Symptom codes and error strings are especially prone to this — check whether the project already attributes that signature to more than one cause before naming a fix. (Same gate as `/autolearn`'s *Overfit-to-Specific*, applied to task titles.)
+**Title the diagnosis, not the presumed fix.** If you cannot cite direct evidence isolating the cause, the item is `debug`, and its title names the bisection — not a hypothesized remedy. A title like "isolate X" commits a future session to one mechanism and biases it away from cheaper explanations; put the candidate mechanisms in Context as branches. Symptom codes and error strings are especially prone to this — check whether the project already attributes that signature to more than one cause before naming a fix.
 
 ## Scope (required on every item)
 
@@ -60,7 +60,7 @@ Scope values are ordinal labels; `/worklog drive` reads them in `scope:N` budget
 
 Where the project defines triage Size and Design fields, its entry-routing table maps a scope value to them.
 
-**Scope-4 → linked doc rule:** scope-4 items live as one-line pointers in Active with a `Plan doc:` field; the actual design lives in a sibling `TODO/<name>.md` and is indexed under the worklog's `## Linked Docs`. Don't write multi-paragraph designs in the Active block. When a `TODO/` doc is created, deleted, or merged, its Linked Docs entry should follow.
+**Scope-4 → linked doc rule:** scope-4 items live as one-line pointers in Active with a `Plan doc:` field; the evidence, the open questions and any design so far live in a sibling `TODO/<name>.md`, indexed under the worklog's `## Linked Docs`. Don't write multi-paragraph designs in the Active block. When a `TODO/` doc is created, deleted, or merged, its Linked Docs entry should follow.
 
 **Required vs. optional fields:** every item carries class + scope + a one-line `Context`. `Where:` / `Source:` / `When:` are optional. `Plan doc:` is required iff scope 4.
 
@@ -70,7 +70,7 @@ A readiness classifier: *can this item be worked on now?* Distinct from scope (e
 
 | Value | Meaning | Where it lives |
 |-------|---------|----------------|
-| *(omitted)* | **Ready** — actionable now. Default; all items without a `When:` line are implicitly ready. | `## Active > ### Domain` |
+| *(omitted)* | **Ready** — actionable now. Default; all items without a `When:` line are implicitly ready. | `## Active > ### Domain`; TRIAGE keeps other unscheduled debt in `## Ledger` |
 | `after <condition>` | Has a prerequisite or phase gate. `<condition>` is free text: another worklog item title, a milestone, or a non-code event. | `## Ledger > ### Domain` until the condition clears; then promote to `## Active` |
 | `future` | Distant-horizon deferral — **no specific trigger**, revisited "someday". Stronger threshold than a normal next-session deferral. | `## Future Scope` (collapsible callout, one-liner format, **excluded from mirror**) |
 
@@ -91,9 +91,9 @@ If even one fails → keep it as a regular Active item. **When in doubt → regu
 
 ## Canonical domain list
 
-When deciding which `### Header` an item belongs under, pick the closest match (matches CLAUDE.md's risk table where applicable). Each subsystem registered in `project_subsystems` is one domain, its `id` both the long form (Active section header) and the short form (mirror line). A project's own domains sit in its `project_domains` reference, where it ships one, in this table's shape. Three cross-cutting domains complete the list:
+When deciding which `### Header` an item belongs under, pick the closest match. A project's own domains sit in its `project_domains` reference, in this table's shape. Where it ships none, each subsystem registered in `project_subsystems` is one domain, its `id` both the long form (Active section header) and the short form (accepted by `--domain`). Three cross-cutting domains complete the list:
 
-| Long form (Active section header) | Short form (mirror line) |
+| Long form (Active section header) | Short form (accepted by `--domain`) |
 |-----------------------------------|--------------------------|
 | Tooling / Workflow | `tooling` |
 | Documentation | `documentation` |
@@ -112,7 +112,7 @@ An item is made only when you defer work for one of the Do-now gate's reasons be
 An item's Context names which of these gate reasons holds, and the route it takes:
 1. **Owner judgment** — ask the owner about a fork blocking the current task. If they defer owner-only work, route its concrete action to User-Tasks (or leave a roadmap-owned Part in `user-owned`); do not create a Claude-ready Worklog item for the unanswered question.
 2. **External block** — git topology (merge order, another branch or worktree), an unreleased model, quota budget, or a peer's file under live edit. Route with `When: after <condition>`.
-3. **Design first** — scope 4 with no design doc. Route it to the project's design track.
+3. **Design first** — scope 4 with no design doc. Log it with a plan doc that holds the evidence and the open questions, which the project's design track starts from.
 4. **Owner deferral** — the owner said defer, or typed `/worklog add`.
 5. **Collision** — the work writes into the current task's write set or a gate in progress. Do it once that closes, in this session when it can.
 6. **Own plan** — the work, below scope 4, needs its own design or plan and lies outside the session's goal; name it in the reply, and it joins the current drive only when the owner adds it. Work the goal covers is done or dispatched in this session, however much design it needs.
@@ -124,27 +124,22 @@ A watch for a recurrence, a lead or a measurement no decision waits on follows `
 
 These signal "ready when X happens". Item stays in Ledger with `[after: X]` suffix in the mirror until the condition clears.
 
-- **Phrase patterns:** "after X ships", "once Y is done", "when Z lands", "blocked on W", "we can do this once...", "as soon as we have..."
 - **Inferred from context:** if a deferral mentions a specific PR/ability/system as prerequisite (`"do this after the new scheduler ships"`), capture the prereq as the `<condition>`.
 - **Litmus:** can you write a one-line condition that, when true, would make this item ready? Yes → `after`. No → either ready (regular) or `future`.
 
 ### Future-scope triggers (→ `## Future Scope` section, `When: future`)
 
-**Stronger threshold.** Fire only on distant-horizon intent with no defined trigger, as in these phrases:
-
-- **My-side:** "eventually we should...", "long-term we'd want...", "someday this should...", "down the road...", "if/when we ever...", "no urgency on this...", "passive watch — no trigger yet...", "worth revisiting in N months..."
-- **Your-side:** "eventually", "someday", "long-term", "long-haul", "down the road", "if/when we ever", "in the distant future", "way out there", "wishlist"
-- **Inferred shape:** items whose `Context` reads like a *standing observation* (e.g., "watch X landscape", "re-evaluate when Y matures") rather than an actionable task. The action is *re-evaluate later*, not *do now-ish*.
+**Stronger threshold.** Fire only on distant-horizon intent with no defined trigger: the litmus under §Timeline / When decides, not the words used.
 
 **Anti-trigger (do NOT route to Future Scope on these):** "later", "next pass", "follow-up", "for now", "out of scope", "not addressing this here". These are normal deferrals — the item could come up next session and should stay visible in the mirror. When in doubt → regular Active (litmus above).
 
-If unsure whether something qualifies as Future Scope → **ask, don't auto-route**. The propose-and-confirm shape is: `Add to Worklog Future Scope: <title> — <domain> · <class> · scope <n>?` (note the explicit "Future Scope" in the prompt so user knows it'll be hidden from mirror).
+An item that passes the litmus is still **proposed, never auto-routed**, in this shape: `Add to Worklog Future Scope: <title> — <domain> · <class> · scope <n>?` (note the explicit "Future Scope" in the prompt so user knows it'll be hidden from mirror).
 
 ### User-Tasks triggers (→ parallel `User-Tasks.md`, fully excluded from agent context)
 
 **High-confidence threshold.** These trigger items Claude fundamentally cannot tackle — production art, feel-driven tuning, open-ended brainstorms, cross-doc design audits. The propose-line is `Route to User-Tasks: <title> — <domain>?` (note the explicit "User-Tasks" so user knows the item will leave Worklog awareness entirely). User overrides with `y, active not user-tasks` to keep it Claude-tackable.
 
-A change landed on main without a PR whose open question is feel goes on the owner's play list where the project ships a play-list command, never also a playtest item; a project without it logs one succinct playtest item listing its checks. A change its tests settle gets neither, and a PR's manual checks stay in that PR's own list. Read [`reference/user_tasks_triggers.md`](reference/user_tasks_triggers.md) to classify a candidate. It holds the signals and litmus for production art, feel-driven tuning, open-ended brainstorms and cross-doc vision audits, the route for user-executed Parts, and the anti-triggers.
+A change landed on main without a PR whose open question is feel goes on the owner's play list where the project ships a play-list command, never also a playtest item; a project without it logs one succinct playtest item listing its checks. A change its tests settle gets neither, and a PR's manual checks stay in that PR's own list. Read [`reference/user_tasks_triggers.md`](reference/user_tasks_triggers.md) to classify a candidate. It holds the litmus for production art, feel-driven tuning, open-ended brainstorms and cross-doc vision audits, the route for user-executed Parts, and the anti-triggers.
 
 **When in doubt → regular Active.** False-routing to User-Tasks is a permanent leak (the doc isn't surveyed by sweep/triage/drive); false-routing to Active just costs one mirror line.
 
@@ -162,7 +157,7 @@ Inference heuristics (class cues; scope comes from the Scope table's litmus):
 - Bug-class language ("breaks", "regression", "not working") with known cause → `fix`.
 
 ### Not an item
-- **Policy-blocked one-shot decisions** waiting on user action — e.g., a denied harness action waiting for the user to push manually. That's a single decision, not a tracked todo.
+- **Policy-blocked one-shot decisions** waiting on user action — e.g., a denied harness action waiting on the owner's yes. That's a single decision, not a tracked todo.
 - **In-progress turns** where the deferred item is being addressed *this turn* but in a later step. Wait until end-of-turn to evaluate.
 
 ## Completion Detection signals
@@ -173,7 +168,7 @@ When the agent recognizes a completion signal below, invoke `/worklog complete`:
 - User explicitly says "done with X", "X is fixed", "marked X complete"
 - A PR merges that resolves the item
 
-Mark **immediately**, in the same turn the resolution lands. Active must always reflect reality. Completion mechanics (archive move, mirror drop, `/worklog history`): `commands/worklog.md` → COMPLETE (canon).
+Mark **immediately**, in the same turn the resolution lands. Active must always reflect reality. A match you only infer is proposed first (`commands/reference/worklog_sweep.md`), because completing drops the item's Context. Completion mechanics (archive move, mirror drop, `/worklog history`): `commands/worklog.md` → COMPLETE (canon).
 
 ## Choosing the right operation
 

@@ -11,7 +11,8 @@ disable-model-invocation: true
 Every lens judges pushed input only (read-only; no tests, no LSP) and classifies each finding:
 
 - **Design-hole** → `action: FIX` (a concrete design correction) or `PLAN` (needs a redesign pass). `category: rule | bug | improvement`.
-- **Taste-fork** → `action: ASK` with `options[]` (viable alternatives, each ending `wins when <condition>`; `options[0]` carries no recommendation). The critic presents, NEVER picks.
+- **Taste-fork** → `action: ASK` with `options[]` (viable alternatives, each ending `wins when <condition>`; `options[0]` carries no recommendation here, unlike `orchestrator_action_protocol.md` §Action Tiers). The critic presents, NEVER picks.
+- **Dead-end** → a design-hole with no addressable fix within the design's constraints (such as an invariant that cannot hold without breaking a stated boundary): `action: PLAN`, `critical: true`, and DEAD-END in the description. Set `critical` for nothing else; a severe design-hole states its weight in `minRigor`.
 
 ---
 
@@ -25,7 +26,7 @@ mandates: rt-boundary
 interleave: Step 2 (premise leak), 4, 5, 7
 
 ```
-Does the design make the framework reference `{{PROJECT_NAME}}.*`, or leak game-specific logic into the framework? Cite the violated seam.
+Does the design make the framework reference the consuming project's namespace, or leak game-specific logic into the framework? Cite the violated seam.
 ```
 
 ### rt-abstraction (missed existing abstraction) — floor lens

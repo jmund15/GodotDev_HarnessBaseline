@@ -2,6 +2,7 @@
 Library (not a hook): the peer-loss refusal at commit time.
 
     commit_msg_check(message_path, environ, cwd) -> str | None  the peer-loss refusal git's commit-msg hook prints
+    session_trailers(environ)               -> list    the `Claude-Session` lines this session's commits may carry
     index_env(environ, cwd)                 -> dict | None  the git env naming the index a commit-msg hook judges
     in_progress(cwd, git_env, *heads)       -> bool    an operation holding one of `heads` is open
     stage_record_path(index) -> Path, stage_record_base(record) -> str|None
@@ -39,6 +40,7 @@ def stage_record_base(record):
 # is writing, after any peer commit that landed since the call began.
 REVERT_SCAN_CAP = 500
 REVERT_HISTORY = 30
+SESSION_KEY = "Claude-Session"
 _TRAILER = re.compile(r"claude\.ai/code/session_\w+")
 _PEER = "BLOCKED commit (CLAUDE.core.md §Core Principles: preserve peer work) — "
 
@@ -70,12 +72,28 @@ def _tree_blobs(ref, paths, root, git_env):
     return {path: meta.split()[-1] for meta, _, path in entries if path}
 
 
-def _replaced_blobs(root, git_env, own_trailer):
+def session_trailers(environ):
+    """The `Claude-Session` lines this session's commits may carry, the one a new commit gets first: its remote link,
+    then its id, which its commits carry until it has a link. A delegate's commits name its dispatcher alone
+    (`SIDECAR_PARENT_BRIDGE_ID`, which `tools/job_call.py` hands every delegate)."""
+    dispatcher = environ.get("SIDECAR_PARENT_BRIDGE_ID")
+    names = [dispatcher] if dispatcher else [environ.get("CLAUDE_CODE_BRIDGE_SESSION_ID"),
+                                             environ.get("CLAUDE_CODE_SESSION_ID")]
+    lines = []
+    for name in filter(None, names):
+        if re.fullmatch(r"session_\w+", name):
+            lines.append("%s: https://claude.ai/code/%s" % (SESSION_KEY, name))
+        elif re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", name):
+            lines.append("%s: %s" % (SESSION_KEY, name))
+    return lines
+
+
+def _replaced_blobs(root, git_env, own_trailers):
     revs = (run_git(["rev-list", "-n", str(REVERT_HISTORY), "HEAD"], root, git_env) or "").split()
     own = _lane_commits(root, git_env)
-    if own_trailer and revs:
-        own |= set((run_git(["log", "--format=%H", "-F", "--grep=" + own_trailer, "-n", str(REVERT_HISTORY), "HEAD"],
-                            root, git_env) or "").split())
+    if own_trailers and revs:
+        own |= set((run_git(["log", "--format=%H", "-F", *("--grep=" + line for line in own_trailers),
+                             "-n", str(REVERT_HISTORY), "HEAD"], root, git_env) or "").split())
     peers = [r for r in revs if r not in own]
     out = run_git(["show", "--raw", "-z", "--no-abbrev", "--no-renames", "--format="] + peers,
                   root, git_env) if peers else ""
@@ -86,7 +104,7 @@ def _replaced_blobs(root, git_env, own_trailer):
     return found
 
 
-def stale_paths(cwd, git_env=None, own_trailer=None):
+def stale_paths(cwd, git_env=None, own_trailers=()):
     """Staged paths whose blob would set a peer's newer commit back: a staged blob equal to HEAD's worktree copy from
     an older index, a blob a peer commit replaced, or a file a peer deleted re-added."""
     import _git_objects
@@ -109,7 +127,7 @@ def stale_paths(cwd, git_env=None, own_trailer=None):
             matched = None
         if matched is not None:
             stale = [p for p in paths if matched.get(p)]
-            replaced = _replaced_blobs(root, git_env, own_trailer)
+            replaced = _replaced_blobs(root, git_env, own_trailers)
             merging = run_git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], root, git_env)
             theirs = (_tree_blobs("MERGE_HEAD", paths, root, git_env) or {}) if merging else {}
             stale += [p for p in paths if p not in stale and staged[p][1] in replaced.get(p, ())
@@ -155,8 +173,8 @@ def index_env(environ, cwd):
 
 def commit_msg_check(message_path, environ=None, cwd=None):
     """The refusal for the commit git is about to write, or None. A pathspec (`next-index-*`) or `-a` (`index.lock`)
-    commit takes the working tree, and the commit closing a merge passes. The message's Claude-Session trailer names
-    the session whose own commits it may revert."""
+    commit takes the working tree, and the commit closing a merge passes. It may revert the commits of the session its
+    message links and of the session making it, but not a dispatcher's, whose name a delegate's commits carry."""
     environ = os.environ if environ is None else environ
     cwd = cwd or os.getcwd()
     index = environ.get("GIT_INDEX_FILE") or ""
@@ -173,7 +191,10 @@ def commit_msg_check(message_path, environ=None, cwd=None):
         match = _TRAILER.search(Path(message_path).read_text(encoding="utf-8", errors="replace"))
     except OSError:
         match = None
-    stale = stale_paths(cwd, git_env, match.group(0) if match else None)
+    own = [match.group(0)] if match else []
+    if not environ.get("SIDECAR_PARENT_BRIDGE_ID"):
+        own += session_trailers(environ)
+    stale = stale_paths(cwd, git_env, own)
     if not stale:
         return None
     shown = "\n  ".join(stale[:10]) + ("\n  ... %d more" % (len(stale) - 10) if len(stale) > 10 else "")

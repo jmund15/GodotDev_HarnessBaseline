@@ -6,7 +6,7 @@ After `write_doc` returns the structure digest, read load-bearing sections and c
 
 - [ ] Each rejected approach names a SPECIFIC reason for rejection (not "less suitable" / "didn't fit").
 - [ ] Each architectural commitment cites a concrete invariant, file path, or class name.
-- [ ] No conversational provenance markers ("user surfaced", "per user direction") appear inline — those belong in Revision History.
+- [ ] No conversational provenance markers ("user surfaced", "per user direction") appear inline — those belong in the commit or the session.
 - [ ] Idea pools state the target count and hold the complete pool.
 
 If any check fails on a worker-written doc, refine the spec with explicit Must-include facts addressing the gap and re-run `write_doc`; do not edit that doc directly, so the worker stays the single author for voice consistency. A directly authored doc (§3, or the design doc per `flow_and_frontier.md` §8 Consumption) is corrected by editing it.
@@ -25,8 +25,11 @@ Brainstorm-doc reads (`Read`) and saves (`Write`/`Edit`) hit the vault filesyste
 
 ## §4. User review gate
 
-After the calling skill's spec-review loop passes, ask the user to review the written spec before proceeding:
+After the calling skill's spec-review loop passes, tell the user where the doc is and what changed, then act on what they have already ruled on:
 
-> "Spec saved to `<path>`. Changed: <what>. Recommended next step: <continue / hand off to the next skill>. Review it and tell me any changes."
+- **Everything the doc decides was settled with them before it was written:** go on to the calling skill's next step, because a second approval of the same content costs them a read and decides nothing.
+- **The doc holds a decision they have not ruled on** (the review loop added or changed one, or the doc is where they first meet it): name each one, ask for approval of those, and go on once they approve.
 
-If they request changes, make them and re-run the spec review loop. Only proceed once the user approves.
+> "Spec saved to `<path>`. Changed: <what>. Next step: <continue / hand off to the next skill>. Needs your approval: <each new decision, or nothing>."
+
+If they request changes, make them and re-run the spec review loop.

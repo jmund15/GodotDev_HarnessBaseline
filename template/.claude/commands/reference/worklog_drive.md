@@ -53,7 +53,7 @@ Empty argument → **Step 4-Survey**; budget target → **Step 4-Budget** (4a–
 
 ### Step 4-Survey — Batch and propose (no target)
 
-Group ready items as Step 3 directs, keep each item in one batch and explain the evidence and trade-off. Surface scope-4 items separately and route them to `/design_drive` or `/part_drive`, citing the linked Plan doc.
+Group ready items as Step 3 directs, keep each item in one batch and explain the evidence and trade-off. Surface scope-4 items separately and route them per the **Scope-4** rule above, citing the linked Plan doc.
 
 When all ready items form one clear choice or have no useful alternative grouping, show them directly; otherwise offer coherent batches. If there is no useful batch, list the ready items and let the user choose.
 
@@ -69,7 +69,7 @@ Batch A — <name> (<n> items)
 
 <Additional supported batches, if useful alternatives exist>
 
-Scope-4 (not driven): <title> — see [[Plan doc]]. Route to /design_drive or /part_drive.
+Scope-4 (not driven): <title> — see [[Plan doc]]. Route to <command per the Scope-4 rule>.
 
 Waiting (not ranked):
   - <title> [after: <condition>] (<domain>)
@@ -101,7 +101,7 @@ With no ready item, print `Worklog clear: no ready items in Active or Ledger.` w
 
 Any scope-4 ready item — found in the budget candidate set or explicitly named — is surfaced below the fill-set proposal, never silently dropped:
 ```
-Big-ticket (excluded): <title> — scope 4, see [[Plan doc]]. Route to /design_drive (no design doc yet) or /part_drive (roadmap Part exists)?
+Big-ticket (excluded): <title> — scope 4, see [[Plan doc]]. Route to <command per the Scope-4 rule>?
 ```
 
 #### 4d — Draft the plan body

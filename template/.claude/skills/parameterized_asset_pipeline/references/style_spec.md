@@ -1,6 +1,6 @@
 # Style-Spec Schema — the parameterization interface
 
-Fill this BEFORE instantiating any pipeline code. A style spec is a frozen declaration of the project's art direction as machine-consumable axes; every generator selects colors and shapes ONLY through it. The reference project's instances (`art_pipeline/palette.json`, `art_pipeline/theme_spec.json`, `art_pipeline/icon_spec.json`) are the worked example.
+Fill this BEFORE instantiating any pipeline code. A style spec is a frozen declaration of the project's art direction as machine-consumable axes; every generator selects colors and shapes ONLY through it. The `DW worked example` columns below are the reference project's values. Its repository holds the spec files themselves, and its design doc `ui-art-system.md` writes its `theme_spec.json` out (SKILL.md §Cross-links).
 
 ## Axis sets
 

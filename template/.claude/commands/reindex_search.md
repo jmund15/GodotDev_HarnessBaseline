@@ -25,7 +25,7 @@ Refreshes the DreB semantic-search index (`.search-index/search.db`) so subseque
 
 3. Run the project's index prebuild commands — generated files that go stale on the same window as the index:
    ```bash
-   python3 "$CLAUDE_PROJECT_DIR/.claude/tools/adaptation.py" run index_prebuild
+   python3 .claude/tools/adaptation.py run index_prebuild
    ```
    Report the counts the commands print and any failing command; neither blocks the re-index.
 

@@ -19,7 +19,7 @@ Each item is exactly one of four kinds.
 
 VERIFIED when every item is VERIFIED. UNVERIFIED when any item is UNVERIFIED. UNCHECKED otherwise, including a claim with no items, a claim whose only evidence is external, and polarity `unclear`. Only VERIFIED keeps `confidence: verified`.
 
-UNCHECKED (formerly `NOT-APPLICABLE`) is counted and shown, never folded into a pass, and a claim with any UNCHECKED item is never VERIFIED.
+UNCHECKED is counted and shown, never folded into a pass, and a claim with any UNCHECKED item is never VERIFIED.
 
 ## Load-bearing claims
 

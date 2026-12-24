@@ -11,8 +11,8 @@ disable-model-invocation: true
 <!-- The caller's rules: `lens_briefs.py` leaves this whole section out of every brief, so a rule a seat acts on goes below it. -->
 <!-- Inherited by session_audit_agents.md, plan_check_agents.md, explore_agents.md, structure_audit_agents.md. -->
 
-- Each seat of the calling command's seat map (`orchestration` §2) is one job through its engine. A seat carrying several mandates reports each one's coverage per `orchestration` §2 *Sizing the width*. Pass explicit transport-native `model` and `effort` resolved through `orchestration`, and the seat's `kind` and `mustRead` (*Seat coverage contract*). Its own verify and merge steps run on `args.checker` (`orchestration` §5 *Effort*).
-- **ENGINE RAILS:** Results return by completion notification, so never poll with `TaskOutput`. **Never drop a mandate, or put mandates together in one seat unless the calling command's seat map does: each mandate has a distinct checklist**, whatever the context pressure or time saved. If one seat cannot hold its full in-scope context, partition into coherent batches with every original file and every mandate accounted for; report coverage for each batch.
+- Each seat of the calling command's seat map (`orchestration` §2) is one job through its engine. A seat carrying several mandates reports each one's coverage per `orchestration` §2 *Sizing the width*. Pass explicit transport-native `model` and `effort` resolved through `orchestration`, and the seat's `kind` and `mustRead` (*Seat coverage contract*). Its own verify step runs on `args.checker` (`orchestration` §5 *Effort*).
+- **ENGINE RAILS:** **Never drop a mandate, or put mandates together in one seat unless the calling command's seat map does: each mandate has a distinct checklist**, whatever the context pressure or time saved. If one seat cannot hold its full in-scope context, partition into coherent batches with every original file and every mandate accounted for; report coverage for each batch.
 
 ### Seat coverage contract: the caller's side
 
@@ -41,29 +41,9 @@ For a multi-batch review, the orchestrator follows this protocol:
 
 1. **Intelligent grouping:** Group files into batches by related subsystem, consumer paths and the receiving seat's verified context fit. Keep interacting files together where the full context fits; partition again when it does not. Include associated `.tres`/`.tscn` files and submodule sides with their consumer or API-contract review. Every batch retains its applicable mandates, and the complete review accounts for every original file.
 
-2. **Running results file:** Create a temporary results file (e.g., `logs/batch_review_results.json`) with this structure:
-   ```json
-   {
-     "pr": 38,
-     "batches_completed": 0,
-     "batches_total": N,
-     "findings": [],
-     "files_reviewed": [],
-     "files_remaining": []
-   }
-   ```
-   After each batch completes:
-   - Append new findings to the `findings` array
-   - Move reviewed files from `files_remaining` to `files_reviewed`
-   - **Deduplicate:** merge two findings only when both name the same defect (`orchestrator_action_protocol.md` Step 1)
-   - **Cross-reference:** If a new finding references a file already reviewed in a prior batch, note it as a cross-batch finding
-   - Increment `batches_completed` — **MUST use `+= 1` increment, never hardcode a literal** (off-by-one bugs from copy-paste are silent and cumulative)
+2. **One report:** after all batches complete, merge and deduplicate every batch's result per `orchestrator_action_protocol.md` Step 1, note cross-batch findings, and present a single unified report, never per-batch findings.
 
-3. **Between batches:** Read the running results file to inform the next batch's context. Include a summary of prior findings so agents in later batches can avoid redundant reports and catch patterns.
-
-4. **Final consolidation:** After all batches complete, read the full results file, apply the Orchestrator Action Protocol (merge, deduplicate, sort), and present a single unified report to the user. Do NOT present per-batch findings during the review — only the final consolidated report.
-
-5. **Batch-specific context:** Each batch's agents receive ONLY that batch's files, by path and hunk (*Context fit*), plus a summary of prior batch findings (descriptions only, not full code). This keeps context focused.
+3. **Batch-specific context:** Each batch's agents receive ONLY that batch's files, by path and hunk (*Context fit*), plus a summary of prior batch findings (descriptions only, not full code). This keeps context focused.
 
 ### Submodule Review (MANDATORY)
 
@@ -75,7 +55,7 @@ git -C <submodule-path> diff <old-hash>..<new-hash> --name-only  # Files changed
 ```
 
 If the pointer changed:
-1. **Check out the submodule branch that matches the PR** BEFORE building or reviewing — without this, the build will fail with missing API errors that look "pre-existing"
+1. **Check out the PR head's recorded submodule commit** (`git submodule update --init --recursive` in the PR's checkout) BEFORE building or reviewing — without this, the build will fail with missing API errors that look "pre-existing"
 2. **Get the submodule diff**: `git -C <submodule-path> diff <old-hash>..<new-hash>`
 3. **Include submodule files in the batch plan** — treat them as first-class review targets. Group them in a dedicated batch or with their consumers in this project.
 4. **Include the submodule diff in the CONTEXT block** for every batch that references its APIs — agents need to see both sides of an API contract change.
@@ -90,15 +70,7 @@ Before spawning agents, the **caller** (orchestrator) must assemble a `CONTEXT` 
 - Transcript corrections (if found)
 - The Finding Schema from `orchestrator_action_protocol.md` (so agents know the output format)
 
-Additionally, the **caller** must read these shared checklists and inject **targeted sections** into agent prompts:
-- Read `/.claude/commands/checklists/code_quality.md`:
-  - Inject **Compliance (C) + Design (D) + Semantics (S)** sections as `{{CHECKLIST_CDS}}` -- for sa-design-semantics
-  - Inject **Robustness (R) + Performance (P)** sections as `{{CHECKLIST_RP}}` -- for sa-robustness-performance
-  - Inject **Intuitiveness (I)** section as `{{CHECKLIST_I}}` -- for sa-intuitiveness-testability
-  - A panel's lenses each own their sections: the `mandates:` line under a lens heading names them (`lens.py index`).
-- Read `/.claude/commands/checklists/test_quality.md` -> inject as `{{TEST_QUALITY_CHECKLIST}}`
-
-**If either checklist file cannot be read, STOP and report the error.**
+`lens_briefs.py` fills each lens's checklist placeholders from `checklists/code_quality.md` and `checklists/test_quality.md`, so the caller injects none.
 
 Every lens sees only the `code_quality.md` sections its mandate names, never that file's preamble; `{{TEST_QUALITY_CHECKLIST}}` is `test_quality.md` below its frontmatter. Load the Architecture Philosophy skill as the primary compliance reference.
 
@@ -122,7 +94,7 @@ Every lens sees only the `code_quality.md` sections its mandate names, never tha
 
 ## Finding Schema & Reporting Filter
 
-All agents use the finding schema, action tiers, category tags, critical flag, and output format defined in [`orchestrator_action_protocol.md`](orchestrator_action_protocol.md). **Read that file for the full specification.**
+All agents use the finding schema, action tiers, category tags, critical flag, and output format defined in [`orchestrator_action_protocol.md`](orchestrator_action_protocol.md). Read it down to its `## Orchestrator Action Protocol` heading, where the parent's procedure starts, plus Step 4's **owner finding** bullet.
 
 ### Reporting Filter (Agent-Specific)
 
@@ -132,6 +104,6 @@ The filter is [`orchestrator_action_protocol.md`](orchestrator_action_protocol.m
 
 `.claude/guards/review.md` owns the never-fabricate floor (every finding names a `file:line` you actually read). These add the labelling that floor leaves open.
 
-- **Cite or label.** Each finding names the `file:line`, config key, or rule/doc its claim rests on. `critical: true` requires a verified quote, a failing test, or a concrete failure path. A finding whose evidence you could not confirm is a hypothesis: open `rationale` with `hypothesis —`, name what would confirm it.
+- **Cite or label.** Each finding names the `file:line`, config key, or rule/doc its claim rests on. `critical: true` requires a verified quote, a failing test, or a concrete failure path. A finding whose evidence you could not confirm is a hypothesis: say `hypothesis` after the strength tag and name what would confirm it.
 - **Strength tag.** Open every `rationale` with one of `Strong` (the cited evidence demonstrates the failure), `Worth-exploring` (real cost, trigger unconfirmed), `Speculative` (pattern-level suspicion only). An all-`Speculative` report is the lens saying it found nothing — a valid result, not a cue to inflate.
 - **No unfalsifiable reasons.** "cleaner code", "easier to maintain", "more idiomatic", "best practice" do not justify a finding. A `rationale` names the concrete failure mode, the cost it imposes, or the measured effect.

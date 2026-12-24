@@ -15,7 +15,7 @@ Usage:
       --pr-num 116 --branch claude/x --context-path <abs>/context_pr116.md --model <pin> --effort <rung> \
       --must-read <list file> [--must-read-for <key>=<list file>] [--must-read-from <packet.json>] \
       [--tier <tier>] [--model-for <key>=<pin>] [--tier-for <key>=<tier>] [--effort-for <key>=<rung>] \
-      [--sub TRANSCRIPT_CORRECTIONS=<file>] \
+      [--sub DESIGN_LIST=<file>] \
       [--subject-plan meta:<plan.md> | code:<plan.md>]... [--vault ROOT]
   python3 .claude/tools/lens_briefs.py must-read <list file>
 
@@ -377,13 +377,13 @@ def below_frontmatter(text: str) -> str:
 
 
 def lens_facing(preamble: str) -> str:
-    """Drop the `## Agent Spawn Rules` section: it addresses the CALLER (which engine fans the lenses
-    out), and inside a brief it reads as an instruction to dispatch, which a lens holds no tool to do
+    """Drop the `## Agent Spawn Rules` and `## Lens Roster` sections: they address the CALLER (which lenses run
+    and which engine fans them out), and inside a brief it reads as an instruction to dispatch, which a lens holds no tool to do
     (orchestration §0)."""
     out, skip = [], False
     for line in preamble.splitlines(keepends=True):
         if line.startswith("## "):
-            skip = line.startswith("## Agent Spawn Rules")
+            skip = line.startswith(("## Agent Spawn Rules", "## Lens Roster"))
         if not skip:
             out.append(line)
     return "".join(out).rstrip()
@@ -395,7 +395,7 @@ def findings_block(brief_path) -> str:
     return ("# Record each finding as you settle it\n\n"
             "Your structured return is one large JSON object, and a single malformed string fails all of it and "
             "keeps none of your work. As you settle each finding, record it with "
-            f"`python3 .claude/tools/seat_findings.py add {Path(brief_path).resolve().as_posix()} --json '<the finding object>'`, "
+            f"`python3 .claude/tools/seat_findings.py add {shlex.quote(Path(brief_path).resolve().as_posix())} --json '<the finding object>'`, "
             "the same object you will return. Send one finding per call, never several in one command or script: the "
             "shell refuses a command past 8191 characters whole, and every finding in it is lost. "
             "The tool refuses text that is not one object: resend that one finding. "
@@ -814,19 +814,24 @@ def _frozen_subject_reads(paths: list[str], packet: dict, root: Path) -> list[st
 
 def _must_read_for(seat: dict, spec: dict, packet_views: dict, packet: dict | None = None,
                    root: Path | None = None) -> list[str]:
-    """A seat's must-read paths: its own list, the frozen packet's view of its mandates, or the shared subject.
+    """A seat's must-read paths: its own list, else the frozen packet's view of its mandates plus the files its
+    spec names (`seatFiles`). A seat that names none and carries a mandate with no view adds the shared subject.
 
-    A session audit's seat the packet holds no view for reads its §1b files as the packet's frozen diffs
-    (`_frozen_subject_reads`), never the working tree's whole files."""
+    A session audit's seat reads each subject file as the packet's frozen diff (`_frozen_subject_reads`), once,
+    never the working tree's whole file."""
     if isinstance(seat.get("mustRead"), list) and seat["mustRead"]:
         return list(seat["mustRead"])
     mandates = seat.get("mandates") or lens.seat_mandates(seat["key"]) or []
     view = [path for mandate in mandates for path in packet_views.get(mandate, [])]
-    if view:
-        return list(dict.fromkeys(view))
     per_seat = (spec.get("seatFiles") or {}).get(seat["key"])
-    paths = list(per_seat) if per_seat else list(spec.get("subjectFiles") or [])
-    return _frozen_subject_reads(paths, packet, root) if packet and root else paths
+    viewed = bool(mandates) and all(packet_views.get(mandate) for mandate in mandates)
+    paths = list(per_seat or ([] if viewed else spec.get("subjectFiles") or []))
+    if packet and root:
+        paths = _frozen_subject_reads(paths, packet, root)
+    reads = {}
+    for path in view + paths:
+        reads.setdefault(((root or Path()) / path).resolve(), path)
+    return list(reads.values())
 
 
 def _write_list(path: Path, paths: list[str]) -> Path:
@@ -1506,10 +1511,11 @@ class BriefParams:
 
 def overage_refusal(route, refused):
     """The deny for an oversize seat, naming the split route the caller has: `prepare` (route `spec`) takes the
-    seat's `mustRead` list or its `seatFiles[KEY]` list file, and has no `--must-read-for` flag; the brief command
+    seat's `mustRead` list or its `seatFiles[KEY]` path list, and has no `--must-read-for` flag; the brief command
     takes `--must-read-for`."""
     if route == "spec":
-        fix = ("give each named seat a smaller `mustRead` list or its own `seatFiles[KEY]` list file in the spec")
+        fix = ("give each named seat a smaller `mustRead` list in the spec, or a smaller `seatFiles[KEY]` path list "
+               "where the seat reads no frozen packet view, because `seatFiles` adds to a view")
     else:
         fix = "split each named seat's must-read list across seats with --must-read-for KEY=<list file>"
     return ("refused before launch: " + fix + ", or pin a row with a larger window; never truncate a list.\n"

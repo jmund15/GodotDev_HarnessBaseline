@@ -47,9 +47,7 @@ Status taxonomy per skill:
 
 Doc status is binary by design — `complete` doesn't imply *every* Part is `plan-pending`. Per-Part fork state (`arch-pending` / `idea-pending` mixed with `plan-pending`) lives in `roadmap.md`'s State column (§6.3); duplicating it as a status suffix here would create drift across two surfaces.
 
-**Revising a saved doc:** When feedback invalidates a saved section, rewrite in-place in the main body — don't append a "v1.1" footer that leaves the wrong recommendation at the top. Reasoning trail goes in a Revision History footer at the END; bump `status: <phase>-complete-vN.M`. **Tool choice:** use `Edit` when existing sections can be changed without moving unrelated content; use a full rewrite when the document's structure or most of its body must change. Preserve the approved design as one continuous read. See `feedback_doc_revision_in_place.md`.
-
-**Status / revision-history sync:** Bump `status:` frontmatter and Revision History footer in the SAME edit. Frontmatter is source of truth; footer mirrors.
+**Revising a saved doc:** When feedback invalidates a saved section, rewrite in-place in the main body — don't append a "v1.1" footer that leaves the wrong recommendation at the top. What changed and why goes where `obsidian_conventions` §Revising a doc puts it; bump `status: <phase>-complete-vN.M`. **Tool choice:** use `Edit` when existing sections can be changed without moving unrelated content; use a full rewrite when the document's structure or most of its body must change. Preserve the approved design as one continuous read. See `feedback_doc_revision_in_place.md`.
 
 ### §5.1 Spawn-placement convention (when a brainstorm spawns a child)
 

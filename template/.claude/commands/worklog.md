@@ -17,7 +17,7 @@ Argument: `$ARGUMENTS`
 | `show all` | `show` plus the full `## Ledger` listing plus the `## Future Scope` callout contents, each grouped by domain. |
 | `add <free text>` | ADD. `When: future` or distant-horizon intent (`worklog_reference` §Future-scope triggers) routes to Future Scope as an `FSLINE`. |
 | `complete <id-or-search>` | COMPLETE the matched item — its `BLOCK` leaves `Worklog.md`, an `XLINE` lands in `Worklog-Archive.md`. Multiple matches → ask. |
-| `sweep` | Two confirmation-driven passes: completion-sweep, promotion-sweep. |
+| `sweep` | Two passes: completion-sweep, promotion-sweep. |
 | `triage` | Bulk cleanup walk: evaluate per-item readiness and dispositions, walk confirmation-driven, execute inline, rebalance Active and Ledger. Use when the ready list is no longer scannable, items look stale, or selection is blocked by backlog noise. |
 | `unblock <condition>` | Strip `When: after <condition>` from all fuzzy-matching items; show matches before writing. |
 | `promote <title>` | Move a `When: future` item from Future Scope back to Active, reconstructing a full `BLOCK`. |

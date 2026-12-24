@@ -263,13 +263,13 @@ def _call_args(tool_input):
 
 
 def _named_paths(payload):
-    """The artifact paths, as written, a launch call names: a Workflow call's script and jobs file; a fan-out's jobs
-    file."""
+    """The artifact paths, as written, a launch call names: the jobs file of a Workflow call or a fan-out. A launched
+    script is no artifact: its unit is about writing one, so only the write delivers it."""
     tool_input = payload.get("tool_input") or {}
     named = []
     if payload.get("tool_name") == "Workflow":
         args = _call_args(tool_input)
-        named = [tool_input.get("scriptPath"), args.get("jobsFile") or args.get("__jobsFile")]
+        named = [args.get("jobsFile") or args.get("__jobsFile")]
     elif payload.get("tool_name") == "Bash":
         import sidecar_argv
         for _script, args in sidecar_argv.fanout_calls(str(tool_input.get("command") or ""), payload.get("cwd") or None):

@@ -25,15 +25,15 @@ The tool refuses a duplicate, places the item, links a plan doc and patches the 
    - `--where`: file path or scene reference where the work lands; anchor code by type and member, since line numbers drift.
    - `--source`: session name, PR ref, or commit hash that triggered the deferral. Evidence lives in a tracked home (a commit, plan or vault note): a scratch path does not survive.
    - `--when`: phrasing implying a prerequisite or phase gate ("once X is done", "after Y ships", "not until Z") → propose `after <condition>` or `future` and confirm. No timing signal → omit (ready by default). `future`, or Future Scope intent (`worklog_reference` §Future-scope triggers), parks the item outside the mirror.
-   - `--plan-doc`: **required at scope 4.** The doc must exist in `TODO/`. No doc yet → prompt the user to create one, or downgrade to scope 3 if it fits inline.
+   - `--plan-doc`: **required at scope 4.** The doc must exist in `TODO/`. No doc yet → write one that holds the evidence and the open questions, or use scope 3 if they fit inline.
 
-3. **Inferred-values confirmation** (sparse `add` text): `Add to Worklog: <title> — <domain> · <class> · scope <n>?`. `y` accepts; overrides land inline (`y, scope 3` / `y, refactor not feature` / `y, domain spell`). A Future-Scope-bound proposal says "Future Scope" (`Add to Worklog Future Scope: …`), so the user knows the item is excluded from the mirror; `y, active not future` overrides it.
+3. **Inferred values** (sparse `add` text): write the inferred class and scope and name them in the report. A route to Future Scope is proposed first: `Add to Worklog Future Scope: <title> — <domain> · <class> · scope <n>?`, so the user knows the item is excluded from the mirror; `y, active not future` overrides it.
 
 4. **Confirm:** `Added.` — or `Added to Future Scope.`
 
 ### Invocation contexts
 
-An explicit `add` or `user-add` command asks only for missing fields (ADD: class, scope, domain, context; USER-ADD: domain, context). A triage proposal is confirmed once by its caller, so execute the recipe and honor inline overrides (`y, scope 3`, `y, domain spell`, `y, active not user-tasks`). The triage `to-user-tasks` caller skips USER-ADD's de-dup step, because the walker already exposed existing entries.
+An explicit `add` or `user-add` command asks only for a field it cannot infer (domain, context); ADD infers class and scope (`worklog_formats.md`). A triage proposal is confirmed once by its caller, so execute the recipe and honor inline overrides (`y, scope 3`, `y, domain spell`, `y, active not user-tasks`). The triage `to-user-tasks` caller skips USER-ADD's de-dup step, because the walker already exposed existing entries.
 
 ## Operation: USER-ADD
 

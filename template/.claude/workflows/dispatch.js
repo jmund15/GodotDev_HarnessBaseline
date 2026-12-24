@@ -238,11 +238,12 @@ if (A.justification) log('EFFORT-JUSTIFICATION: ' + A.justification)
 // them. A single job has no concurrent peer, so it gets no such restriction. The text is .claude/guards/single_flight.json, which
 // tools/sidecar_fanout.py renders for its children; a Workflow script cannot read files, so this copy
 // is held equal to it by tests/dispatch_spill_root_test.js.
-const concurrencyGuard = (j) => jobs.length > 1 ? [
+// A gate job's named run is its own, so it gets no bar.
+const concurrencyGuard = (j) => jobs.length > 1 && j.kind !== 'gate' ? [
   '',
   '=== ORCHESTRATION GUARD (you are one of several agents running CONCURRENTLY) ===',
   'Do NOT run a single-flight tool: one that allows only one process per machine or per checkout, such as a game engine or a language server. Your delegate rails name this project\'s others; a build, typecheck or test command they do not name is not single-flight, so run your brief\'s own checks with it. Python and Node proofs under .claude/tests/ are not single-flight'
-    + (!hasTool(j, 'Bash') ? '; you have no shell, so cite a proof you rely on by its path and run none.' : !canWrite(j) ? '; you write no file, by a tool or through the shell; run a proof you cite directly.' : '; run the edited unit\'s proof file directly before you return: a one-process run takes no machine slot (rules/harness_tooling.md).')
+    + (!hasTool(j, 'Bash') ? '; you have no shell, so cite a proof you rely on by its path and run none.' : !canWrite(j) ? '; you write no file, by a tool or through the shell, beyond what a run your brief orders writes itself; run a proof you cite directly.' : '; run the edited unit\'s proof file directly before you return: a one-process run takes no machine slot (rules/harness_tooling.md).')
     + ' If your task file mandates a single-flight run, STOP and report that it needs a serialized dispatch.',
 ].join('\n') : ''
 
@@ -365,7 +366,7 @@ const spills = (j) => !!SPILL_DIR && !j.schema && hasTool(j, 'Write')
 // Every public kind but `author` holds Bash and no Edit/Write, so it can still write through the shell:
 // its prompt carries the line, because the tool set cannot keep the promise.
 const shellWriteGuard = (j) => (!canWrite(j) && hasTool(j, 'Bash'))
-  ? '\n=== READ-ONLY: do NOT modify, create, or delete any file, through the shell either. ==='
+  ? '\n=== READ-ONLY: do NOT modify, create, or delete any file, through the shell either, beyond what a run your brief orders writes itself. ==='
   : ''
 
 const spillContract = (j) => spills(j) ? [

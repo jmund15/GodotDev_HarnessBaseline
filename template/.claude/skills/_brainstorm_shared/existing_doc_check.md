@@ -18,7 +18,7 @@
 
 The `architecture_brainstorm` skill's Socratic-and-approaches Step 3 procedure still owns the full abstraction inventory; `exp-prior-art` at §1 time surfaces an obvious owner early enough to reshape the topic. Lens selection and evidence reuse follow [`explore_agents.md`](../../commands/agents/explore_agents.md) §Lens Roster & Trigger Rules. For `/idea_brainstorm`, prior-art records existing ownership without constraining idea generation.
 
-**Dispatch:** `/explore` with `TOPIC` = the brainstorm topic. It reads the budget band, evaluates triggers, and reports UNCOVERED dimensions explicitly — an empty result from a lens that never ran is flagged rather than read as "nothing exists".
+**Dispatch:** `/explore` with `TOPIC` = the brainstorm topic. It evaluates triggers and reports UNCOVERED dimensions explicitly — an empty result from a lens that never ran is flagged rather than read as "nothing exists".
 
 Two asks stay inline, because neither earns a lens:
 
@@ -32,7 +32,7 @@ Resume procedure depends on the doc's `status:` frontmatter, matched after strip
 | Status | Resume action |
 |---|---|
 | `ideation-active` | Resume mid-procedure in `/idea_brainstorm`. Read the doc's existing cluster surveys; pick up at the next cluster or at user-flagged open questions. |
-| `ideation-complete` | Idea bank is settled. User probably wants to convert ideas into architecture — hand off to `/architecture_brainstorm`. |
+| `ideation-complete` | Idea bank is settled: hand off to `/architecture_brainstorm`, unless a `rerun` routing, an `idea-rework` Part or a request for more ideas reopens a cluster in `/idea_brainstorm` (set `status: ideation-active`). |
 | `active-brainstorming` | Resume mid-procedure in `/architecture_brainstorm`. Re-read any open Parts on roadmap.md with `*-pending` / `*-rework` state; treat their Triggers as Socratic seeds. Don't restart from scratch. |
 | `brainstorming-complete` | Doc is approved; check the topic-folder `roadmap.md` for Parts. If `plan-pending` Parts exist, user likely asking for IMPLEMENTATION — redirect to [`/part_drive`](../../commands/part_drive.md), which owns plan production (`flow_and_frontier.md` §7), or the relevant authoring skill. If all Parts are `*-pending` / `*-rework`, the next session is the corresponding brainstorm phase per State (`arch-pending` → `/architecture_brainstorm`; `idea-pending` / `idea-rework` → `/idea_brainstorm`). If the roadmap predates the current skill state, route via §1.2 (stale-roadmap remediation) instead. |
 
@@ -40,7 +40,7 @@ Resume procedure depends on the doc's `status:` frontmatter, matched after strip
 
 ### §1.2 Stale-roadmap remediation
 
-A `brainstorming-complete` doc whose `roadmap.md` predates the current skill state — e.g., `plan-pending` Parts with empty / boilerplate Trigger, `last_revised` older than the calling SKILL's last-modified date, or Part names following an older naming convention — is not safe to resume from directly. Re-run the `architecture_brainstorm` skill's *Author Parts for the roadmap* procedure against the existing design body before any new Parts land.
+A `brainstorming-complete` doc whose `roadmap.md` predates the current skill state — e.g., `plan-pending` Parts with empty / boilerplate Trigger, or Part names following an older naming convention — is not safe to resume from directly. Re-run the `architecture_brainstorm` skill's *Author Parts for the roadmap* procedure against the existing design body before any new Parts land.
 
 **Procedure:**
 

@@ -8,7 +8,7 @@ Call shorthands: `worklog_formats.md`. Mirror rules: `worklog_mirror.md`.
 
 ## Operation: SHOW
 
-**Cheap path (preferred):** `Read .claude/worklog-titles.md` (SessionStart does not inject it) and print Active grouped by domain — `## <category>` headings already group it. The mirror omits Future Scope by design.
+**Cheap path (preferred):** `Read .claude/worklog-titles.md` (SessionStart does not inject it) and print Active grouped by domain — `### <category>` headings already group it. The mirror omits Future Scope by design. End with the count of open items under the mirror's `## Ledger`.
 
 When the ready list is hard to scan or a scheduled triage found stale entries, say which items need readiness review and link `/worklog triage`. Otherwise do not print a capacity alarm.
 
@@ -16,14 +16,14 @@ When the ready list is hard to scan or a scheduled triage found stale entries, s
 
 **Mirror drift-resync.** After that full read, regenerate `.claude/worklog-titles.md` from all open `[ ]` blocks in `## Active` and `## Ledger` per `worklog_mirror.md` and `Write` it. This is the ordinary drift check.
 
-**`show all` form** — also reads Obsidian (the mirror omits Future Scope), then prints after the Active listing:
+**`show ledger` form** — print the mirror's `## Ledger`, grouped by category.
+
+**`show all` form** — also reads Obsidian (the mirror omits Future Scope), then prints after the Active listing the full `## Ledger` listing and:
 ```
 ## Future Scope (parked, excluded from agent-facing mirror)
 ### <Domain>
 - `<class>` · scope `<n>` · <title> (added <date>; <one-line why-deferred>)
 ```
-
-On bare `show`, if a Future Scope item looks relevant to current session work (recent commits touch its area), nudge in one line: "(N items in Future Scope; run `/worklog show all` if you want to review them.)" — no auto-load.
 
 ## Operation: USER-SHOW
 

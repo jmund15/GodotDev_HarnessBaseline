@@ -474,10 +474,19 @@ def main():
         rc, out = run_final()
         check("...and stands while the unpushed range holds another session's commit",
               rc == 0 and "[skipped]" in line_with(out, "commit_push"), detail=out[-500:])
+        # A session with no remote link has no URL: git's commit-msg hook names its commits by its own id.
         write_transcript(tmp, ALL_MANDATORY_LINES, sid=final_sid)
+        git(repo, "push", "-q")
+        Path(repo, "a.txt").write_text("5")
+        git(repo, "commit", "-q", "-am", "own\n\nClaude-Session: " + final_sid)
         rc, out = run_final()
-        check("...and is invalid when the transcript names no trailer of its own (fails closed)",
+        check("...and is invalid when only commits named by the session's own id are unpushed",
               rc == 1 and "[invalid-skip]" in line_with(out, "commit_push"), detail=out[-500:])
+        Path(repo, "a.txt").write_text("6")
+        git(repo, "commit", "-q", "-am", "peer\n\nClaude-Session: " + peer)
+        rc, out = run_final()
+        check("...and stands beside a peer's commit for a session with no remote link",
+              rc == 0 and "[skipped]" in line_with(out, "commit_push"), detail=out[-500:])
         git(repo, "push", "-q")
         done = checker.make_receipt(final_sid, "commit_push", "completed", [str(ev)], 'Synthetic phase proof')
         (receipts_dir / "commit_push.json").write_text(json.dumps(done))

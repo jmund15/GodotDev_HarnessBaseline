@@ -38,7 +38,7 @@ The CombatLog stores results per-frame so HSM conditions can query them:
 // In a TransitionCondition
 public override bool Check(Node agent, IBlackboard bb) {
     var log = bb.Get<CombatLog>(BBDataSig.CombatLog);
-    return log.HasEvent<DamageResult>(r => r.Amount > 10f);
+    return log.HasEvent<DamageResult>(r => r.FinalAmount > 10f);
 }
 ```
 
@@ -118,4 +118,4 @@ return new DamageEffect { Amount = 50 };
 [Export] public float BaseDamage { get; private set; }
 ```
 
-**Modifying combatant state in Apply()** - Effects should calculate, not directly modify. Return results and let the combatant handle it.
+**Returning a result without applying it** - `Apply()` makes the change itself (`DamageEffect` damages health, `HealEffect` heals) and returns a `CombatResult` describing it. The combatant only plays `Visual` and broadcasts the result.

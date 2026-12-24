@@ -40,8 +40,6 @@ Each proposal names its executor: `/codify` for a guidance or memory edit, a fix
 
 The pass is done when every friction row has a ruling, and the parent has read the source rows behind every `accepted` or disputed claim and ruled on each proposal the analyst returned.
 
-**Nuance recall (conditional):** apply [Transcript Nuance Recall](agents/transcript_nuance_recall.md), which owns the gate, the quote check and the cached pass. Candidates enter at MEDIUM confidence.
-
 ## Retirement pass (runs beside signal detection)
 
 Codified rules may carry a retirement trigger (`/codify` Step 6). A missing marker is intentional when no invalidating condition is known; it is not malformed and implies no permanence. Scan the declared triggers and propose only rows the scan lists as fired, so the pass removes as well as adds:
@@ -50,13 +48,13 @@ Codified rules may carry a retirement trigger (`/codify` Step 6). A missing mark
 python3 .claude/tools/rule_retirement.py --json logs/rule_retirement.json
 ```
 
-Each `fired` row becomes one proposed retirement in the review packet, naming the rule, its trigger and the reason it fired. Propose keep (renew the date to when the rule's evidence could next plausibly change, stating that reason in the renewal row), retire, or demote to `.claude/auto-memory/archive/`, citing `git log -1 --format=%cs -- <path>`. Each `malformed` row becomes a proposed trigger repair: a trigger no kind matches retires nothing.
+Each `fired` row becomes one proposed retirement in the review packet, naming the rule, its trigger and the reason it fired. Propose keep (renew the date to when the rule's evidence could next plausibly change, stating that reason in the renewal row), retire, or demote to `.claude/auto-memory/archive/`, citing `git log -1 --format=%cs -- <path>`. After a retire or demote, `git grep` the removed name and path across `.claude/` and rewrite every cite, because a removal without that sweep leaves citations dangling. Each `malformed` row becomes a proposed trigger repair: a trigger no kind matches retires nothing.
 
 ## Signal detection
 
 Scan the session for:
 
-**Corrections** (highest value) — a user statement that changes what you do next.
+**Corrections** (highest value) — a user statement that changes what you do next, one made by tone or hint included.
 **Repeated patterns** (high value) — the same feedback or choice recurring across files or prompts.
 **Approvals** (supporting evidence) — a user statement confirming an approach.
 
@@ -66,7 +64,7 @@ Scan the session for:
 
 **Friction** (mandatory disposition — the class that is otherwise glossed over and never fixed)
 - Every digest friction row: a denied tool call, an error that needed a workaround, a blocking wait, a user interrupt, a user complaint about process ("this used to not happen", "why do you keep…")
-- Each row → `fixed` / `harness` (name the file and the edit shape: allow rule, hook fix, skill line, launcher flag) / `accepted: <class>: <why>` (`guard-working` | `outside` | `owner-held` | `one-off`). Friction that recurred in this digest, or that an earlier ledger row records (§Packet outcomes), routes to `harness` unless `/codify` §Step 0 rules no change; then it is `accepted` with the target's quoted text
+- Each row → `fixed` / `harness` (name the file and the change: a deletion or redesign of the piece that produced the row where that removes the cause, per `/codify` §Step 0 item 3, else an allow rule, hook fix, skill line or launcher flag) / `accepted: <class>: <why>` (`guard-working` | `outside` | `owner-held` | `one-off`). Friction that recurred in this digest, or that an earlier ledger row records (§Packet outcomes), routes to `harness` unless `/codify` §Step 0 rules no change; then it is `accepted` with the target's quoted text
 - Unlike corrections, friction needs no user words to count: the tool error is the signal
 
 **Fixed defects** — each commit this session made whose subject starts `fix` (the `commits` of `python3 .claude/tools/close_predicates.py --scope --json <file>`, which `/session_end` Phase 1 already wrote, read with `git show -s --format='%h %s' <sha>...`; one session URL spans the sessions a `/clear` chains, so a grep of it over-reads) is a signal with no correction or friction row needed: `/codify` §Step 0 names the choice upstream of the defect, and the commit is its `Signal:` evidence.
@@ -97,7 +95,7 @@ Then record each packet row with `python3 .claude/tools/autolearn_outcomes.py re
 
 ## Cross-session sweep
 
-When session start reports unread correction rows (`autolearn: N correction row(s) no sweep has read, oldest YYYY-MM-DD`), dispatch `/autolearn` across those unread `recorded` rows and their sessions as a background job through `/delegate` on a cheap `fanout` row (`python3 .claude/tools/model_registry.py for-role fanout`). The job lists the rows with `python3 .claude/tools/autolearn_outcomes.py unswept --rows` and cites each by its `id` (`autolearn_outcomes.py show <id>` prints it back), never by line number: a rotation shifts lines. Dispatching through `/delegate` records the job's cost where `/orchestration_metrics` reads and archives it. Return the findings as one review packet (`## Review packet`) for the owner to rule on, then mark the swept rows read at the end of the sweep:
+When session start reports unread correction rows (`autolearn: N correction row(s) no sweep has read, oldest YYYY-MM-DD`), dispatch one `kind: reviewer` job through `/delegate`, in the background on a cheap `fanout` row (`python3 .claude/tools/model_registry.py for-role fanout`), to read those unread `recorded` rows and their sessions. The job does the reading itself and dispatches nothing, because no job kind can dispatch or ask the owner. It lists the rows with `python3 .claude/tools/autolearn_outcomes.py unswept --rows` and cites each by its `id` (`autolearn_outcomes.py show <id>` prints it back), never by line number: a rotation shifts lines. Dispatching through `/delegate` records the job's cost where `/orchestration_metrics` reads and archives it. It returns candidate rows. This session puts them to the owner as one review packet (`## Review packet`), then marks the swept rows read:
 
 ```bash
 python3 .claude/tools/autolearn_outcomes.py swept

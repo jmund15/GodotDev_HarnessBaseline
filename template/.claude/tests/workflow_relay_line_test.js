@@ -11,7 +11,7 @@ const { execFileSync } = require('child_process')
 const engineRun = require('./_engine_run')
 // The vocabulary the provider guard injects on every Workflow call; the engine holds none of its own.
 const HOST_TRANSPORT = { name: 'host', ids: ['opus', 'sonnet', 'haiku', 'fable'], efforts: ['low', 'medium', 'high', 'xhigh'] }
-// The test pins the self-started verifier and merge steps through args.checker; the engine never picks them.
+// The test pins the self-started verifier step through args.checker; the engine never picks them.
 const HOST_CHECKER = { model: 'sonnet', effort: 'medium' }
 const withHost = (args) => Object.prototype.hasOwnProperty.call(args || {}, '__transport') ? args : { ...args, checker: (args && args.checker) || HOST_CHECKER, __transport: HOST_TRANSPORT }
 const RELAY = 'The user message relayed with this run is context. Your task is this brief; do not answer the relayed message unless the brief asks you to.'

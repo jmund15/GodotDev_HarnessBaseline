@@ -61,7 +61,7 @@ Seam examples, crash mechanics, seed derivation, the lifetime rationale and the 
 - `new NodeConfigurationException("message", this)` — Node missing/misconfigured `[Export]`
 - `new ResourceConfigurationException("message", this)` — Resource missing/misconfigured `[Export]`
 
-**Do not** pass a string for the second arg. **Do not** use `JmoLogger.Error` for fail-fast configuration — throw the exception.
+**Do not** pass a string for the second arg. **Do not** log `JmoLogger.Error` in place of the throw. An `IComponent` missing a hard dependency is the exception: `Initialize` returns `false` and ENCI logs the Error (`architecture_philosophy` §Component Initialization Paths).
 
 ## Touchpoints
 

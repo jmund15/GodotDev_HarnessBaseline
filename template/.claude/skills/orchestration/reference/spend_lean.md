@@ -16,7 +16,7 @@ Only the owner sets lean, from an owner turn that holds the literal token `--lea
 1. List the claimants in registry order: `python3 .claude/tools/model_registry.py for-role <tier>`. No tool names a head.
 2. Take the cheapest claimant whose cell does the job reliably (§ above), compared within one route: quota on two plans is not one currency, so the ladder's selection line (rule 2) picks among plans. A row listed with `supplementary` standing fills only an added review seat beside a qualified one, never a lone seat or authoring.
 3. A check-scored job takes its computed effort (§5 *Effort*). Other work takes the lowest effort in the row's range that does the job reliably at its depth, a floor the cell states included, and raises effort on §5 *Effort*'s under-resolution evidence.
-4. A pricier pin states its reason per the §Pre-Dispatch Checklist. At launch, the `cheaper claimants:` line names each cheaper claimant with its cost and `±` cell in every spend mode.
+4. A pricier pin needs the reason `dispatch_rows.md` §Which rows a job lists asks for. At launch, the `cheaper claimants:` line names each cheaper claimant with its cost and `±` cell in every spend mode.
 
 ## What lean never does
 

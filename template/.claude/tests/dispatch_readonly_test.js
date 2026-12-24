@@ -11,7 +11,7 @@ const FIXTURE = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'dis
 const SCRIPT = path.join(__dirname, '..', 'workflows', 'dispatch.js')
 const clone = (v) => JSON.parse(JSON.stringify(v))
 
-// The fixture's rows predate the table that gives every public kind but `gate` Bash: a read-only kind holds it now.
+// The fixture's rows predate the table that gives every public kind Bash: a read-only kind holds it now.
 const argsFor = (edit) => {
   const a = clone(FIXTURE)
   for (const row of [a.__toolProfiles['m4-FA'], a.__kindRows.scout, a.__kindRows.reviewer]) row.builtins = [...row.builtins, 'Bash']

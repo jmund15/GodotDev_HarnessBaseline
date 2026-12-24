@@ -76,14 +76,17 @@ def _size(line):
     return len(line.encode("utf-8"))
 
 
-def _chunks(lines, cap):
-    """Greedy runs of consecutive lines, each at most `cap` bytes (a line over the cap sits alone)."""
+def _chunks(lines, cap, head=None):
+    """Greedy runs of consecutive lines, each at most `cap` bytes (a line over the cap sits alone). With `head`, a run
+    that must end is cut before its last line starting with `head`, so the next run opens on a heading."""
     runs, run, used = [], [], 0
     for line in lines:
         width = _size(line)
-        if run and used + width > cap:
-            runs.append(run)
-            run, used = [], 0
+        while run and used + width > cap:
+            cut = max((i for i, kept in enumerate(run) if i and head and kept.startswith(head)), default=len(run))
+            runs.append(run[:cut])
+            run = run[cut:]
+            used = sum(_size(kept) for kept in run)
         run.append(line)
         used += width
     if run:
@@ -130,9 +133,12 @@ def part_of(text, n, parts, cap=HOOK_TEXT_CAP, overflow=None):
     """Part `n` (1-based) of `text` split across `parts` commands: whole lines, at most `cap` UTF-8 bytes.
 
     `overflow(dropped)` returns the note, ending in a newline, that replaces the `dropped` lines which fit no part.
+    The client can show the parts out of order, so a later part opens on a `## ` heading where the text still fits.
     """
     lines = text.splitlines(keepends=True)
-    runs = _chunks(lines, cap)
+    runs = _chunks(lines, cap, head="## ")
+    if len(runs) > parts:
+        runs = _chunks(lines, cap)
     if n < 1 or n > parts:
         return ""
     if len(runs) <= parts:

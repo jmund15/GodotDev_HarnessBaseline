@@ -30,8 +30,8 @@ Derive ONE disposition per `[ ]` item — priority order, first match wins:
 | **do-now** | A small, mechanical next action can be completed and verified in this turn | execute the work this turn, then COMPLETE |
 | **quick-win** | A ready item has a user-confirmed quick-win signal and remains actionable | add `Quick-win: flagged YYYY-MM-DD` sub-bullet; item stays in Active with the user's intent recorded |
 | **delete** | The block is a duplicate or invalid record with no unique work or completion history to retain | remove the `BLOCK` entirely (no archive — git history is the record) |
-| **promote** | The item's readiness or owner changed so it is no longer an Active next action | if `When: after <condition>` applies, move the full `BLOCK` to Ledger retaining that condition; only an explicit `When: future` becomes an `FSLINE`. Do not move dormant-but-ready work for age alone. |
-| **to-user-tasks** | fundamentally user-only addressable: `feature` items whose output is production art (`worklog_reference`'s User-Tasks triggers name the art signals); `design`-class items whose output is user taste / vision, not technical alternatives; items whose `Context:` implies user judgment (playtest tuning, art preferences, lore decisions). High-confidence triggers only — when uncertain, prefer `skip`. | migrate to `User-Tasks.md` via USER-ADD (`worklog_add.md`), then delete the Active block |
+| **park** | The item's readiness or owner changed so it is no longer an Active next action | if `When: after <condition>` applies, move the full `BLOCK` to Ledger retaining that condition; only an explicit `When: future` becomes an `FSLINE`. Do not move dormant-but-ready work for age alone. |
+| **to-user-tasks** | fundamentally user-only addressable: `feature` items whose output is production art (`worklog_reference`'s User-Tasks triggers hold the art litmus); `design`-class items whose output is user taste / vision, not technical alternatives; items whose `Context:` implies user judgment (playtest tuning, art preferences, lore decisions). High-confidence triggers only — when uncertain, prefer `skip`. | migrate to `User-Tasks.md` via USER-ADD (`worklog_add.md`), then delete the Active block |
 | **skip** | default — no strong signal | no-op, item stays as-is |
 
 Present every supported disposition in manageable batches. The user can stop the walk; count unaddressed items separately from reviewed `skip` items. Never hide high-confidence items behind a proposal quota.
@@ -40,7 +40,7 @@ Present every supported disposition in manageable batches. The user can stop the
 
 Header summary first:
 ```
-Triage: <total> items. Proposed: <n> complete, <m> do-now, <k> quick-win, <p> promote, <u> to-user-tasks, <q> delete. Walking now (highest-signal first).
+Triage: <total> items. Proposed: <n> complete, <m> do-now, <k> quick-win, <p> park, <u> to-user-tasks, <q> delete. Walking now (highest-signal first).
 ```
 Then per proposed item:
 ```
@@ -49,7 +49,7 @@ Then per proposed item:
   Recommended: <disposition>
   Why: <one-line rationale citing the trigger>
 
-  Apply? [y]es-recommended  [c]omplete  [d]o-now  [f]lag-quick-win  [p]romote  [u]ser-tasks  [x] delete  [s]kip  [q]uit-triage
+  Apply? [y]es-recommended  [c]omplete  [d]o-now  [f]lag-quick-win  [p]ark  [u]ser-tasks  [x] delete  [s]kip  [q]uit-triage
 ```
 Single-letter response. `y` applies the recommendation; `q` stops the walk (remaining items unaddressed).
 
@@ -72,15 +72,15 @@ The walk pauses while you do the work — never batch do-now items to the end; i
 #### `flag` (quick-win)
 `SR(Worklog.md, search: "  - Context: <verbatim context line>\n", replace: "  - Context: <verbatim context line>\n  - Quick-win: flagged YYYY-MM-DD\n")` — the sub-bullet lands immediately after `Context:`. Item stays in Active; Step 6's mirror rewrite appends the `[quick-win]` suffix to its line. DRIVE's ranking step owns how the flag counts.
 
-#### `promote` (Active → Ledger or Future Scope)
+#### `park` (Active → Ledger or Future Scope)
 
 Use the destination that matches the explicit readiness signal. For `When: after <condition>`, move the entire `BLOCK` from `## Active` to `## Ledger`, preserving its `Context`, `Where`, `Source`, and `When: after` line. Only an explicit `When: future` routes to `## Future Scope` as an `FSLINE` under `## Future Scope > ### Domain`, inside the `> [!example]-` callout (every line there is `> `-prefixed): a missing sub-heading goes before the callout's closing `> ` line, a missing section goes before `## Linked Docs`, and the callout header's `(N items)` count goes up. Do not convert a dormant-but-ready item to Future Scope based on age. Preserve confirmation before any deletion or opaque User-Tasks move.
 
 #### `to-user-tasks` (Active → User-Tasks parallel doc)
 
-For production art, feel-tuning, brainstorms whose output is user taste, cross-doc vision audits. **Monodirectional** unlike `promote`: `User-Tasks.md` is opaque to every future agent pass, so the item leaves Claude's awareness entirely. Confirm a `refactor`/`fix`/`test`/`chore` item a second time before migrating it — migration removes it from every agent pass, and those classes have technical outputs Claude can produce.
+For production art, feel-tuning, brainstorms whose output is user taste, cross-doc vision audits. **Monodirectional** unlike `park`: `User-Tasks.md` is opaque to every future agent pass, so the item leaves Claude's awareness entirely. Confirm a `refactor`/`fix`/`test`/`chore` item a second time before migrating it — migration removes it from every agent pass, and those classes have technical outputs Claude can produce.
 
-Derive the `UTLINE` from the `BLOCK` and run USER-ADD (`worklog_add.md`) with those fields first: title unchanged minus the bold, date = today (re-clocking marks the migration moment, not the original log date), Context condensed to one line that explains the user's action, same domain, skipping USER-ADD's Step 1 de-dup because the walker already showed existing entries. Delete the `BLOCK` from `## Active` (same precise multi-line `SR` as `promote`) only after that write succeeds. If the USER-ADD write failed, keep the Active block, surface the error and offer `[s]kip` or `[p]romote` — better a stuck Active item than a lost migration.
+Derive the `UTLINE` from the `BLOCK` and run USER-ADD (`worklog_add.md`) with those fields first: title unchanged minus the bold, date = today (re-clocking marks the migration moment, not the original log date), Context condensed to one line that explains the user's action, same domain, skipping USER-ADD's Step 1 de-dup because the walker already showed existing entries. Delete the `BLOCK` from `## Active` (same precise multi-line `SR` as `park`) only after that write succeeds. If the USER-ADD write failed, keep the Active block, surface the error and offer `[s]kip` or `[p]ark` — better a stuck Active item than a lost migration.
 
 Frontmatter bump + mirror rewrite happen once in Step 6; the migrated item drops from the mirror.
 

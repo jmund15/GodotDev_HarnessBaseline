@@ -70,7 +70,7 @@ public override void _Ready()
 
 ## Signals vs Events
 
-- **Gameplay Logic:** use **C# native events** (`public event Action`) — faster, type-safe, refactor-friendly. Do NOT use Godot Signals for game logic.
+- **Gameplay Logic:** use **C# native events** (`public event Action`) — faster, type-safe, refactor-friendly. Do NOT use Godot Signals for game logic, except one the framework declares, such as `State.TransitionState` (`hsm_bt_patterns.md` §State Transitions).
 - **UI / Engine Interaction:** use **Godot Signals** (`[Signal]`, `.Connect`) — required for UI Nodes (`Button.Pressed`) and Area3D detections. Connect in `_Ready`, or via Editor if strictly visual.
 - **Cross-Cutting vs Domain Events:** a centralized `EventBus` autoload carries events spanning multiple unrelated systems (UI notifications any subscriber might care about); domain registries (`ActorRegistry`, `ItemRegistry`) carry events scoped to one subsystem. Prefer domain registries; EventBus only for events belonging to no single domain.
 
@@ -78,7 +78,7 @@ public override void _Ready()
 
 - **Numeric Parameters:** when a value could be constant OR attribute-driven (speed, cooldown, duration), export `BaseFloatValueDefinition` rather than a raw `Attribute`, so designers pick `ConstantFloatDefinition` or `AttributeFloatDefinition` per-field without code changes. Resolve via `definition.ResolveFloatValue(statProvider)`.
 - **Configuration:** use `[Export]` for values designers tweak (Speed, Damage, Prefabs).
-- **References:** use `[Export]` for assigning child nodes IF the structure is rigid. *Better:* `GetNode<T>("%UniqueName")` for internal scene wiring, to avoid Inspector rot. Cache per the node-lookup litmus in [Lifecycle & Constructors](#lifecycle--constructors).
+- **References:** find a child node by type with `NodeExts` ([`jmodot_utilities.md`](jmodot_utilities.md) §Node & Scene Querying). Use an `[Export]` slot where type alone cannot pick the node: several share the type, it sits in another subtree, or the designer chooses which one. A Resource that must point at a scene node stores its `%UniqueName`. Cache per the node-lookup litmus in [Lifecycle & Constructors](#lifecycle--constructors).
 - **Data Types:** prefer `Godot.Collections.Array<T>` over `System.Collections.Generic.List<T>` **only** if it must be Inspector-visible; otherwise standard .NET collections. In files needing both usings, alias `using GCol = Godot.Collections;`.
 
 ## `[Tool]` Attribute — Editor-Time Type Registration

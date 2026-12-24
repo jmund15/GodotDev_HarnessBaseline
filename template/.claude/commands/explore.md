@@ -36,7 +36,7 @@ Map each question to the selected lens whose mandate owns it, and write the map 
 
 Invoking `/explore` is this fan-out's authorization (`orchestration` §0). Every lens job is pinned, so `tools/sidecar_fanout.py` places it: each job runs on the plan the ladder's selection line picks, as a native `dispatch.js` agent when that is the session's own plan and as a sidecar otherwise. `prepare` never picks the plan.
 
-**In a drive with a design job to follow,** the fan-out below runs the lenses only: close it with `explore_result.py`, then launch the design job with the dossier path and coverage status once it passes the gate. The session reads, copies and judges none of the dossier between the two.
+**In a drive with a design job to follow,** the fan-out below runs the lenses only: close it with `explore_result.py`; on exit 0 launch the design job with the dossier path and coverage status, and on exit 1 recover the uncovered lens first (Phase 3). The design job's brief carries Phase 3's checks, so the session reads, copies and judges none of the dossier between the two.
 
 One `prepare` call writes the briefs, the context and the fan-out's jobs file and launches it. Write `<run dir>/spec.json`:
 

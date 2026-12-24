@@ -4,11 +4,11 @@ disable-model-invocation: true
 
 # `/session_audit` — conditional seats
 
-Read at `/session_audit` when a conditional seat is admitted: §Frozen inputs and §Harness-Quality Trigger whenever the roster includes `sa-harness-quality` (freeze before §1a's empty-subject exit or any ledger check); §Architecture-Sweep Trigger and §Cross-unit Trigger when their seat is admitted. Entrypoint: [`../session_audit.md`](../session_audit.md).
+Read at `/session_audit` when a conditional seat is admitted: §Frozen inputs and §Harness-Quality Trigger whenever the roster includes `sa-harness-quality`; §Architecture-Sweep Trigger and §Cross-unit Trigger when their seat is admitted. Entrypoint: [`../session_audit.md`](../session_audit.md).
 
 ## Frozen inputs
 
-Before either the empty-subject exit or any ledger check, `prepare` freezes §Harness-Quality Trigger's inputs when the roster includes `sa-harness-quality`: the spec's `sessionAudit` block runs `session_audit_inputs.py freeze` in process before the ledger plan. The block carries `sessionBase`, `baseRef`, `files`, `widen` and `committedOnly`, so no separate freezer call is typed. `widen`, true under `--lens sa-harness-quality`, unions the default outgoing range's doctrine paths into the subject, including prior-session, deleted and rename-source paths. Rebuild the code and harness sets from the frozen list. For widened paths whose dirty hunks the scoping rule excluded, name them in `committedOnly`; keep their committed inputs, not their peer's hunks. Use the packet's committed copies instead of reading those paths' working files. A failed freeze stops the audit.
+When the roster includes `sa-harness-quality`, `prepare` freezes §Harness-Quality Trigger's inputs: the spec's `sessionAudit` block runs `session_audit_inputs.py freeze` in process before the ledger plan. The block carries `sessionBase`, `baseRef`, `files`, `widen` and `committedOnly`, so no separate freezer call is typed. `widen`, true under `--lens sa-harness-quality`, unions the default outgoing range's doctrine paths into the subject, including prior-session, deleted and rename-source paths. Rebuild the code and harness sets from the frozen list. For widened paths whose dirty hunks the scoping rule excluded, name them in `committedOnly`; keep their committed inputs, not their peer's hunks. Use the packet's committed copies instead of reading those paths' working files. A failed freeze stops the audit.
 
 A harness-quality seat reads changed harness text, so it runs while `uncovered` prints a file for it and not otherwise. Keep deleted paths through dispatch and recording; `uncovered` drops absent paths. Never narrow the frozen commit population to commits attributed a final blob.
 
@@ -16,7 +16,7 @@ A harness-quality seat reads changed harness text, so it runs while `uncovered` 
 
 `prepare` fills `{{DOCTRINE_COMMITS}}` with a pointer to `inputs.doctrineCommits`: every outgoing doctrine commit's full SHA, subject and body. The packet's range is `<base-ref>..HEAD` when `--base-ref` is passed (an audit of an already-pushed range passes its base), else `upstream..HEAD`, else `origin/main..HEAD`. An explicit push refspec can owe a different range. It fills `{{HARNESS_HUNKS}}` with one line per packet subject diff: its path and `bytes: <size at session base> → <frozen current size>`; an untracked file's diff is its whole content with `bytes: 0 → N`. Both are pointers because the must-read list below delivers these files; an inlined copy doubles the seat's reading.
 
-Append `inputs.mustRead` to this seat's must-read list. Deleted paths and rename source paths stay in the subject, and their deletion diffs are must-read inputs. Preserve the frozen `head` and `blobs` paths through §Ledger plan and Phase 3; new commits never join this run's input set.
+`prepare` puts the packet's must-read views on this seat's list. Deleted paths and rename source paths stay in the subject, and their deletion diffs are must-read inputs. Preserve the frozen `head` and `blobs` paths through §Ledger plan and Phase 3; new commits never join this run's input set.
 
 ## Architecture-Sweep Trigger
 

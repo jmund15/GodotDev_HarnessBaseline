@@ -71,7 +71,7 @@ def available_transport(folder, transport):
 _WORKSTATION_PROFILE = None
 
 
-def _planted_workstation_profile():
+def planted_workstation_profile():
     """A machine profile that records every plugin root this machine lacks, once per process.
 
     A hook that asks a configured plugin for its state reports a lost check when the root is missing and
@@ -136,6 +136,6 @@ def hook_env(transport="anthropic", **extra):
     if "SC_WORKDIR" not in extra:
         env["SC_WORKDIR"] = planted_mcp_workdir()
     if "WORKSTATION_PROFILE_PATH" not in extra:
-        env["WORKSTATION_PROFILE_PATH"] = _planted_workstation_profile()
+        env["WORKSTATION_PROFILE_PATH"] = planted_workstation_profile()
     env.update(extra)
     return env

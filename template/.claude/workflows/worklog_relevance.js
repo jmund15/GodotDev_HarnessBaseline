@@ -369,7 +369,7 @@ const RELEVANCE_SCHEMA = {
         properties: {
           evidence: EVIDENCE_SCHEMA,
           title: { type: 'string', description: 'worklog item title, copied verbatim' },
-          domain: { type: 'string', description: "the '## <domain>' heading the item sits under" },
+          domain: { type: 'string', description: "the '### <domain>' heading the item sits under" },
           relation: { type: 'string', enum: ['same-scope', 'provides-context', 'adjacent'] },
           why: { type: 'string', description: 'one or two sentences naming the shared surface (file, type, .tres, design decision)' },
           recommendation: { type: 'string', enum: ['fold-in', 'read-first', 'note-only'] },

@@ -28,7 +28,7 @@ Two distinct layers:
 
 ### Equilibrium Formula (Forces)
 
-When a constant force opposes friction:
+When a drag force `(sourceVel - velocity) × ratio` (`VelocityDragForceArea`) opposes friction proportional to velocity (`ProportionalMovementStrategy2D`):
 ```
 V_equilibrium = sourceVel × ratio / (friction + ratio)
 ```

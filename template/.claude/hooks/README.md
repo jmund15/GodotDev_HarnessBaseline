@@ -22,8 +22,8 @@ command CLIs; each of those files documents itself in its docstring.
    `_job_prompt.py` (a job's own dispatch prompt: amend_delivery's key line and the declared `runs` a
    delegate's ledger row is admitted on) and
    `_file_lock.py` (the open-handle lock behind `_hook_state` and orchestration metrics).
-3. **Command CLIs** — invoked by slash commands, not events. The pure layer ships none; the higher
-   layers name theirs from the command that runs them.
+3. **Command CLIs** — invoked by slash commands, not events. Each is named by the command that runs it,
+   such as `overnight_ask_guard.py --arm` by `/overnight` (the same file is also an event hook).
 
 Output-channel rules: `instruction_quality` skill §13 — model-visible advisory output on
 Pre/PostToolUse is `hookSpecificOutput.additionalContext` JSON ONLY; stderr is exit-2-only.

@@ -32,7 +32,6 @@ The PreCompact hook's summaries stop at the last compaction and omit every later
 
 1. Find `logs/transcript_backups/transcript_<first 8 of the session ID>_*.summary.json`
 2. Read the LATEST one and check its `files_modified` field (sorted list of file paths edited before compaction). Summaries are cumulative — each later summary is a superset of all earlier ones.
-3. **If `files_modified` is absent** (older summary format, schema <1.1): fall back to `todo_final_state` and `last_user_request` for clues, plus git history.
 
 **Narrative summaries are NOT file lists:** The "Summary:" block injected into conversation after compaction is a narrative for context resumption, NOT an authoritative file list. Only `.summary.json` `files_modified` fields are machine-generated and authoritative — they capture every Edit/Write tool call from the pre-compaction window.
 

@@ -109,7 +109,7 @@ first" over an unmodified test file describes a scratch suite: nothing tracked w
 every later audit reads the claim as coverage. Name the file and confirm it is tracked and changed in the
 same commit. Promote the scratch case, or drop the claim.
 
-A harness commit in a session runs no proof, reports none and demands none: the session runs only the edited unit's own test file, and the main check proves the landed range.
+A harness commit in a session needs no proof gate and no proof report: the session runs only the edited unit's own test file, and the main check proves the landed range.
 A land push (`/commit_push` step 6) needs no local proof run (`reference/rules/harness_land_and_close.md` §Land and main check). Where no main check is declared, before a push run `python3 .claude/scripts/harness_tests.py --range <upstream>..HEAD`: it runs the proofs bound to the paths the range changes, in the working checkout, and a nonzero exit blocks the push, not local commits.
 
 No hook checks proof presence at commit. An authored `hooks/` `.py` needs a git-TRACKED proof the runner binds to it (`_proof_runner/catalog.py` `named_for`: `tests/test_<name>*`, `tests/<name>_test*` or `tests/<name>_<suffix>_test.*`), since a hook is a guard; underscore helpers, deletions and comment or docstring-only edits are exempt. This block and the must-allow set below hold under `reference/mechanism_litmus.md`. A tool gets a proof when it holds logic a wrong edit breaks silently (a branch it decides on, a parser, a reducer); the author judges that, and no guard asks for a proof file per tool.
@@ -163,7 +163,9 @@ it to a simpler fact it observes, or remove it, never add parsing (`reference/me
 *A fix re-asks the litmus*). That fact is never a reason, class or quote field the agent fills in, an
 owner quote included (`instruction_quality` §3); a deny that protects another session's process or
 work serves its purpose. Otherwise report the step as blocked and continue the task;
-`/autolearn` friction dispositioning fixes the guard. A denial that serves its purpose stands.
+`/autolearn` friction dispositioning fixes the guard. A delegate never makes that fix to unblock itself: it reports the
+guard defect under couldNotSatisfy and its dispatcher fixes it (`guards/common.md`), because the guard binds
+every open session and sits outside the brief. A denial that serves its purpose stands.
 Evidence: `feedback-guard-denial-of-justified-work-fix-the-guard`.
 
 **A new guard starts advisory unless it guards the floor.** A process guard lands advisory

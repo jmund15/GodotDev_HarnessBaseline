@@ -64,7 +64,7 @@ This is the opposite of merge semantics. After any `checkout --ours/--theirs`, v
 | Confidence | Action | Example |
 |---|---|---|
 | **Safe to auto-resolve** | Resolve and continue | Additive-only changes to different sections of the same file |
-| **Resolvable with care** | Resolve per §5, verify with build + tests | `.tres` `ext_resource` conflicts, `.csproj` package additions |
+| **Resolvable with care** | Resolve per §5, verify with build + tests | `.csproj` package additions |
 | **Stop** | Halt per §6 — do not guess | Logic disagreements, behavioral changes, ambiguous design intent |
 
 > **Default posture: conservative.** If you are not confident the resolution preserves correctness, STOP and present the conflict with both versions and your recommendation. **If ever unsure which side to take, stop and ask — never guess.**
@@ -132,15 +132,9 @@ These files are written by multiple worktree sessions and frequently conflict.
 | File | Resolution |
 |------|-----------|
 | `commands/*.md`, `skills/*/SKILL.md`, `hooks/*.py`, `scripts/*.sh` | Merge by intent (`merge_conflicts` step 1) |
-| `settings.json` | Merge both sides' additions. An entry the merge base had (`git show :1:<path>`) and one side dropped was removed, so it stays removed; an entry the base lacked is an addition. |
+| `settings.json` and its sources | `settings.json` is composed: merge `settings.base.json`, `settings.<layer>.json` and `settings.project.json`, then run `python3 .claude/tools/baseline_sync.py compose`. Keep both sides' additions. An entry the merge base had (`git show :1:<path>`) and one side dropped was removed, so it stays removed; an entry the base lacked is an addition. |
 
-**Session artifacts** — safe to discard the branch version:
-
-| File | Resolution | Rationale |
-|------|-----------|-----------|
-| `plans/*.md` | Keep both (unique filenames, no conflicts expected) | Historical artifacts |
-| `settings.local.json` | Take current main version (local-only, not shared) | Per-machine config |
-| `hooks/__pycache__/` | Delete and regenerate | Build artifacts |
+**Plans** (`plans/*.md`): keep both; filenames are unique.
 
 ## 6. Stop conditions
 

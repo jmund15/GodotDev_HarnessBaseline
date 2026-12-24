@@ -20,7 +20,7 @@ REQUIRED = {
     "one-line command description": r"^---\n(?:[^\n]+\n)*description: [^\n]+\n(?:[^\n]+\n)*---$",
     "inline task form": r"(?:/delegate )?<task>`? creates one `single` job",
     "job-file form": r"(?:/delegate )?--jobs <path>`? reads",
-    "route and job kind stay separate": r"route[\s\S]+single\|parallel\|chain\|review[\s\S]+kind[\s\S]+scout\|reviewer\|author\|judge",
+    "the job kinds are listed": r"`kind` is one of `scout\|reviewer\|author\|judge",
     "native hand-off": r"[Aa] job placed on the session's own plan runs as a native `Workflow` agent through `dispatch\.js`",
     "printed call is issued": r"issue the printed `Workflow` call",
     "sidecar-only fields keep a job a sidecar": r"`workdir` naming a checkout other than the repo root\) keeps? a job a sidecar",

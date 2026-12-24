@@ -97,6 +97,6 @@ For generative/distributional domains (procgen, spawning, loot, crafting outcome
 
 ## Retention & Curation Policy
 
-Keep all *building-block behavior* tests; manage execution time with filtering. Curation is an obligation: **a change touching a suite retires that suite's redundant, documentation-only, or duplicate-double coverage in the same change.**
+Keep *building-block behavior* tests unless a cheaper test catches the same failure; a slow suite is fixed in its tests (`rules/test_authoring.md` #16). Curation is an obligation: **a change touching a suite retires that suite's redundant, documentation-only, or duplicate-double coverage in the same change.**
 
 **Delete when:** feature removed; redundant with block-level coverage; checks implementation details, not behavior; documentation-only (litmus above); the suite is a per-entity/per-instance duplicate of a roster suite (§Test Subject Selection). Suite growth is not free — every test is maintenance surface and refactor drag.

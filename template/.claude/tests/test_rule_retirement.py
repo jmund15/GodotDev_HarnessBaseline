@@ -202,6 +202,7 @@ def review_due_cases():
         write(os.path.join(base, "rules", "expired_rule.md"),
               "---\npaths:\n  - \"**/*.cs\"\n---\n\nRule.\n\n" + expired)
         write(os.path.join(base, "rules", "sub", "nested_rule.md"), "Rule.\n\n" + expired)
+        write(os.path.join(base, "CLAUDE.core.md"), "Rule.\n\n" + expired)
         write(os.path.join(base, "rules", "tool_rule.md"), "Rule.\n\n<!-- retire-when: tool:Nope absent -->\n")
         write(os.path.join(base, "auto-memory", "expired_hot.md"),
               "---\nname: hot\ndescription: d\nretire_when:\n  - review-by: 2020-01-01\n---\n\nBody.\n")
@@ -211,8 +212,8 @@ def review_due_cases():
         write(os.path.join(base, "commands", "expired_command.md"), "Do it.\n\n" + expired)
         rows = review_due(base, "2026-09-15")
         got = names(rows)
-        check("CLAUDE.md, rules/** and top-level memory expired rows only",
-              got == ["expired_hot.md", "expired_rule.md", "nested_rule.md"], str(got))
+        check("CLAUDE*.md, rules/** and top-level memory expired rows only",
+              got == ["CLAUDE.core.md", "expired_hot.md", "expired_rule.md", "nested_rule.md"], str(got))
         check("each row carries its path and review-by trigger",
               all(row.get("path") and str(row.get("trigger", "")).startswith("review-by") for row in rows), str(rows))
         check("nothing is due before the dates", review_due(base, "2019-01-01") == [])

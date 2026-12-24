@@ -30,7 +30,7 @@ With a range, `--files` or `--files-from`, the subject is the list that argument
 Excluded from audit (not modified this session): [list of files]
 ```
 
-Whenever the roster includes `sa-harness-quality`, read [`session_audit_seats.md`](reference/session_audit_seats.md) §Frozen inputs and freeze them before either the empty-subject exit or any ledger check.
+Whenever the roster includes `sa-harness-quality`, read [`session_audit_seats.md`](reference/session_audit_seats.md) §Frozen inputs; `prepare` (§Ledger plan) freezes them.
 
 If both sets are empty and no harness seat is admitted, report "No changes to audit" and exit. Otherwise write the subject to `.claude/scratch/session_audit_<sid8>_subject.txt`, one repo-relative path per line, unless `--files-from` names it, and run `python3 .claude/tools/review_ledger.py uncovered --files-from <that file> --mandates candidate,<each admitted lens name>` (a lens name expands to its mandates) and audit only the files it prints, plus the harness subject retained above (`--ignore-ledger` audits them all); a `--lens` run passes `--mandates <the named lenses' mandates>` in place of `candidate`. When it prints nothing and no harness seat is admitted, report "All session files covered by the review ledger" and exit, so `/session_end` records skipped-with-basis. A printed pair's optional third field, `after:<blob>`, marks that a row covered the file at that earlier blob. Such a pair is a later round (`orchestration` §2 *Later rounds*), sized from the change between that blob (`git cat-file -p <blob>`) and the current file, and `orchestration` reference `later_rounds.md` decides when a rewritten core design takes the full panel again.
 
@@ -93,7 +93,7 @@ Add `sa-architecture-sweep` to the fan-out when `execution_depth.md` §Mandate a
 
 ### Harness-Quality Trigger (conditional 5th agent)
 
-Add `sa-harness-quality` when `execution_depth.md` §Mandate admission admits it. Use §1a's frozen packet, and read [`session_audit_seats.md`](reference/session_audit_seats.md) §Harness-Quality Trigger to fill `{{DOCTRINE_COMMITS}}` and `{{HARNESS_HUNKS}}` and to append `inputs.mustRead` to the seat's must-read list.
+Add `sa-harness-quality` when `execution_depth.md` §Mandate admission admits it. `prepare` fills its placeholders and must-read list; [`session_audit_seats.md`](reference/session_audit_seats.md) §Harness-Quality Trigger says what the packet holds.
 
 ### Cross-unit Trigger (conditional 6th agent)
 
@@ -101,7 +101,7 @@ Add `sa-cross-unit` when `execution_depth.md` §Mandate admission admits it; `/s
 
 ### Shared Context Block
 
-Before `prepare`, write `.claude/scratch/session_audit_<sid8>_context.md` (the seat file lists from §1b, the architecture rules, touched-domain memory gotchas and, under `/session_end`, the Phase 0 digest's prompt pages) and one scratch file per placeholder an admitted lens fills: its checklist sections, or `none`, and `SHORT_PLAN`'s plan path or `none`. [`session_audit_run.md`](reference/session_audit_run.md) §Shared context block lists the contents and maps each checklist section to its placeholder.
+Before `prepare`, write `.claude/scratch/session_audit_<sid8>_context.md` (the seat file lists from §1b, the architecture rules, touched-domain memory gotchas and, under `/session_end`, the Phase 0 digest's prompt pages) and one file for each of `SHORT_PLAN` (the plan path, or `none`), `DESIGN_LIST` and `UNIT_LIST` whose seat is admitted. `prepare` fills the checklists itself. [`session_audit_run.md`](reference/session_audit_run.md) §Shared context block lists the contents.
 
 **Ledger plan.** `prepare` composes the ledger plan, the harness freeze, each seat's must-read list and the fold snapshot. Write `<run dir>/spec.json`:
 
@@ -116,6 +116,7 @@ Before `prepare`, write `.claude/scratch/session_audit_<sid8>_context.md` (the s
   "efforts": {"panel": "<rung>"},
   "fold": {"tier": "<fold tier>", "model": "<row>", "effort": "<rung>"},
   "subjectFiles": ["<subject files>"],
+  "subs": ["SHORT_PLAN=<file>", "DESIGN_LIST=<file>", "UNIT_LIST=<file>"],
   "task": "<task id>",
   "sessionAudit": {"sessionBase": "<session base>", "baseRef": "<base>", "files": ["<subject files>"], "session": "<sid>", "widen": false, "committedOnly": []}
 }
@@ -127,7 +128,7 @@ python3 .claude/tools/lens_briefs.py prepare --spec <run dir>/spec.json --out <r
 
 `prepare` launches the panel and waits for it, so run it with `run_in_background` and `timeout` 7200000 (`reference/sidecar_dispatch.md` owns the recipe). Issue the `NATIVE` Workflow call it prints for the seats on this session's plan; the `--review-close` call it prints consolidates every seat once they have all ended.
 
-`prepare` briefs only the mandates the ledger returns (add `"ignoreLedger": true` inside `ledger` for an owner-named scope). Each seat's must-read list is the diff of its §1b files (`git diff <base>..HEAD` plus the uncommitted `git diff`) and each new file whole; `sa-cross-unit`'s is its units' diffs. Write one list file per seat and name it in the spec's `seatFiles` (`agents/review_agents.md` *Seat coverage contract*); a placeholder the checklists do not fill (`TRANSCRIPT_CORRECTIONS`) rides in `subs` as `<NAME>=<file>`. Each seat takes its lenses' `seat_tier`; a written tier cannot override it. For §1a's admitted harness seat, `sessionAudit` runs `session_audit_inputs.py freeze` and fills that seat's must-read list from its mandate views. The frozen `head` and `blobs` paths ride unchanged into the ledger flags `prepare` passes, never inferred from current HEAD or replaced with an inline substitute audit row. Never hand-build `<run dir>/roster.json`; `prepare` writes it. Consume the result per [protocol Step 1.5](agents/orchestrator_action_protocol.md), each subject's fold per [Step 4 *Fold subject*](agents/orchestrator_action_protocol.md#fold-subject).
+`prepare` briefs only the mandates the ledger returns (add `"ignoreLedger": true` inside `ledger` for an owner-named scope). Each seat's must-read list is the diff of its §1b files (`git diff <base>..HEAD` plus the uncommitted `git diff`) and each new file whole; `sa-cross-unit`'s is its units' diffs. Name each seat's paths as a JSON list in the spec's `seatFiles`, under its seat key (`agents/review_agents.md` *Seat coverage contract*). Each `subs` entry is `<NAME>=<file>`; keep only the admitted seats' entries. Each seat takes its lenses' `seat_tier`; a written tier cannot override it. For §1a's admitted harness seat, `sessionAudit` runs `session_audit_inputs.py freeze` and fills that seat's must-read list from its mandate views. That seat's `seatFiles` add to the views, so name there only what they lack (the owner's prompts, a patch), because a §1b file named there brings back a diff the ledger already covers. The frozen `head` and `blobs` paths ride unchanged into the ledger flags `prepare` passes, never inferred from current HEAD or replaced with an inline substitute audit row. Never hand-build `<run dir>/roster.json`; `prepare` writes it. Consume the result per [protocol Step 1.5](agents/orchestrator_action_protocol.md), each subject's fold per [Step 4 *Fold subject*](agents/orchestrator_action_protocol.md#fold-subject).
 
 ---
 

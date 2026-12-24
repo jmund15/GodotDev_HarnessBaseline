@@ -16,4 +16,4 @@ A job on an Anthropic row that will wait more than about an hour in total on lon
 
 ## A larger window
 
-`-M` raises the window only up to the login's compaction cap; `reference/model_ladder_evidence.md` *Compaction* owns the cap and the remedies for a subject past its point.
+`-M` only resumes (`-r`) a run already past its default window, never a fresh job, because it holds the max window for the whole run. It raises the window only up to the login's compaction cap; `reference/model_ladder_evidence.md` *Compaction* owns the cap and the remedies for a subject past its point.

@@ -53,7 +53,7 @@ All cross-doc references **MUST** be wikilinks — never plain text, bold, or in
 - A single Part / claim that spans 2+ design-doc sections needs 2+ wikilinks joined by ` + ` — fabricating `#A and B` joined anchors never resolves.
 
 ## File Moves and Renames
-Obsidian auto-link-update ONLY triggers through Obsidian's UI (drag-drop, right-click → Move/Rename). Programmatic moves (Bash `mv`, native `Write`) do NOT update wikilinks. For reorganization, create folders via Bash but have the user move/rename via Obsidian UI.
+Move or rename the file yourself and fix its links in the same pass, because only a move made in Obsidian's own UI updates wikilinks and a dead link fails silently. Search the vault for every link to the old path or name, with an alias or heading anchor too, and point each at the new place. Then fix the relative links inside the moved file, and search again for the old path. A bare `[[name]]` survives a folder move unless another note has that name. Ask before moving a page the user already has, unless their request or the running command covers the move, because they know where to find it today.
 
 ## One document, one mode
 Two questions pick it: does the content inform **action** (doing) or **understanding** (thinking), and does it serve **learning** or **work**?

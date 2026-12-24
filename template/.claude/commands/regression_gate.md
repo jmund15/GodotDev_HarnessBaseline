@@ -41,7 +41,7 @@ It streams the stage lines and the finished-batch transitions with no repeat, th
 
 `pwsh -NoProfile -File .claude/scripts/regression_gate.ps1 -Help` prints every flag and every verdict row (meaning and next step). Flag detail beyond `-Help`: [`regression_gate_reference.md`](reference/regression_gate_reference.md) §Flags.
 
-**The gate has no width knob.** `-Smoke`, `-SmokeImport`, `-Targeted` and `-SkipStatic` are deleted; the guard denies a stale invocation and names the replacement. Narrow runs use `run_test_suite.ps1 -Filter "<raw>"` or `verify.ps1 -Scope <domains>` under `change_control` §Gate cadence. These are different scripts under different verbs, so a narrow result cannot be mistaken for a gate verdict.
+**The gate has no width knob.** Narrow runs use `run_test_suite.ps1 -Filter "<raw>"` or `verify.ps1 -Scope <domains>` under `change_control` §Gate cadence. These are different scripts under different verbs, so a narrow result cannot be mistaken for a gate verdict.
 
 **`DOCS`** ends the gate `FAIL` on XML-doc defects; `verify.ps1` does too. `.claude/scripts/doc_defects.py` owns the codes and exclusions and reads them from the diagnostics file the compile wrote, so a build that compiled nothing still answers. The suites still run, so the verdict covers the tests too; each defect prints as `FAILED_TEST=DocComment:<file>:<code>`. The scope is the whole compiled project, not a changed-file filter. `DOCS=UNREAD` ends the gate `BLOCKED`: the root csproj must name that file in `ErrorLog` and list it in `CustomAdditionalCompileOutputs`. CS1587 on an `[Export]` is a silently-missing Inspector tooltip, not cosmetic. On demand: `.claude/scripts/doc_warning_check.sh`. Doctrine: `rules/csharp_patterns.md` §Core Conventions.
 

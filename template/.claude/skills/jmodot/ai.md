@@ -124,7 +124,7 @@ MoveAction
 
 ### Key Concepts
 
-- **Goal families**: `MovementGoal3D` → `TargetedMovementGoal3D` (typed target) → `SteeredGoal3D` (weighted scoring). Built-ins: `OrbitGoal3D`, `ApproachGoal3D`, `HoldRangeGoal3D`, `RetreatGoal3D`, `FleeGoal3D`.
+- **Goal families**: `MovementGoal3D` → `TargetedMovementGoal3D` (typed target) → `SteeredGoal3D` (weighted scoring). Built-ins: `OrbitGoal3D`, `ApproachGoal3D`, `NavApproachGoal3D`, `HoldRangeGoal3D`, `RetreatGoal3D`, `FleeGoal3D`, `WaypointGoal3D`, `IdleGoal3D`.
 - **Typed targets** (`Jmodot/Implementation/AI/Navigation/Targets/`): `TrackedTarget3D` follows a BB memory key (default `PrimaryTargetMemory`); `CategoryTarget3D` picks by category through a `TargetPolicy3D` (`NearestMemberPolicy3D`, `AllMembersPolicy3D`). An empty `Target` slot follows `PrimaryTargetMemory`.
 - **Adapter-keyed runtime**: the action wraps the goal in a `GoalSteeringTerm` and resolves it through `AISteeringProcessor3D.GetOrCreateRuntime(adapter)`, so per-actor goal state never lives on the shared `Resource`.
 

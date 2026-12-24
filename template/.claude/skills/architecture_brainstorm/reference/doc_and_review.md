@@ -70,14 +70,14 @@ Self-review always runs. Complete §*Step 7 — self-review checklist*: placehol
 
 ## Step 8 — procedure
 
-After the doc is saved and the user has approved both doc and Parts list, invoke `/update_roadmap` with the saved design doc path (identifies the owning topic folder), the Step 5 Parts list mapped per §6.3, and any Step 1 spawn-placement decision (same-folder / child-subfolder / sibling-folder) for the `Spawned sub-brainstorms` section.
+After the doc is saved, the Step 7 user review gate has passed and the user has approved the Parts list, invoke `/update_roadmap` with the saved design doc path (identifies the owning topic folder), the Step 5 Parts list mapped per §6.3, and any Step 1 spawn-placement decision (same-folder / child-subfolder / sibling-folder) for the `Spawned sub-brainstorms` section.
 
 **Multi-roadmap case (`child-subfolder` spawn decomposing an existing parent Part)** — invoke `/update_roadmap` **TWICE in sequence**, once per roadmap edited (parent, then child). In a standalone human-in-loop brainstorm, obtain approval for each proposed publishing batch. In an already-approved `/design_drive`, present both diffs and apply parent then child without a new approval unless reconciliation adds design content beyond the answered taste batch.
 
 | Invocation | Target roadmap | What it does |
 |---|---|---|
 | **1 — Parent** | `<parent-folder>/roadmap.md` | Transition parent Part to `submap-pending` with Trigger=`"Decomposed into <child-folder>/roadmap.md (N child Parts)."` per roadmap_triggers_mvp.md §6.10. Add `Spawned sub-brainstorms` entry pointing to the child roadmap. Append revision log entry. |
-| **2 — Child** | `<parent-folder>/<child-slug>/roadmap.md` (NEW file) | Create child sub-roadmap from roadmap_schema.md §6.1 schema with `parent-roadmap: ../<parent-folder>/roadmap.md`, `scope-level` inherited from parent, fresh `created: <today>` / `last_revised: <today>`. Populate Parts table from this brainstorm's [Author Parts for the roadmap](part_authoring.md#author-parts-for-the-roadmap) output. Cross-roadmap deps preserved with `(parent) <Part>` prefix or `[[../<parent>/roadmap#Part]]` wikilink. If parent dependencies make the child roadmap's boundaries hard to scan from its Parts table alone, also author `## Cross-roadmap dependencies` (§6.12). |
+| **2 — Child** | `<parent-folder>/<child-slug>/roadmap.md` (NEW file) | Create child sub-roadmap from roadmap_schema.md §6.1 schema with `parent-roadmap: ../<parent-folder>/roadmap.md`, `scope-level` inherited from parent, fresh `created: <today>` / `last_revised: <today>`. Populate Parts table from this brainstorm's [Author Parts for the roadmap](part_authoring.md#author-parts-for-the-roadmap) output. Cross-roadmap deps use the `(parent) <Part Name>` shape (roadmap_schema.md §6.8). If parent dependencies make the child roadmap's boundaries hard to scan from its Parts table alone, also author `## Cross-roadmap dependencies` (§6.12). |
 
 Invocation 2 is the only authoring path for the child sub-roadmap.
 
@@ -89,7 +89,7 @@ If `/update_roadmap` reports no parent `roadmap.md`, it proposes creating one �
 
 ## Plan-production handoff requirement
 
-When a `plan-pending` Part enters plan production, first enumerate every file to be modified. If the list cannot be bounded ("...and possibly some others"), stop drafting: *"Part scope is unbounded — split or kick back to arch brainstorm with the discovered cross-cutting."* This backs criterion 1 (files-nameable) of the *Part-readiness gate* ([`part_authoring.md`](part_authoring.md)), which can drift between brainstorm and plan time. [`/part_drive`](../../../commands/part_drive.md) runs it in its Brief.
+When a `plan-pending` Part enters plan production, first enumerate every file to be modified. If the list cannot be bounded ("...and possibly some others"), stop drafting: *"Part scope is unbounded — split or kick back to arch brainstorm with the discovered cross-cutting."* This backs criterion 1 (files-nameable) of the *Part-readiness gate* ([`part_authoring.md`](part_authoring.md)), which can drift between brainstorm and plan time. [`/part_drive`](../../../commands/part_drive.md) halts on an unbounded list (`drive_spine.md` §Halts H2).
 
 | Hard-stopped Part | Move |
 |---|---|

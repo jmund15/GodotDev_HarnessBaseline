@@ -46,6 +46,26 @@ def case_index_lists_planted_entry(root):
     assert "#1 Planted entry — a planted trigger" in done.stdout, done.stdout
 
 
+def case_next_id_leaves_a_retired_gap_empty(root):
+    catalog = root / ".claude" / "reference" / "known_failure_modes_entries.md"
+    catalog.write_text(CATALOG + "\n### 4. Later entry\n**Catches you when**: a later trigger.\n", encoding="utf-8")
+    done = run(root, "next-id")
+    assert done.returncode == 0 and done.stdout.strip() == "5", done.stdout + done.stderr
+
+
+def case_a_retired_entry_keeps_its_number_and_leaves_every_reader(root):
+    catalog = root / ".claude" / "reference" / "known_failure_modes_entries.md"
+    catalog.write_text(CATALOG + "\n### 2. (retired) Newest entry\n", encoding="utf-8")
+    done = run(root, "next-id")
+    assert done.stdout.strip() == "3", "a retired number was handed out again: " + done.stdout + done.stderr
+    assert "Newest entry" not in run(root, "index").stdout
+    asked = run(root, "get", "1", "2").stdout
+    assert "Planted body line." in asked and "retired" in asked and "Newest entry" not in asked, asked
+    snap = root / ".claude" / "scratch" / "run" / "kfm"
+    assert run(root, "materialize", "--out", str(snap)).returncode == 0
+    assert "Newest entry" not in (snap / "index.md").read_text(encoding="utf-8")
+
+
 def case_get_without_ids_exits_nonzero(root):
     done = run(root, "get")
     assert done.returncode != 0, "get with no ids must fail"
@@ -78,7 +98,9 @@ def case_empty_seed_catalog_snapshot_is_current(root):
 
 
 def main():
-    cases = [case_index_lists_planted_entry, case_get_without_ids_exits_nonzero,
+    cases = [case_index_lists_planted_entry, case_next_id_leaves_a_retired_gap_empty,
+             case_a_retired_entry_keeps_its_number_and_leaves_every_reader,
+             case_get_without_ids_exits_nonzero,
              case_current_snapshot_passes_and_edited_catalog_is_refused,
              case_empty_seed_catalog_snapshot_is_current]
     failures = []

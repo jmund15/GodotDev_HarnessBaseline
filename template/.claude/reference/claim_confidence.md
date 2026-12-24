@@ -4,7 +4,7 @@ Doctrine for any claim about behavior **inside this repo**. The sibling axis is 
 grades *source authority* on claims about behavior outside it — engine, library, spec. Different axis:
 that one asks *who says so*, this one asks *how far you are from having seen it*.
 
-Loaded by reference, not by path. `guards/common.md` and `guards/review.md` cite it; neither carries a copy.
+Loaded by reference, not by path. `guards/common.md` carries its short form, so change both together; `guards/review.md` cites it.
 
 ## The ladder
 

@@ -15,13 +15,14 @@ gated: every other phase (autolearn, the dispatch record, the worklog sweep) run
 The file-set predicates read the same scope.
 
 A session's commits are, in order: (1) every commit on any ref whose message carries the session's own
-`Claude-Session:` trailer line (the transcript's `remote_session_change` attachment) and whose committer date
-lies inside the transcript's timestamps, open-ended for the live session, since one trailer URL spans the
-sessions a `/clear` chains; (2) the `[<branch> <hash>] <subject>` summaries shell results print and every
-commit of an `Updating <a>..<b>` range. With no trailer source, a transcript whose shell calls issue more
-commit, merge, cherry-pick or revert invocations (`hooks/_git_commit.commit_invocations`, a denied or failed
-one included) than it prints summaries and ranges fails closed: the scope is null and
-`basis.unmatched_invocations` counts the difference. A peer session's commits carry another trailer and print
+`Claude-Session:` trailer line (the URL in the transcript's `remote_session_change` attachment, or the session's
+own id, which git's commit-msg hook stamps when the session has no remote link) and whose committer date lies
+inside the transcript's timestamps, open-ended for the live session, since one trailer URL spans the sessions a
+`/clear` chains; (2) the `[<branch> <hash>] <subject>` summaries shell results print and every commit of an
+`Updating <a>..<b>` range. With no URL, a transcript whose shell calls issue more commit, merge, cherry-pick or
+revert invocations (`hooks/_git_commit.commit_invocations`, a denied or failed one included) than its id names
+and it prints summaries and ranges fails closed: the scope is null and `basis.unmatched_invocations` counts the
+difference. A peer session's commits carry another trailer and print
 in another transcript, so they never count. The changed files are those commits' files united with the
 digest's Edit/Write counter. The live `CLAUDE_CODE_SESSION_ID` also counts the uncommitted paths its
 transcript names, in a tool input or a tool result, in either slash direction; a peer's dirty file the session
@@ -165,16 +166,21 @@ class Ctx:
             if not facts.records:
                 return None, "transcript holds no record"
             trailed = []
-            if facts.trailers and facts.first is not None:
-                self.git_basis["identity"] = "trailer"
-                trailed = _trailer_commits(self.repo, facts.trailers, facts.first, None if self.live else facts.last)
-            printed = len(facts.commits) + len(facts.spans)
+            if facts.first is not None:
+                trailed = _trailer_commits(self.repo, own_trailers(transcript, facts), facts.first,
+                                           None if self.live else facts.last)
+                if facts.trailers or trailed:
+                    self.git_basis["identity"] = "trailer"
+            matched = len(facts.commits) + len(facts.spans) + _unprinted(self.repo, facts.commits, trailed)
             self.git_basis["commit_invocations"] = facts.invocations
-            if self.git_basis["identity"] != "trailer" and facts.invocations > printed:
-                unmatched = facts.invocations - printed
+            # A URL trailer is on every commit of its session. An id may be on some only: the hook that stamps it can
+            # reach a checkout mid-session. A delegate's commit carries the id too and still counts here, so it can
+            # hide one of this session's commits that neither printed nor carries the id.
+            if not facts.trailers and facts.invocations > matched:
+                unmatched = facts.invocations - matched
                 self.git_basis["unmatched_invocations"] = unmatched
                 return None, (f"{unmatched} of {facts.invocations} commit invocations printed no commit summary or "
-                              f"range, and no Claude-Session trailer names the session's commits")
+                              f"range, and no Claude-Session trailer names their commits")
             paths = self._commit_files(facts.commits + trailed, facts.spans)
         except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
             return None, str(exc)
@@ -334,9 +340,14 @@ def _transcript_facts(transcript, candidates):
     return facts
 
 
+def own_trailers(transcript, facts):
+    """Every `Claude-Session:` line that names the session: its URLs and its own id, the transcript's file name."""
+    return facts.trailers | {"Claude-Session: " + Path(transcript).stem}
+
+
 def session_trailers(transcript):
-    """The `Claude-Session:` trailer lines the transcript's `remote_session_change` attachments carry."""
-    return set(_transcript_facts(transcript, ()).trailers)
+    """`own_trailers` for a caller that holds only the transcript."""
+    return own_trailers(transcript, _transcript_facts(transcript, ()))
 
 
 def _trailer_commits(repo, trailers, start, end):
@@ -523,6 +534,17 @@ def _commits_present(repo, tokens):
     if len(lines) != len(tokens):
         raise RuntimeError(f"git cat-file answered {len(lines)} of {len(tokens)} objects")
     return {token for token, line in zip(tokens, lines) if line.split()[1:2] == ["commit"]}
+
+
+def _unprinted(repo, printed, trailed):
+    """How many commits `trailed` holds that no `printed` summary names. A rebase gives a commit a new hash and keeps
+    its author date and subject, so those two name it."""
+    def names(commits):
+        if not commits:
+            return set()
+        return set(_git(repo, "log", "--no-walk", "--format=%at %s", "--stdin",
+                        input="".join(f"{c}\n" for c in commits)).splitlines())
+    return len(names(trailed) - names(sorted(_commits_present(repo, printed)) if printed else []))
 
 
 def _git_files(repo, options, specs):

@@ -1,4 +1,7 @@
 {
+  "proof_corpus": {
+    "test_validate_commands.py": [".claude/commands"]
+  },
   "command_validation": {
     "known_injections": {
       "CHECKLIST_CDS": ["../tools/lens_briefs.py"],
@@ -7,12 +10,12 @@
       "TEST_QUALITY_CHECKLIST": ["../tools/lens_briefs.py", "session_audit.md"],
       "CODE_QUALITY_CHECKLIST": ["../tools/lens_briefs.py", "session_audit.md"],
       "DESIGN_LIST": ["session_audit.md"],
-      "HARNESS_HUNKS": ["session_audit.md"],
+      "HARNESS_HUNKS": ["reference/session_audit_seats.md"],
       "SHORT_PLAN": ["session_audit.md"],
-      "DOCTRINE_COMMITS": ["session_audit.md"],
+      "DOCTRINE_COMMITS": ["reference/session_audit_seats.md"],
       "UNIT_LIST": ["session_audit.md"]
     },
-    "agent_sources": {"session_audit_agents.md": ["session_audit.md", "reference/session_audit_run.md"]},
+    "agent_sources": {"session_audit_agents.md": ["session_audit.md", "../skills/_brainstorm_shared/execution_depth.md"]},
     "orchestrators": ["session_audit.md"],
     "agent_models": {
       "sa-design-semantics": ["opus", "session_audit_agents.md"],

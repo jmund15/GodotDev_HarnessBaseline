@@ -19,12 +19,12 @@ A token other than `--no-review` that is not a positive integer, or a PR number 
 
 ## Project steps
 
-`python3 .claude/tools/adaptation.py get pr_pipeline.<point>` prints a point's entries one per line; an empty point prints nothing and its stage runs without it. Run an entry from the repo root: an entry starting with `/` is a command, run it as one; any other entry is a shell command line. Before running, replace `{pr}` with the PR number, `{head}` with its head SHA, `{base}` with its base branch name and `{worktree}` with the checkout holding its head (Phase 1a resolves it). An entry that exits non-zero or reports a failure is a finding in that PR's row and blocks its merge until fixed or the owner accepts it in words.
+`python3 .claude/tools/adaptation.py get pr_pipeline.<point>` prints a point's entries one per line; an empty point prints nothing and its stage runs without it. Run an entry from the repo root: an entry starting with `/` is a command: run it through Skill, or, when it sets `disable-model-invocation`, read its file under `.claude/commands/` and follow it with the entry's arguments; any other entry is a shell command line. Before running, replace `{pr}` with the PR number, `{head}` with its head SHA, `{base}` with its base branch name and `{worktree}` with the checkout holding its head (Phase 1a resolves it). An entry that exits non-zero or reports a failure is a finding in that PR's row and blocks its merge until fixed or the owner accepts it in words.
 
 | Point | Runs | Per |
 |---|---|---|
 | `discover` | after Phase 1a lists the PRs | batch |
-| `sync` | for each PR before its review, and again after each merge | PR |
+| `sync` | for each PR before its review, and again on its turn to merge when an earlier merge moved the base | PR |
 | `pre_review` | before the PR's lens fan-out | PR |
 | `waive` | for each PR named by `--no-review`, in place of its review | PR |
 | `post_review` | after the PR's review round file is written | PR |
@@ -56,7 +56,7 @@ No subagent can host a review's inner fan-out (`orchestration` §0), so this com
 **Owner waiver (`--no-review`):** per named PR, run each `waive` entry and skip the rest of 1b for that PR. The review ledger records no waiver, so a later run plans every pair still uncovered at its head.
 
 **Per PR, Claude-side (push, don't pull):**
-1. Write `<dir>/context_pr<N>.md`: PR metadata, body, worktree path (`{worktree}` at the PR head), the conflict report's notes for this PR, the project context file from `pre_review` when one was written, and the review subject: resolve the PR's base and head with `gh pr view <N> --json baseRefName,headRefOid`, fetch the base tip, and take the changed files from `git -C <wt> diff --name-only origin/<baseRefName>...<headRefOid>`. The context lists what a seat reads: `git -C <wt> diff origin/<baseRefName>...<headRefOid> -- <path>` for each file (added once step 3's `prepare` returns the seats, for each path in a kept seat's `files`). Never inline the patch.
+1. Write `<dir>/context_pr<N>.md`: PR metadata, body, worktree path (`{worktree}` at the PR head), the conflict report's notes for this PR (run the `conflicts` job below and wait for it before writing this file), the project context file from `pre_review` when one was written, and the review subject: resolve the PR's base and head with `gh pr view <N> --json baseRefName,headRefOid`, fetch the base tip, and take the changed files from `git -C <wt> diff --name-only origin/<baseRefName>...<headRefOid>`. The context lists what a seat reads: `git -C <wt> diff origin/<baseRefName>...<headRefOid> -- <path>` for each changed file. Never inline the patch.
 2. Roster: the code lenses `sa-design-semantics`, `sa-robustness-performance` and `sa-intuitiveness-testability`, plus the project seats from `project_seats_pr<N>.json`. One seat per admitted lens; `orchestration` §2 *Sizing the width* merges seats on a first round, and a round after fixes follows `orchestration` §2 *Later rounds* and stops by `skills/orchestration/reference/later_rounds.md`'s non-convergence rule, the one stop for every loop that re-reviews. A merged seat is one `a+b` key.
 3. Write `<dir>/spec_pr<N>.json`: `mode: "pr-review"`, `prefix: "pr<N>"`, `prNum`, `branch`, `context` (`<abs>/context_pr<N>.md`), the grouped `seats` (each at its resolved pin and the ladder's review effort), `subjectFiles` (the PR diff written to scratch, and each added file as its PR-worktree path), the rev-subject `fold`, and `ledger` `{stage: "pre-merge", subject: "pr:<N>", files: [<the changed files>]}`. One call runs the round's `review_ledger.py plan` (stage `pre-merge`), writes the briefs, the fold snapshot and `<dir>/roster.json`, and prints the seats it dropped:
    ```
@@ -72,7 +72,7 @@ Workflow({ scriptPath: ".claude/workflows/dispatch.js", args: {
 ```
 The `conflicts` job's prompt is written to `<abs>/prompt_conflicts.md`: analyze file overlap across the selected PRs — `gh pr diff <N> --name-only` per PR, direct conflicts (one file in several PRs), semantic conflicts (different files that reference each other), and a proposed merge order honoring Phase 1a's constraints, conflict-aware ordering and chronological order. `conflicts` is lineage arithmetic over pushed SHAs: fan-out tier at its lowest effort level. Every job is `kind: "reviewer"`, whose read-only Bash runs the lineage calls.
 
-**Consume each PR per [protocol Step 1.5](agents/orchestrator_action_protocol.md).** The fan-out's consolidation owns liveness (`panel: k/n`, a missing lens is never clean) and lossless source-ID grouping; `fold-old-missing` verifies every FIX `old` against the worktree; seats that contradict each other are `held` for the parent's Step 1.5 read. Render `<dir>/review_<N>.md` from `post_check.json` plus the fan-out's consolidated findings: the Orchestrator Action Protocol report, contradictions as `## Notes`, the regression gate stated as deferred to Phase 3a. The dashboard verdict derives from it: CHANGES when any held id or failed check remains, else APPROVE. A PR's already-covered mandates are the `dropped` list of step 3's `prepare` plan, and the dashboard reports them. Re-check each earlier FIX that the project's review record lists as neither applied nor declined by re-grepping its `old` text at the head: still present is STILL OPEN in the report, else it drops out. Consume `<dir>/review_<N>.md`, never the digest alone.
+**Consume each PR per [protocol Step 1.5](agents/orchestrator_action_protocol.md).** The fan-out's consolidation owns liveness (`panel: k/n`, a missing lens is never clean) and lossless source-ID grouping; `fold-old-missing` verifies every FIX `old` against the worktree; seats that contradict each other are `held` for the parent's Step 1.5 read. Render `<dir>/review_<N>.md` from `post_check.json` plus the fan-out's consolidated findings: the Orchestrator Action Protocol report, contradictions as `## Notes`, the regression gate stated as deferred to Phase 3a. The dashboard verdict uses the protocol's [Verdict Logic](agents/orchestrator_action_protocol.md#verdict-logic) scale, with REVISE also when any held id or failed check remains. A PR's already-covered mandates are the `dropped` list of step 3's `prepare` plan, and the dashboard reports them. Re-check each earlier FIX that the project's review record lists as neither applied nor declined by re-grepping its `old` text at the head: still present is STILL OPEN in the report, else it drops out. Consume `<dir>/review_<N>.md`, never the digest alone.
 
 **Project `post_review` steps:** per PR, run each `post_review` entry after `<dir>/review_<N>.md` is written. The entry owns the project's owner-facing record of the round. A 529/timeout death recovers per [Death resume](agents/orchestrator_action_protocol.md#death-resume).
 
@@ -126,7 +126,7 @@ Per PR the owner named, in their order:
 1. Run each `pre_merge` entry. An entry that exits non-zero or reports a failure blocks the merge until fixed or the owner accepts it in words.
 2. **The owner confirms before `gh pr merge <N> --merge --delete-branch`.** When a worktree holds the branch, `gh` keeps the remote branch too; delete it with `git push origin --delete <branch>`, run alone from the project root.
 3. Run each `post_merge` entry.
-4. Re-run Phase 1a's `sync` entries for the PRs left: the base moved.
+4. When another named PR follows, run Phase 1a's `sync` entries for that one, because the merge moved its base. Leave the PRs after it for their own turn: the next merge would outdate their sync and its gate.
 
 ---
 
@@ -138,7 +138,8 @@ The primary checkout never left `main`; the project's `post_merge` step keeps it
 ### 4b. Generate changelog entry
 Prepend a dated entry to `CHANGELOG.md` at the repo root when the repo has one. Entry template: [`pr_pipeline_reports.md`](reference/pr_pipeline_reports.md) §Changelog entry format. Include only merged PRs; derive each category from the PR title's conventional prefix (feat->Added, fix->Fixed, refactor/chore->Changed) and leave deferred and skipped PRs out.
 
-### 4c. Clean up local branches
+### 4c. Clean up local worktrees and branches
+Retire each merged PR's worktrees (Phase 1a's and any a `sync` entry made) per `orchestration` reference `worktrees.md`, except one a deferred playtest still needs. Then delete the merged branches:
 ```bash
 git branch --merged main | grep -v main | xargs git branch -d 2>/dev/null || true
 ```

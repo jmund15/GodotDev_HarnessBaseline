@@ -18,7 +18,7 @@ A submodule pointer change means a Jmodot PR is required.
 
 ## Before Step 3-Create: create or find the Jmodot PR
 
-1. Verify the Jmodot branch exists on the remote: `git -C Jmodot ls-remote --heads origin jmodot/<worktree-name>`. If it is missing, stop and ask the user to run `/commit_push` or `/clean_push` first.
+1. Verify the Jmodot branch exists on the remote: `git -C Jmodot ls-remote --heads origin jmodot/<worktree-name>`. If it is missing, check its base per `rules/jmodot_submodule.md`, push it (`git -C Jmodot push origin jmodot/<worktree-name>`) and go on.
 2. Look for an open PR: `gh pr list --repo <jmodot-remote> --head jmodot/<worktree-name> --state open --json number,title`.
 3. With none, create one: `gh pr create --repo <jmodot-remote> --base master --head jmodot/<worktree-name> --title "<main PR title>" --body-file "<temp-file>"`. Body:
 

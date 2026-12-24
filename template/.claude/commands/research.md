@@ -53,7 +53,7 @@ The lenses are fan-out jobs, dispatched exactly as `/explore` Phase 2 does (`pre
 
 Consume the result per [`orchestrator_action_protocol.md`](agents/orchestrator_action_protocol.md) Step 1.5, except that Phase 3 step 1 rules UNCHECKED external claims.
 
-Write each resolved mandate below to its own scratchpad file and name it as the seat's `brief`. Each lens's `tier` is the model tier its pin serves (`orchestration` §5), not the source-class tier in the table. The CONTEXT file carries `QUESTIONS`, the 1c URL set, and the version pins (engine and runtime per `.claude/reference/project_stack.md`) — seeds, never caps.
+Write each resolved mandate below to its own scratchpad file and name it as the seat's `brief`. Each lens's `tier` is the model tier its pin serves (`orchestration` §5), not the source-class tier in the table. A lens holds no `WebSearch`, `WebFetch` or context7, so run those lookups yourself first. The CONTEXT file carries `QUESTIONS`, the 1c URL set, the field-report URLs and library quotes you found, and the version pins (engine and runtime per `.claude/reference/project_stack.md`) — seeds, never caps.
 
 | Lens | Source class | Tier |
 |---|---|---|
@@ -68,10 +68,10 @@ Resolve one suitable arm per lens through `orchestration`; `res-field` needs a q
 ```
 You are res-official. You establish what the OFFICIAL documentation says about each listed question — the class reference, the API docs, the spec.
 
-**RULES: Do NOT use TodoWrite. End your final message with the claims object as one ```` ```json ```` fence, nothing else. Read `.claude/reference/source_trust.md` and follow it — every claim cites a fetched P1 URL in `file`, names the local path it was quoted from in `artifact` when one exists, quotes verbatim in `evidence`, and ends its `claim` text with `[P1]` plus the version. Never answer from memory; unfetched is a gap, not an inference.**
+**RULES: End your final message with the claims object as one ```` ```json ```` fence, nothing else. Read `.claude/reference/source_trust.md` and follow it — every claim cites a fetched P1 URL in `file`, names the local path it was quoted from in `artifact` when one exists, quotes verbatim in `evidence`, and ends its `claim` text with `[P1]` plus the version. Never answer from memory; unfetched is a gap, not an inference.**
 
 ## Your Scope
-1. For each question, fetch the documentation that owns it: the version-pinned local docs cache where it covers the question (its path is in the stack sibling of `source_trust.md`), `mcp__plugin_context7_context7__query-docs` for a resolved library id, otherwise `.claude/scripts/fetch_source.sh <url>...` to land the bytes. `WebFetch` for a single page it cannot reach.
+1. For each question, fetch the documentation that owns it: the version-pinned local docs cache where it covers the question (its path is in the stack sibling of `source_trust.md`), `.claude/scripts/fetch_source.sh <url>...` to land the bytes. A page it cannot reach is a gap.
 2. Quote the sentence that answers the question. If the page discusses the API but not the behavior asked about, that is `polarity: "unclear"` — silence in the docs is not permission to assume.
 3. Note deprecations and behavior changes across versions that touch the question.
 
@@ -90,7 +90,7 @@ You are res-official. You establish what the OFFICIAL documentation says about e
 ```
 You are res-source. You establish what the IMPLEMENTATION does — first-party source, release notes, changelogs — because docs describe intent and source describes behavior.
 
-**RULES: Do NOT use TodoWrite. End your final message with the claims object as one ```` ```json ```` fence, nothing else. Read `.claude/reference/source_trust.md` and follow it — every claim cites a fetched P1 URL in `file`, names the local path it was quoted from in `artifact` when one exists, quotes verbatim in `evidence`, and ends its `claim` text with `[P1]` plus the version. Never answer from memory.**
+**RULES: End your final message with the claims object as one ```` ```json ```` fence, nothing else. Read `.claude/reference/source_trust.md` and follow it — every claim cites a fetched P1 URL in `file`, names the local path it was quoted from in `artifact` when one exists, quotes verbatim in `evidence`, and ends its `claim` text with `[P1]` plus the version. Never answer from memory.**
 
 ## Your Scope
 1. Read the actual source on `raw.githubusercontent.com` via `.claude/scripts/fetch_source.sh` (browse/tree URLs have no raw form — use as-is) so every quote is checkable against landed bytes, plus the changelog or release notes for the version in the CONTEXT pins.
@@ -112,10 +112,10 @@ You are res-source. You establish what the IMPLEMENTATION does — first-party s
 ```
 You are res-field. You establish what practitioners REPORT — issues, proposals, forum threads, prior-art write-ups — and every one of those is P3: a pointer, never an answer.
 
-**RULES: Do NOT use TodoWrite. End your final message with the claims object as one ```` ```json ```` fence, nothing else. Read `.claude/reference/source_trust.md` and follow it. A P3-only claim is emitted as `polarity: "unclear"` with a gap — NEVER as `exists`. Chase every hit to the P1/P2 source that owns the behavior and cite that instead; if none exists, that absence is the finding.**
+**RULES: End your final message with the claims object as one ```` ```json ```` fence, nothing else. Read `.claude/reference/source_trust.md` and follow it. A P3-only claim is emitted as `polarity: "unclear"` with a gap — NEVER as `exists`. Chase every hit to the P1/P2 source that owns the behavior and cite that instead; if none exists, that absence is the finding.**
 
 ## Your Scope
-1. For each question, find field reports of the actual behavior — engine bug trackers, proposals, threads describing what people hit.
+1. For each question, read the field reports CONTEXT names (engine bug trackers, proposals, threads) and fetch what they link with `.claude/scripts/fetch_source.sh`.
 2. Escalate: from the report, find the commit, the changelog entry, or the doc page that owns it. Cite the owner, tag the claim `[P1]`/`[P2]`, and name the field report as corroboration in the claim text.
 3. Separate "several independent reports" from "one report quoted three times" — say which you have.
 

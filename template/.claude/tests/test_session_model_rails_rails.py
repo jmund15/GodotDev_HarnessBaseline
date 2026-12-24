@@ -227,6 +227,17 @@ def _pack_cases():
             and all(p.endswith(NL) for p in parts[:3]))
 
 
+def _a_later_part_opens_on_a_heading():
+    """A later part opens on a `## ` heading, unless that cut needs more parts than are registered."""
+    import _hook_parts
+    text = NL.join(["aa", "## b", "cc", "dd", ""])
+    cut = [_hook_parts.part_of(text, n, 2, cap=11) for n in (1, 2)]
+    tight = NL.join(["aa", "## b", "cccc", "dddd", ""])
+    greedy = [_hook_parts.part_of(tight, n, 2, cap=13) for n in (1, 2)]
+    return (cut == ["aa" + NL, NL.join(["## b", "cc", "dd", ""])]
+            and "".join(greedy) == tight and all(len(p) <= 13 for p in greedy))
+
+
 CASES = [
     ("T1 missing ladder still computes registry tier gaps",
      lambda: "NO AVAILABLE codex ROW SERVES:" in missing_ladder()
@@ -409,6 +420,7 @@ CASES = [
     ("a text past the last part says what did not fit and keeps a whole-line prefix", _overflow_with_one_part),
     ("a fitting session prints in part 1 only", _later_parts_are_empty),
     ("the helper packs whole lines by bytes", _pack_cases),
+    ("a later part opens on a heading", _a_later_part_opens_on_a_heading),
     # ---- E3: interactive layer in top-level sessions only -------------------------------------------------
     ("a top-level payload's joined parts contain # Working with the owner",
      lambda: "# Working with the owner" in "".join(_parts(None))),

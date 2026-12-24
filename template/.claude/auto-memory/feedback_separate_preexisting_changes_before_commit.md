@@ -16,7 +16,7 @@ for f in $(git diff --name-only -- '*.cs'); do
 done
 ```
 
-Then stage `git add -A` and `git reset` the exclude-set — never blind-commit `git add -A` after a bulk operation.
+Then commit only your own paths with `git commit -F <msg> -- <paths>` (`git add` a new file by name first; `--pathspec-from-file` takes a long list). Never use `git add -A` outside a throwaway worktree you created.
 
 **Why:** Prevents fusing unrelated in-progress work into your commit (a logically-incoherent commit that's painful to split later).
 

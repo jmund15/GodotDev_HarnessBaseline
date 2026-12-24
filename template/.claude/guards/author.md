@@ -10,7 +10,6 @@ Read ONLY the section your dispatch names; if none is named, read `## detailed`.
 - Do NOT reduce planned scope mid-execution. If the scope looks wrong, stop and report it — the cut is not yours to make. [feedback_dont_unilaterally_reduce_planned_scope.md]
 - Run the edited unit's proof file in the foreground (RED-first). [rules/harness_tooling.md]
 - Write each finished unit of your deliverable (a section, a Part, a file) to its path as it settles, never held for one write at the end: after a compaction your re-injected brief resumes from what is on disk, and reasoning held only in context is lost. [orchestration §4]
-- Your report, digest or findings file is a judgment-dense artifact you author directly with `Write`. [orchestration §4]
 
 ## condensed
 

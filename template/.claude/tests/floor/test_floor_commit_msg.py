@@ -340,15 +340,43 @@ def test_a_delegates_commit_that_reverts_its_dispatchers_work_is_refused(repo, t
     assert r.returncode == 1 and "f.txt" in r.stderr and "Traceback" not in r.stderr, r.stderr
 
 
+URL = "https://claude.ai/code/"
+LOCAL, DISPATCHER = "11111111-2222-4333-8444-555555555555", "66666666-7777-4888-8999-000000000000"
+LINKED = {"CLAUDE_CODE_SESSION_ID": LOCAL, "CLAUDE_CODE_BRIDGE_SESSION_ID": "session_own"}
+
+
+@pytest.mark.parametrize("committed_as, env, message, allowed", [
+    (LOCAL, {"CLAUDE_CODE_SESSION_ID": LOCAL}, "set back\n", True),
+    (URL + "session_own", LINKED, "set back\n", True),
+    (LOCAL, LINKED, "set back\n", True),
+    (LOCAL, LINKED, "set back\n\nClaude-Session: " + URL + "session_own\n", True),
+    (LOCAL, {"CLAUDE_CODE_SESSION_ID": DISPATCHER}, "set back\n", False),
+    (LOCAL, {"CLAUDE_CODE_SESSION_ID": LOCAL, "SIDECAR_PARENT_BRIDGE_ID": LOCAL}, "set back\n", False),
+], ids=["no remote link", "a remote link and no trailer yet", "a commit from before the link",
+        "a commit from before the link, trailer written", "another session", "a delegate, its dispatcher's commit"])
+def test_a_session_may_set_back_only_its_own_commit(repo, tmp_path, committed_as, env, message, allowed):
+    write(repo, "f.txt", "mine\n")
+    g(repo, "commit", "-q", "--no-verify", "-m", "mine\n\nClaude-Session: " + committed_as, "--", "f.txt")
+    write(repo, "f.txt", "base\n")
+    g(repo, "add", "f.txt")
+    why = observe(repo, message, tmp_path, env)
+    assert why is None if allowed else "f.txt" in why
+
+
 @pytest.mark.parametrize("message, env, main_check, stamped", [
-    ("work\n", {"CLAUDE_CODE_BRIDGE_SESSION_ID": "session_own"}, "m.yml", "session_own"),
+    ("work\n", {"CLAUDE_CODE_BRIDGE_SESSION_ID": "session_own", "CLAUDE_CODE_SESSION_ID": LOCAL}, "m.yml",
+     URL + "session_own"),
     ("work\n", {"CLAUDE_CODE_BRIDGE_SESSION_ID": "session_own", "SIDECAR_PARENT_BRIDGE_ID": "session_dispatcher"},
-     "m.yml", "session_dispatcher"),
+     "m.yml", URL + "session_dispatcher"),
+    ("work\n", {"CLAUDE_CODE_SESSION_ID": LOCAL}, "m.yml", LOCAL),
+    ("work\n", {"CLAUDE_CODE_SESSION_ID": LOCAL, "SIDECAR_PARENT_BRIDGE_ID": DISPATCHER}, "m.yml", DISPATCHER),
+    ("work\n", {"CLAUDE_CODE_SESSION_ID": "not an id"}, "m.yml", None),
     ("work\n\n" + PEER + "\n", {"CLAUDE_CODE_BRIDGE_SESSION_ID": "session_own"}, "m.yml", None),
     ("work\n", {"CLAUDE_CODE_BRIDGE_SESSION_ID": "session_own"}, "", None),
     ("work\n", {}, "m.yml", None),
     ("\n# Please enter the commit message\n", {"CLAUDE_CODE_BRIDGE_SESSION_ID": "session_own"}, "m.yml", None),
-], ids=["own session", "the dispatcher outranks", "a named session stays", "no main check", "no session",
+], ids=["own session", "the dispatcher outranks", "a session with no remote link", "a dispatcher with no remote link",
+        "a value that is no session id", "a named session stays", "no main check", "no session",
         "an empty message stays empty"])
 def test_which_commits_gain_a_session_trailer(tmp_path, message, env, main_check, stamped):
     claude = tmp_path / ".claude"
@@ -361,7 +389,7 @@ def test_which_commits_gain_a_session_trailer(tmp_path, message, env, main_check
     if stamped is None:
         assert after == message
     else:
-        assert after.splitlines()[-1] == "Claude-Session: https://claude.ai/code/" + stamped, after
+        assert after.splitlines()[-1] == "Claude-Session: " + stamped, after
 
 
 # --- decisions (in process, the environment git hands the hook) -----------------------------------------------

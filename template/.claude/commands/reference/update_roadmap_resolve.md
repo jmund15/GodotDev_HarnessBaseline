@@ -18,7 +18,7 @@ Each cluster's Per-Cluster Routing maps to a Part:
 | `→ /idea_brainstorm rerun` | `idea-rework` (existing Part) or `idea-pending` (new sub-topic) |
 | `→ workshop` | `workshop-pending` |
 
-Cluster Open Questions / Findings populate the Trigger and Source fields. Pos follows [`roadmap_schema.md`](../../skills/_brainstorm_shared/roadmap_schema.md) §6.2 *Pos*; a cluster's Routing timing modifier that names a position (e.g., `(now — dependency root)`) sets it instead.
+Cluster Open Questions / Findings populate the Trigger and Source fields. Pos follows [`roadmap_schema.md`](../../skills/_brainstorm_shared/roadmap_schema.md) §6.2 *Pos*; the `(future scope — when Y triggers)` timing modifier sets a later one, which the position tool keeps.
 
 ## From an arch brainstorm
 

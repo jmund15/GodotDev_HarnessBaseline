@@ -8,13 +8,13 @@ Read at the step named. Entrypoint: [`../ingest_conversation.md`](../ingest_conv
 
 ## Step 1 — Intake
 
-First list `<vault>/Claude/Meetings/` for a folder whose `transcript.md` is byte-identical to the input (`cmp -s <folder>/transcript.md <input>`). If that folder holds a `digest.md`, report its path and stop. If it holds none, resume from Step 2 in that folder. Otherwise create `<vault>/Claude/Meetings/<today>-<slug>/` (slug from the argument, else derived from the conversation's dominant topic). Copy the transcript in as `transcript.md`, byte-verbatim — no cleanup, no reflow, no speaker normalization. The transcript is the evidence layer; every later quote is checked against it.
+First list `<vault>/<project>/Claude/Meetings/` for a folder whose `transcript.md` is byte-identical to the input (`cmp -s <folder>/transcript.md <input>`). If that folder holds a `digest.md`, report its path and stop. If it holds none, resume from Step 2 in that folder. Otherwise create `<vault>/<project>/Claude/Meetings/<today>-<slug>/` (slug from the argument, else derived from the conversation's dominant topic). Copy the transcript in as `transcript.md`, byte-verbatim — no cleanup, no reflow, no speaker normalization. The transcript is the evidence layer; every later quote is checked against it.
 
 One file may concatenate many voice messages. Default to one file = one conversation unit, arc inside it read as a step-5 signal. Split into dated sibling folders only where the transcript itself marks session boundaries (datestamps, an explicit break) — the unit count is what every tier promotion is denominated in, so inflating it by guesswork manufactures patterns, and collapsing a month of separate exchanges into one hides them.
 
 Speaker labels are load-bearing evidence — preserve them exactly as written. A transcript with no speaker labels still yields actionables; the collaboration read is then **skipped with that reason recorded in the digest**, never run on guessed attribution.
 
-**Video source.** Run `python3 .claude/tools/yt_transcript.py <url>`; its JSON names the cached transcript `path`, the `slug` and the identity fields. Exit 3 means no retrievable transcript: stop and report the library's reason, with no folder and nothing invented. Exit 4 means `uvx` is missing: report it and stop. Create `<vault>/Claude/References/<today>-<slug>/` for the digest only. The cached file is the evidence layer the jobs read, and its `[mm:ss]` stamps replace line anchors. The vault never receives the transcript, and the digest quotes only the short span a claim needs. A video has no owner speaking in it, so the collaboration read is skipped with that reason.
+**Video source.** Run `python3 .claude/tools/yt_transcript.py <url>`; its JSON names the cached transcript `path`, the `slug` and the identity fields. Exit 3 means no retrievable transcript: stop and report the library's reason, with no folder and nothing invented. Exit 4 means `uvx` is missing: report it and stop. Create `<vault>/<project>/Claude/References/<today>-<slug>/` for the digest only. The cached file is the evidence layer the jobs read, and its `[mm:ss]` stamps replace line anchors. The vault never receives the transcript, and the digest quotes only the short span a claim needs. A video has no owner speaking in it, so the collaboration read is skipped with that reason.
 
 ## Step 2 — Extract (dispatched, two jobs)
 
@@ -52,12 +52,12 @@ Sentiment is per topic — one of `aligned` / `energized` / `diverging` / `unres
 **The SESSION gathers the corpus first, then embeds that index in the dispatch prompt. The delegate COMPARES against what it was pushed and never discovers by search** (`gotcha_workflow_fanout_search_false_absence`).
 
 Corpus to gather (Glob, then list paths + titles into the prompt):
-- `<vault>/Claude/Meetings/*/digest.md`
-- `<vault>/Claude/References/*/digest.md`
-- `<vault>/Claude/BrainstormingDesigns/**/ideas.md`
+- `<vault>/<project>/Claude/Meetings/*/digest.md`
+- `<vault>/<project>/Claude/References/*/digest.md`
+- `<vault>/<project>/Claude/BrainstormingDesigns/**/ideas.md`
 - `.claude/worklog-titles.md`
-- Roadmap Part rows (`<vault>/Claude/**/roadmap.md` Parts tables)
-- `<vault>/Claude/Meta/Development-Focus.md` — the standing focus directive; a candidate restating it
+- Roadmap Part rows (`<vault>/<project>/Claude/**/roadmap.md` Parts tables)
+- `<vault>/<project>/Claude/Meta/Development-Focus.md` — the standing focus directive; a candidate restating it
   is a ratification, not a new priority statement
 
 `.claude/worklog-titles.md` is a **discovery index only** — a title hit is a *candidate* repeat. The session verifies against the full Obsidian `Worklog.md` before a REPEAT tag or any worklog routing sticks (`feedback_plan_worklog_items_from_source_not_mirror`).

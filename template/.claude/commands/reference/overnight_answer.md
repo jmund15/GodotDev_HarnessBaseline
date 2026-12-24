@@ -12,7 +12,7 @@ Injected by `hooks/overnight_ask_guard.py` when the owner types `/overnight off`
 
 ## Step 1 — Collect
 
-For this session's own doc, the guard's `[overnight]` line names the open rows; read the doc for their text. For every doc, scan the Overnight dir: `TODO/Overnight` under `<VAULT_ROOT>/<vault_project_dir>`, where `VAULT_ROOT` and `PROJECT_NAME` come from `.claude/baseline.lock.json` substitutions and `vault_project_dir` (`python3 .claude/tools/adaptation.py get vault_project_dir`; its `{project}` is `PROJECT_NAME`) from the `adaptation.json` registry. Vault files can be cloud placeholders, so read each `*.md` there once through the shell (`Get-Content` on Windows) before the scan, then run:
+For this session's own doc, the guard's `[overnight]` line names the open rows; read the doc for their text. For every doc, scan the Overnight dir: `TODO/Overnight` under `<VAULT_ROOT>/<vault_project_dir>`, where `VAULT_ROOT` and `PROJECT_NAME` come from `.claude/baseline.lock.json` substitutions and `vault_project_dir` (`python3 .claude/tools/adaptation.py get vault_project_dir`; its `{project}` is `PROJECT_NAME`) from the `adaptation.json` registry. Vault files can be cloud placeholders, so read each `*.md` there once through the shell (on Windows `pwsh -NoProfile -Command` with `Get-Content`, because a Git Bash read fails on a placeholder) before the scan, then run:
 
 ```bash
 python3 .claude/hooks/overnight_ask_guard.py --open-questions

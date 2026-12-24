@@ -146,6 +146,8 @@ def shipped_tree_checks(vc):
     try:
         out = "\n".join(vc.check_template_variables())
         check("the shipped templates' variables all have a named injector", out.startswith("[PASS]"), out)
+        out = "\n".join(vc.check_agent_names())
+        check("each shipped seat is named by a file that chooses seats", out.startswith("[PASS]"), out)
         out = "\n".join(vc.check_checklist_counts())
         check("the shipped checklist counts match the checklist files", out.startswith("[PASS]"), out)
     finally:
