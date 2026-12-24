@@ -639,9 +639,9 @@ def sidecar_target():
     check("sidecar: each seat's brief names the findings file the review tail reads back, beside the brief itself",
           bool(seats) and all("seat_findings.py add " + shlex.quote(Path(j["promptFile"]).resolve().as_posix())
                               in Path(j["promptFile"]).read_text(encoding="utf-8") for j in seats), seats)
+    spaced = (f.out / "a b" / "seat.md").resolve().as_posix()
     check("the recording command a brief prints runs from a checkout whose path holds a space",
-          "add 'C:/a b/seat.md' --json" in lens_briefs.findings_block("C:/a b/seat.md").replace("\\", "/"),
-          lens_briefs.findings_block("C:/a b/seat.md")[:500])
+          f"add '{spaced}' --json" in lens_briefs.findings_block(spaced), lens_briefs.findings_block(spaced)[:500])
     sys.path.insert(0, str(TOOLS))
     import review_result
     check("sidecar: the ledger roster prep writes passes sidecar_fanout's --ledger-roster check",
