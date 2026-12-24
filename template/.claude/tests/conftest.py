@@ -28,7 +28,7 @@ bridge reads every file in it each time. A proof whose interpreter is missing
 fails as cannot-run (v1's runner: unavailable coverage is never green). A file named with a
 `::case` selector, and every pytest run inside a proof (the runner sets `HARNESS_PROOF_TIMEOUT_S` there), collects
 as plain pytest. A `-k` or `::case` selector that reaches no case of a bridged proof is refused (exit 4): pytest sees
-the proof as one item, so the refusal names `HARNESS_CASES_ONLY`, the filter that runs one case inside it.
+the proof as one item, so the refusal names the filter that file obeys (`_refusal`).
 
 A `test_*.py` (or `*_test.py`) that pytest collects and that holds no test fails its collection, naming the file:
 pytest otherwise passes it silently, so a proof would read green without running.
@@ -433,10 +433,17 @@ def pytest_deselected(items):
 
 
 def _refusal(path, selector, case):
+    """The refusal, naming the filter this file obeys: each way a proof runs its cases reads its own."""
     rel = path.relative_to(CLAUDE.parent).as_posix()
-    return ("pytest sees `%s` as one `proof` item, so %s cannot reach its cases. Run one case alone: "
-            "`HARNESS_CASES_ONLY=%s python3 %s`. A test function the file defines: `python3 -m pytest %s::<test>`."
-            % (rel, selector, case, rel, rel))
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if "_case_pool" in text:
+        one = "Run one case alone: `HARNESS_CASES_ONLY=%s python3 %s`." % (case, rel)
+    elif "unittest.main(" in text:
+        one = "Run one case alone: `python3 %s -k %s`." % (rel, case)
+    else:
+        one = "It has no case filter: `python3 %s` runs it whole." % rel
+    return ("pytest sees `%s` as one `proof` item, so %s cannot reach its cases. %s A test function the file defines: "
+            "`python3 -m pytest %s::<test>`." % (rel, selector, one, rel))
 
 
 def _named_hybrid_refusal(config):

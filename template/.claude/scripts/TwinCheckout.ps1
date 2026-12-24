@@ -5,7 +5,8 @@
 
   Twin: <main checkout>/.claude/worktrees/<source leaf>--twin, a detached worktree of the source repository whose
   Jmodot is a detached worktree of the source's Jmodot repository. Ignored files survive a sync, so the twin's .godot
-  import cache and build output stay warm across runs. Removal is a user-named delete like any worktree.
+  import cache and build output stay warm across runs. Remove it before its
+  source: its Jmodot is a worktree of the source's own, which git cannot read once the source is gone.
 
   Sync-TwinCheckout takes the twin's checkout lock (RuntimeSlots.ps1 Get-CheckoutLockName) and keeps it for the
   calling process's life: the runner re-enters it on the same thread, and a second routed run waits for the first

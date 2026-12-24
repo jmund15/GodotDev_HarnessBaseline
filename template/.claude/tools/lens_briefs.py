@@ -1453,6 +1453,14 @@ def prepare_command(argv: list[str]) -> None:
         for key in ("head", "blobs"):
             if packets.get(key):
                 ledger[key] = packets[key]
+    if ledger.get("files") and not ledger.get("blobs") and not (fold or {}).get("subjects"):
+        # The launch refuses ledger flags that name no reviewed file; a fold's subjects or a freeze name them already.
+        import fold_check
+        frozen = fold_check.snapshot_blobs(str(root), [str(path) for path in ledger["files"]])
+        blobs = out / "blobs.json"
+        blobs.write_text(json.dumps({path: sha for path, sha in frozen["files"].items() if sha}, indent=2) + "\n",
+                         encoding="utf-8", newline="\n")
+        ledger["blobs"] = _rel(blobs, root)
 
     for row in dropped:
         print(f"dropped: {row.get('mandate')} coveredBy {row.get('coveredBy')}")

@@ -5,7 +5,8 @@
 client itself ends with `[exited with code N]` (or `[killed]` when it was stopped) whether the caller started the call
 with run_in_background or the client moved it to the background at its timeout. A job that writes no such file (a
 launcher's record) waits on its own done-test instead (guards/common.md). The wait blocks until one of:
-  0  the run is done: its runner's terminal line is in the log; the verdict block follows
+  0  the run is done: its runner's terminal line is in the log; the verdict block follows (`still-held` on the DONE line:
+     a process has the log open yet, a leftover child or a script with more suites to run)
   3  --max seconds passed and the run is still going; call again
   2  the run ended without a terminal line (no process writes the log and none of the lines below is in it: a stopped
      run, or a log no runner here writes), or the log never appeared
@@ -190,7 +191,9 @@ def wait(log, max_s, poll_s=POLL_S, settle_s=SETTLE_S, writer=writer_open, runne
             held = writer(log)
             row, ended = runner_of(text, runners)
             if ended and (held is False or now - changed >= settle_s):
-                print("RUN-WAIT DONE %s waited=%ds log=%s" % (row.name, now - began, log))
+                more = (" still-held: a process still has the log open, so a script that runs several suites may not be over"
+                        if held and row not in CLIENT_ROWS else "")
+                print("RUN-WAIT DONE %s waited=%ds log=%s%s" % (row.name, now - began, log, more))
                 print("\n".join(block(text, runners)))
                 return 0
             # Two looks a poll apart, no writer and no growth: one look can fall between a launch and its redirect.

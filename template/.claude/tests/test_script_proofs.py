@@ -230,16 +230,25 @@ def test_a_main_that_hands_its_file_to_pytest_runs_its_cases_once(tmp_path):
     assert code == 0 and "test_handoff.py::proof PASSED" in out, out
 
 
-def test_a_k_naming_a_case_of_a_bridged_proof_is_refused_with_the_form_that_runs_it(tmp_path):
+UNITTEST_OK = ("import unittest\n\n\nclass Cases(unittest.TestCase):\n    def test_case_ok(self):\n        pass\n\n\n"
+               "if __name__ == '__main__':\n    unittest.main()\n")
+POOL_OK = "import _case_pool\n" + SCRIPT_OK
+
+
+@pytest.mark.parametrize("text, names", [(POOL_OK, "HARNESS_CASES_ONLY="), (UNITTEST_OK, "test_ok.py -k"),
+                                         (SCRIPT_OK, None)])
+def test_a_k_naming_a_case_of_a_bridged_proof_is_refused_with_the_form_that_runs_it(tmp_path, text, names):
     """pytest sees a bridged proof as one `proof` item, so `-k <case>` dropped it and a run with nothing else collected
-    exited 5 with no reason. The refusal exits 4 and names `HARNESS_CASES_ONLY`, the one filter that runs a case alone."""
-    tests = plant(tmp_path, {"test_ok.py": SCRIPT_OK})
+    exited 5 with no reason. The refusal exits 4 and names the filter that file obeys: `HARNESS_CASES_ONLY` where
+    `_case_pool` runs its cases, unittest's own `-k`, and no filter where the file has none."""
+    tests = plant(tmp_path, {"test_ok.py": text})
     code, out = run_pytest(tests, "-p", "no:xdist", "-k", "case_ok")
-    assert code == pytest.ExitCode.USAGE_ERROR and "HARNESS_CASES_ONLY=" in out and "test_ok.py" in out, out
+    assert code == pytest.ExitCode.USAGE_ERROR and "test_ok.py" in out, out
+    assert names in out if names else "HARNESS_CASES_ONLY" not in out and "test_ok.py -k" not in out, out
 
 
 def test_a_case_selector_on_a_bridged_proof_is_refused_with_the_form_that_runs_it(tmp_path):
-    tests = plant(tmp_path, {"test_ok.py": SCRIPT_OK})
+    tests = plant(tmp_path, {"test_ok.py": POOL_OK})
     code, out = run_pytest(tests, "-p", "no:xdist", targets=["test_ok.py::case_ok"])
     assert code == pytest.ExitCode.USAGE_ERROR and "HARNESS_CASES_ONLY=case_ok" in out, out
 
