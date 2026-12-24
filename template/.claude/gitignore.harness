@@ -1,6 +1,7 @@
 logs/
 .search-index/
 .claude/settings.local.json
+.claude/*.pre-user-scope
 .claude/**/__pycache__/
 .claude/hooks/hook_debug.log
 .claude/scheduled_tasks.lock

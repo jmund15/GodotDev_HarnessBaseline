@@ -124,6 +124,19 @@ class Hook(unittest.TestCase):
         self.assertIn('rules/vault_mirror.md', out)
         self.assertNotIn('vault_sync.py', out)
 
+    def test_off_the_cloud_a_held_blank_page_is_named_blank_and_never_a_key(self):
+        self.plant_status(True, 5, refusals=[{'kind': 'blank', 'path': 'Proj/page.md'}])
+        out = self.run_hook(cloud=False).stdout
+        self.assertIn('Proj/page.md', out)
+        self.assertIn('blank', out)
+        self.assertNotIn('key pattern', out)
+
+    def test_off_the_cloud_a_refusal_the_rule_covers_cites_it_and_another_does_not(self):
+        self.plant_status(False, 5, refusals=[{'kind': 'blank', 'path': 'Proj/page.md'}])
+        self.assertIn('rules/vault_mirror.md', self.run_hook(cloud=False).stdout)
+        self.plant_status(False, 5, refusals=[{'kind': 'deletion-cap', 'path': '*'}])
+        self.assertNotIn('rules/vault_mirror.md', self.run_hook(cloud=False).stdout)
+
     def test_off_the_cloud_a_held_list_names_how_many_of_the_total_it_shows(self):
         self.plant_status(True, 5, refusals=[{'kind': 'secret', 'path': 'f%d.md' % n, 'pattern': 'sk'}
                                               for n in range(1, 7)])
