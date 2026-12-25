@@ -8,10 +8,13 @@
   runtime slot (RuntimeSlots.ps1, the locks run_test_suite.ps1 and regression_gate.ps1 hold) for the life
   of `bash .claude/scripts/godot_bin.sh <args>`. It excludes test runs in its own project's checkout and
   shares the machine with runs in other checkouts up to the slot count. Every argument after the script's
-  own switches passes through unchanged, except a relative `--log-file` before `--`: it is made absolute
-  against the caller's directory, because Godot resolves it against the `--path` project and segfaults when
-  its directory is missing there (4.7.1 core/io/logger.cpp RotatedFileLogger::rotate_file).
-  Under those locks it first imports the project (`engine_import.py --require-import`, a build included), unless
+  own switches passes through unchanged, except these two before `--`:
+  - a relative `--log-file` is made absolute against the caller's directory, because Godot resolves it against
+    the `--path` project and segfaults when its directory is missing there (4.7.1 core/io/logger.cpp
+    RotatedFileLogger::rotate_file);
+  - `--path` is made absolute, and added when the caller's folder is the project, because GodotProcess.ps1 reads
+    whose game a process is from its command line and counts one it cannot place as live on every checkout.
+  Under those locks it first imports the project (`engine_import.py --require-import --code-current`: it builds first when a C# file is newer than the assembly), unless
   the folder holds no project.godot or the launch imports for itself or opens no project (`--import`, `--editor`,
   `-e`, `--build-solutions`, `--version`, `--help`). -Exec does the same for -Repo before a `dotnet test`.
   The import's line goes to stderr.
@@ -80,11 +83,18 @@ for ($i = 0; $i -lt $argv.Count; $i++) {
 }
 $EngineArgs = $rest.ToArray()
 if (-not $Exec) {
-    for ($i = 0; $i + 1 -lt $EngineArgs.Count -and $EngineArgs[$i] -ne '--'; $i++) {
+    $here = (Get-Location).ProviderPath
+    $named = $false
+    for ($i = 0; $i -lt $EngineArgs.Count -and $EngineArgs[$i] -ne '--'; $i++) {
+        if ($EngineArgs[$i] -eq '--path' -or $EngineArgs[$i] -like '--path=*') { $named = $true }
+        if ($i + 1 -ge $EngineArgs.Count -or $EngineArgs[$i] -notin @('--log-file', '--path')) { continue }
         $v = $EngineArgs[$i + 1]
-        if ($EngineArgs[$i] -eq '--log-file' -and -not [IO.Path]::IsPathRooted($v) -and $v -notmatch '^[A-Za-z][A-Za-z0-9+.-]+://') {
-            $EngineArgs[$i + 1] = [IO.Path]::GetFullPath($v, (Get-Location).ProviderPath)
+        if (-not [IO.Path]::IsPathRooted($v) -and $v -notmatch '^[A-Za-z][A-Za-z0-9+.-]+://') {
+            $EngineArgs[$i + 1] = [IO.Path]::GetFullPath($v, $here)
         }
+    }
+    if ($EngineArgs.Count -gt 0 -and -not $named -and (Test-Path -LiteralPath (Join-Path $here 'project.godot'))) {
+        $EngineArgs = @('--path', $here) + $EngineArgs
     }
 }
 if ($DryRun -and -not $Exec) { $EngineArgs; exit 0 }
@@ -94,8 +104,10 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 function Invoke-ProjectImport {
     # True when the project is imported as it stands. Called under its checkout lock; the line goes to stderr.
-    param([string] $Project)
-    $line = & python3 (Join-Path $PSScriptRoot 'engine_import.py') $Project --require-import --timeout 360 --wait 360
+    # -Launch: this script starts the engine next, so the assembly must hold every C# edit; a test run builds for itself.
+    param([string] $Project, [switch] $Launch)
+    $code = @(if ($Launch) { '--code-current' })
+    $line = & python3 (Join-Path $PSScriptRoot 'engine_import.py') $Project --require-import @code --timeout 360 --wait 360
     $ok = $LASTEXITCODE -eq 0
     [Console]::Error.WriteLine("$line")
     $ok
@@ -239,7 +251,7 @@ try {
     # godot_bin.sh checks the import itself unless told it was just made: an argument, so only that child knows.
     $told = @()
     if (-not $ownImport -and (Test-Path -LiteralPath (Join-Path $project 'project.godot'))) {
-        if (-not (Invoke-ProjectImport -Project $project)) { exit 4 }
+        if (-not (Invoke-ProjectImport -Project $project -Launch)) { exit 4 }
         $told = @('--harness-imported')
     }
     $quote = { param([string] $a) '"' + $a + '"' }

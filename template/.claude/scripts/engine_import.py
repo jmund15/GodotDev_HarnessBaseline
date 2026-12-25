@@ -1,7 +1,7 @@
 """Import a checkout before the engine or a test run opens it, when its import cache lags its files.
 
 usage: python3 .claude/scripts/engine_import.py <checkout> --timeout <s> --wait <s> [--require-import] [--force]
-           [--no-build] [--ignore-editor] [--log <file>]
+           [--code-current] [--no-build] [--ignore-editor] [--log <file>]
        python3 .claude/scripts/engine_import.py <checkout> --check
 
 `.godot/` is gitignored and keyed to the tree it was made from, so a new worktree has none and a merge or a rename
@@ -15,9 +15,12 @@ asset files and their `.import` files, `project.godot` without its autoloads, ro
 content; a resource or scene by path and header line; a script by the global class it declares. The stamp goes with
 the cache folder.
 
+--code-current is for a caller that starts the engine itself: a C# file newer than the built assembly is built too, or
+the game runs the old code. A test run leaves it out, because `dotnet test` builds.
+
 Prints one line: IMPORT=CURRENT | RAN ms=<n> | NO_PROJECT | LIVE_EDITOR (stale, and an editor owns the cache) |
 NOT_BUILT (--no-build and no assembly) | BUSY | TIMEOUT | BUILD_FAILED | FAILED [exit=<engine code>] reason=<text> |
-STALE (--check, which writes nothing). Exit 1 on BUSY, TIMEOUT, BUILD_FAILED, FAILED and STALE; --require-import
+STALE (--check, which writes nothing: the import or the assembly lags). Exit 1 on BUSY, TIMEOUT, BUILD_FAILED, FAILED and STALE; --require-import
 also exits 1 on every answer but CURRENT and RAN, for a caller about to launch.
 """
 import argparse
@@ -41,6 +44,7 @@ import engine_userdata  # noqa: E402
 
 STAMP = ".godot/imported/harness_import.key"
 LOG = ".godot/harness_import.log"
+BUILT = ".godot/harness_build.stamp"
 CLASS_CACHE = ".godot/global_script_class_cache.cfg"
 ASSEMBLIES = ".godot/mono/temp/bin/Debug"
 IMPORTED = ("IMPORT=CURRENT", "IMPORT=RAN")
@@ -106,8 +110,8 @@ def global_classes(source):
 
 
 def _scan(repo):
-    """(key, declared): the digest of everything an import reads, and {class name: path} of each global class whose
-    file is named like it, which is what the engine registers."""
+    """(key, declared, edited): the digest of everything an import reads, {class name: path} of each global class whose
+    file is named like it, which is what the engine registers, and when a C# source or project file last changed."""
     with ThreadPoolExecutor(max_workers=8) as pool:
         rows, dirty, scripts = _listing(repo, pool)
     names = set(rows) | dirty
@@ -143,7 +147,14 @@ def _scan(repo):
             continue  # deleted: the same key as once its deletion is committed
         if value:
             digest.update(("%s\0%s\n" % (path, value)).encode("utf-8", "surrogateescape"))
-    return digest.hexdigest(), declared
+    edited = 0.0
+    for path in names:
+        if path.endswith((".cs", ".csproj")) and _scanned(repo, path, folders):
+            try:
+                edited = max(edited, os.stat(os.path.join(repo, path)).st_mtime)
+            except OSError:
+                continue  # deleted
+    return digest.hexdigest(), declared, edited
 
 
 def _scanned(repo, path, folders):
@@ -176,13 +187,36 @@ def _stamped(repo):
         return ""
 
 
-def current(repo):
-    """IMPORT=CURRENT, STALE, NO_PROJECT or FAILED, writing nothing: for a launcher that may not import."""
+def _holds_code(repo, edited):
+    """Whether the built assembly is as new as the last C# edit. The stamp stands in for a build that wrote no
+    assembly, because the edited source is one the project leaves out."""
+    projects = list(repo.glob("*.csproj"))
+    if not projects:
+        return True
+    try:
+        built = min((repo / ASSEMBLIES / (project.stem + ".dll")).stat().st_mtime for project in projects)
+    except OSError:
+        return False
+    stamp = repo / BUILT
+    return edited <= max(built, stamp.stat().st_mtime if stamp.exists() else 0.0)
+
+
+def _lag(repo, code_current):
+    """What the checkout needs before a launch: "import", "build" or "" for nothing."""
+    key, _, edited = _scan(repo)
+    if _stamped(repo) != key:
+        return "import"
+    return "" if not code_current or _holds_code(repo, edited) else "build"
+
+
+def current(repo, code_current=True):
+    """IMPORT=CURRENT, STALE, NO_PROJECT or FAILED, writing nothing: for a launcher that may not import. A caller that
+    only loads scenes, and runs none of their code, passes `code_current=False`."""
     repo = Path(repo).resolve()
     if not (repo / "project.godot").is_file():
         return "IMPORT=NO_PROJECT"
     try:
-        return "IMPORT=CURRENT" if _stamped(repo) == _scan(repo)[0] else "IMPORT=STALE"
+        return "IMPORT=STALE" if _lag(repo, code_current) else "IMPORT=CURRENT"
     except OSError as error:
         return "IMPORT=FAILED reason=%s" % error
 
@@ -201,11 +235,20 @@ def _run(command, repo, out, deadline, env=None):
     return code
 
 
-def _build(repo, out, deadline):
+def _build(repo, out, deadline, timeout_s, log):
+    """The outcome line of a build that did not succeed, or ""."""
     projects = sorted(repo.glob("*.csproj"))
     # Named, because a folder holding a solution and projects of other names is ambiguous to MSBuild.
     target = projects[0] if len(projects) == 1 else repo
-    return _run([shutil.which("dotnet") or "dotnet", "build", str(target), "-nodeReuse:false"], repo, out, deadline)
+    began = time.time()  # an edit made while it builds is newer than the build
+    code = _run([shutil.which("dotnet") or "dotnet", "build", str(target), "-nodeReuse:false"], repo, out, deadline)
+    if code is None:
+        return "IMPORT=TIMEOUT reason=the build outran %g s; log %s" % (timeout_s, log)
+    if code:
+        return "IMPORT=BUILD_FAILED reason=dotnet build exited %d; log %s" % (code, log)
+    (repo / BUILT).touch()
+    os.utime(repo / BUILT, (began, began))
+    return ""
 
 
 def _import(repo, engine_bin, out, deadline):
@@ -221,14 +264,14 @@ def _import(repo, engine_bin, out, deadline):
 
 
 def ensure(repo, log=None, *, wait_s, timeout_s, engine=None, engine_bin=None, build=True, force=False,
-           ignore_editor=False):
+           ignore_editor=False, code_current=False):
     """The outcome line. One import per checkout at a time: a second caller waits, then reads the first one's stamp.
     `engine(repo, log) -> exit code` replaces the engine launch in proofs."""
     repo = Path(repo).resolve()
     if not (repo / "project.godot").is_file():
         return "IMPORT=NO_PROJECT"
     try:
-        if not force and _stamped(repo) == _scan(repo)[0]:
+        if not force and not _lag(repo, code_current):
             return "IMPORT=CURRENT"
         if not ignore_editor and editor_live_build_guard.is_live(str(repo)):
             return "IMPORT=LIVE_EDITOR"
@@ -237,16 +280,18 @@ def ensure(repo, log=None, *, wait_s, timeout_s, engine=None, engine_bin=None, b
         if lock is None:
             return "IMPORT=BUSY reason=another import of this checkout still runs after %g s" % wait_s
         try:
-            if not force and _stamped(repo) == _scan(repo)[0]:
+            lag = "import" if force else _lag(repo, code_current)
+            if not lag:
                 return "IMPORT=CURRENT"
-            return _run_import(repo, Path(log) if log else repo / LOG, timeout_s, engine, engine_bin, build)
+            return _run_import(repo, Path(log) if log else repo / LOG, timeout_s, engine, engine_bin, build,
+                               build_only=lag == "build")
         finally:
             _file_lock.release(lock)
     except (OSError, ValueError) as error:
         return "IMPORT=FAILED reason=%s" % error
 
 
-def _run_import(repo, log, timeout_s, engine, engine_bin, build):
+def _run_import(repo, log, timeout_s, engine, engine_bin, build, build_only=False):
     began = time.monotonic()
     deadline = began + timeout_s
     has_csproj = any(repo.glob("*.csproj"))
@@ -255,11 +300,11 @@ def _run_import(repo, log, timeout_s, engine, engine_bin, build):
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "wb") as out:
         if has_csproj and build:
-            code = _build(repo, out, deadline)
-            if code is None:
-                return "IMPORT=TIMEOUT reason=the build outran %g s; log %s" % (timeout_s, log)
-            if code:
-                return "IMPORT=BUILD_FAILED reason=dotnet build exited %d; log %s" % (code, log)
+            failed = _build(repo, out, deadline, timeout_s, log)
+            if failed:
+                return failed
+        if build_only:
+            return "IMPORT=CURRENT"
         out.flush()
         code = engine(repo, log) if engine else _import(repo, engine_bin, out, deadline)
     if code is None:
@@ -269,7 +314,7 @@ def _run_import(repo, log, timeout_s, engine, engine_bin, build):
         return "IMPORT=FAILED exit=%d reason=the engine import %s; log %s" % (
             code, "may have left its cache partial" if cached else "left no cache", log)
     # Read again: the import writes an .import or .uid file beside each new asset.
-    key, declared = _scan(repo)
+    key, declared, _ = _scan(repo)
     missing = _missing_classes(repo, declared)
     if missing:
         return "IMPORT=FAILED reason=the class cache lacks %d declared C# global classes (%s): build the checkout " \
@@ -285,6 +330,7 @@ def main():
     parser.add_argument("--require-import", action="store_true", help="exit 1 unless the checkout is now imported")
     parser.add_argument("--check", action="store_true", help="answer CURRENT or STALE and write nothing")
     parser.add_argument("--force", action="store_true", help="import even when the stamp matches")
+    parser.add_argument("--code-current", action="store_true", help="also build when a C# file is newer than the assembly")
     parser.add_argument("--no-build", action="store_true", help="never run dotnet build")
     parser.add_argument("--ignore-editor", action="store_true", help="only for an editor process already dead")
     parser.add_argument("--timeout", type=float, help="seconds for the build and the import together")
@@ -296,7 +342,7 @@ def main():
         parser.error("--timeout <s> and --wait <s> are required without --check")
     else:
         line = ensure(args.checkout, args.log, wait_s=args.wait, timeout_s=args.timeout, build=not args.no_build,
-                      force=args.force, ignore_editor=args.ignore_editor)
+                      force=args.force, ignore_editor=args.ignore_editor, code_current=args.code_current)
     print(line, flush=True)
     answer = line.split(" ")[0]
     ok = IMPORTED if args.require_import else IMPORTED + NOT_OURS_TO_IMPORT

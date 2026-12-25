@@ -32,16 +32,16 @@ FIX = ("run the MCP bridge in a linked worktree: create one under .claude/worktr
        "(rules/godot_files.md §MCP tools).")
 
 
-def not_imported(path):
+def not_imported(path, runs_code):
     """The deny for a project the engine would open out of step with its files, else None."""
     import engine_import  # here, so an importer that cannot load denies through main() rather than crash open
-    line = engine_import.current(path)
+    line = engine_import.current(path, code_current=runs_code)
     if line in ("IMPORT=CURRENT", "IMPORT=NO_PROJECT"):
         return None
     path, scripts = os.path.abspath(path).replace("\\", "/"), SCRIPTS.replace("\\", "/")
     return (f"'{path}' is not imported as it stands ({line}) and the MCP server's own import does not build it; run "
             f'pwsh -NoProfile -File "{scripts}/engine_run.ps1" -Exec -Repo "{path}" python3 "{scripts}/engine_import.py" '
-            f'"{path}" --require-import --timeout 360 --wait 360, then retry this call (rules/godot_files.md §MCP tools).')
+            f'"{path}" --require-import --code-current --timeout 360 --wait 360, then retry this call (rules/godot_files.md §MCP tools).')
 
 
 def verdict(payload):
@@ -56,13 +56,13 @@ def verdict(payload):
     if not os.path.isdir(path):
         return f"projectPath '{raw}' is not a readable directory; " + FIX
     if tool in HEADLESS_READS:
-        return not_imported(path)
+        return not_imported(path, runs_code=False)
     dirs = git_dirs(path)
     if dirs is None:
         return f"projectPath '{raw}' is not inside a git worktree; " + FIX
     if dirs[0] == dirs[1]:
         return f"projectPath '{raw}' is a main checkout that other sessions share; " + FIX
-    return not_imported(path)
+    return not_imported(path, runs_code=True)
 
 
 def main():
