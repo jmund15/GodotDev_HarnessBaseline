@@ -42,7 +42,7 @@ def main():
 
     def import_with(import_root, run):
         with patch.object(scg, "get_godot_bin", lambda: "godot"), patch("engine_import._run", run), \
-                patch("engine_import._scan", lambda _repo: ("key", {})), \
+                patch("engine_import._scan", lambda _repo: ("key", {}, 0.0)), \
                 patch.dict(os.environ, {"HARNESS_LIVE_EDITOR_CHECKOUTS": ""}), \
                 patch("engine_userdata.require_project_engine", lambda *_a: None), \
                 patch("engine_userdata.isolation", lambda _r: {"USERDIR": "x", "APPDATA": str(import_root / "userdata")}):
