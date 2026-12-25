@@ -387,6 +387,9 @@ def proof_env(temp_root, timeout, root=None, *, pytest_lane=False):
     if "PATH" in env:
         env["PATH"] = _proof_path(env["PATH"])
     env.pop("MSYSTEM", None)
+    # A Claude session sets it and the main check's runner does not; it decides whether `shutil.which` looks in the
+    # current folder first.
+    env.pop("NODEFAULTCURRENTDIRECTORYINEXEPATH", None)
     sandbox_slots = os.path.join(temp_root, "slots")
     env["HARNESS_SLOT_DIR"] = sandbox_slots
     # A lane is loaned to the proof: the code it exercises (a case pool) takes none of its own.

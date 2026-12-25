@@ -263,7 +263,8 @@ class EngineRunTests(unittest.TestCase):
             assembly = repo / ".godot/mono/temp/bin/Debug/Game.dll"
             assembly.parent.mkdir(parents=True)
             assembly.write_text("x", encoding="utf-8")
-            self.assertEqual(0, self.launch(base, env, "--path", str(repo), "x.tscn").returncode)
+            first = self.launch(base, env, "--path", str(repo), "x.tscn")
+            self.assertEqual(0, first.returncode, first.stdout + first.stderr)
             (repo / "A.cs").write_text("class A {}", encoding="utf-8")
             (base / "calls.log").unlink()
             self.launch(base, env, "-Exec", "-Repo", str(repo), str(base / "dotnet.cmd"), "test")

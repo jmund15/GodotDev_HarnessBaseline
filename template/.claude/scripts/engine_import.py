@@ -241,7 +241,10 @@ def _build(repo, out, deadline, timeout_s, log):
     # Named, because a folder holding a solution and projects of other names is ambiguous to MSBuild.
     target = projects[0] if len(projects) == 1 else repo
     began = time.time()  # an edit made while it builds is newer than the build
-    code = _run([shutil.which("dotnet") or "dotnet", "build", str(target), "-nodeReuse:false"], repo, out, deadline)
+    # Absolute, because Windows finds a program in the caller's folder as `.\dotnet.CMD` and the build runs in `repo`.
+    dotnet = shutil.which("dotnet")
+    code = _run([os.path.abspath(dotnet) if dotnet else "dotnet", "build", str(target), "-nodeReuse:false"], repo, out,
+                deadline)
     if code is None:
         return "IMPORT=TIMEOUT reason=the build outran %g s; log %s" % (timeout_s, log)
     if code:
