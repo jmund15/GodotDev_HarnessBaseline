@@ -152,7 +152,7 @@ class EngineRunTests(unittest.TestCase):
             self.assertIn("<a b.tscn>", result.stdout)
 
     def test_colon_bearing_user_arguments_pass_through_intact(self):
-        argv = ["--path", ".", "res://Playtest/Probes/x.tscn", "--",
+        argv = ["--path", str(ROOT), "res://Playtest/Probes/x.tscn", "--",
                 "--strip-out=res://art_pipeline/.review/a/", "--seed=1", "-x:y", "C:/abs/path"]
         result = run("-DryRun", *argv)
         self.assertEqual(0, result.returncode, result.stderr)
@@ -177,9 +177,23 @@ class EngineRunTests(unittest.TestCase):
             self.assertEqual(["--path", proj, "--log-file", str(Path(caller) / "logs" / "run.log"), "res://x.tscn",
                               "--", "--log-file", "user/arg.log"], result.stdout.splitlines())
 
+    def test_the_engine_always_names_its_project_in_full(self):
+        # GodotProcess.ps1 reads whose game a process is from its command line, and one it cannot place counts as
+        # live on every checkout: a game started with `--path .` stopped the test runs of every other lane.
+        with tempfile.TemporaryDirectory() as caller:
+            (Path(caller) / "sub").mkdir()
+            (Path(caller) / "project.godot").write_text("", encoding="utf-8")
+            for given, named in ((["--path", "."], caller), (["--path", "sub"], str(Path(caller) / "sub")), ([], caller)):
+                result = subprocess.run(
+                    ["pwsh", "-NoProfile", "-File", str(SCRIPT), "-DryRun", *given, "res://x.tscn", "--", "--path", "."],
+                    capture_output=True, text=True, cwd=caller)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(["--path", named, "res://x.tscn", "--", "--path", "."],
+                                 [line.rstrip("\\/") for line in result.stdout.splitlines()], given)
+
     def test_absolute_and_engine_scheme_log_files_pass_through(self):
         for log in ("C:/abs/run.log", "user://logs/run.log", "res://run.log"):
-            argv = ["--path", ".", "--log-file", log, "res://x.tscn"]
+            argv = ["--path", str(ROOT), "--log-file", log, "res://x.tscn"]
             result = run("-DryRun", *argv)
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual(argv, result.stdout.splitlines(), log)
@@ -240,6 +254,26 @@ class EngineRunTests(unittest.TestCase):
             self.assertNotIn("--harness-imported", calls[1])
             self.assertIn("IMPORT=RAN", result.stderr)
             self.assertEqual(1, (result.stdout + result.stderr).count("IMPORT="), "the launcher checked it again")
+
+    def test_a_launch_after_a_code_edit_builds_first_and_a_test_run_does_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, repo, env = self.planted(tmp)
+            env["PATH"] = str(base) + os.pathsep + env["PATH"]
+            (repo / "Game.csproj").write_text("<Project/>", encoding="utf-8")
+            assembly = repo / ".godot/mono/temp/bin/Debug/Game.dll"
+            assembly.parent.mkdir(parents=True)
+            assembly.write_text("x", encoding="utf-8")
+            self.assertEqual(0, self.launch(base, env, "--path", str(repo), "x.tscn").returncode)
+            (repo / "A.cs").write_text("class A {}", encoding="utf-8")
+            (base / "calls.log").unlink()
+            self.launch(base, env, "-Exec", "-Repo", str(repo), str(base / "dotnet.cmd"), "test")
+            self.assertEqual(["dotnet test"], [" ".join(call.split()[:2]) for call in self.calls(base)])
+            (base / "calls.log").unlink()
+            result = self.launch(base, env, "--path", str(repo), "x.tscn")
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            calls = self.calls(base)
+            self.assertEqual(["dotnet build", "godot --path"], [" ".join(call.split()[:2]) for call in calls])
+            self.assertNotIn("--import", calls[1], "the edit declares no class, so nothing is imported")
 
     def test_without_a_path_the_callers_project_is_the_one_imported(self):
         with tempfile.TemporaryDirectory() as tmp:

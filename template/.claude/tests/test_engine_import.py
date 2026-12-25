@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -233,6 +234,38 @@ class EngineImport(unittest.TestCase):
         self.assertEqual((self.outcome(build=False), self.runs, self.calls.exists()), ("IMPORT=NOT_BUILT", 0, False))
         self.write(".godot/mono/temp/bin/Debug/Game.dll", "x")
         self.assertEqual((self.outcome(build=False), self.runs, self.calls.exists()), ("IMPORT=RAN", 1, False))
+
+    def test_a_launch_never_runs_code_older_than_its_sources(self):
+        # A method edit leaves the import as it was, so the launcher ran the old assembly and its film showed old code.
+        self.write("Game.csproj", '<Project Sdk="Godot.NET.Sdk/4.8.0">\n')
+        dll = self.repo / ".godot/mono/temp/bin/Debug/Game.dll"
+        self.write(dll.relative_to(self.repo).as_posix(), "x")
+        self.assertEqual(self.outcome(build=False), "IMPORT=RAN")
+
+        def aged(path, seconds):
+            stamp = time.time() - seconds
+            os.utime(self.repo / path, (stamp, stamp))
+
+        for path in ("Game.csproj", "Code/A.cs"):
+            aged(path, 100)
+        aged(dll, 50)
+        self.assertEqual(self.command("--check"), (0, "IMPORT=CURRENT"))
+        self.assertEqual(self.line(code_current=True), "IMPORT=CURRENT")
+        self.assertFalse(self.calls.exists(), "nothing changed, so nothing is built")
+
+        aged("Code/A.cs", 10)
+        self.assertEqual(self.command("--check"), (1, "IMPORT=STALE"))
+        self.assertEqual(self.line(), "IMPORT=CURRENT", "a test run builds for itself")
+        self.assertFalse(self.calls.exists())
+        with mock.patch.dict(os.environ, {"HARNESS_LIVE_EDITOR_CHECKOUTS": str(self.repo)}):
+            self.assertEqual(self.outcome(code_current=True), "IMPORT=LIVE_EDITOR")
+        with mock.patch.dict(os.environ, {"FAKE_DOTNET_EXIT": "1"}):
+            self.assertEqual(self.outcome(code_current=True), "IMPORT=BUILD_FAILED")
+        self.assertEqual(self.command("--check"), (1, "IMPORT=STALE"), "a failed build leaves the old assembly")
+        self.assertEqual((self.outcome(code_current=True), self.runs), ("IMPORT=CURRENT", 1), "no second import")
+        # The planted build writes no assembly, as a real one does not for a source its project leaves out.
+        self.assertEqual(self.command("--check"), (0, "IMPORT=CURRENT"))
+        self.assertEqual(len(self.calls.read_text(encoding="utf-8").splitlines()), 2)
 
     def test_a_live_editor_keeps_its_cache_unless_told_to_ignore_it(self):
         self.git("status")

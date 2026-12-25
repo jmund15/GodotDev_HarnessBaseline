@@ -93,11 +93,15 @@ class RuntimeMcpWorktreeGuardTests(unittest.TestCase):
         (folder / "project.godot").write_text("", encoding="utf-8")
         (folder / ".gitignore").write_text(".godot/\n", encoding="utf-8")
         if stamped:
-            code = ("import sys; sys.path.insert(0, sys.argv[1]); import engine_import as e; "
-                    "from pathlib import Path; stamp = Path(sys.argv[2]) / e.STAMP; "
-                    "stamp.parent.mkdir(parents=True); stamp.write_text(e._scan(sys.argv[2])[0])")
-            subprocess.run([sys.executable, "-c", code, str(HOOK.parents[1] / "scripts"), str(folder)], check=True)
+            self.stamp(folder)
         return folder
+
+    @staticmethod
+    def stamp(folder):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import engine_import as e; "
+                "from pathlib import Path; stamp = Path(sys.argv[2]) / e.STAMP; "
+                "stamp.parent.mkdir(parents=True); stamp.write_text(e._scan(sys.argv[2])[0])")
+        subprocess.run([sys.executable, "-c", code, str(HOOK.parents[1] / "scripts"), str(folder)], check=True)
 
     def test_a_stale_project_is_denied_with_the_import_command(self):
         stale = self.project("stale")
@@ -113,6 +117,15 @@ class RuntimeMcpWorktreeGuardTests(unittest.TestCase):
         ready = self.project("ready", stamped=True)
         for tool in ("mcp__godot__run_project", "mcp__godot__get_scene_tree"):
             self.assertEqual("allow", self.decide(tool, {"projectPath": str(ready)})[0], tool)
+
+    def test_code_newer_than_its_build_stops_a_run_and_not_a_scene_read(self):
+        ready = self.project("edited")
+        (ready / "Game.csproj").write_text("<Project/>", encoding="utf-8")
+        self.stamp(ready)
+        decision, reason = self.decide("mcp__godot__run_project", {"projectPath": str(ready)})
+        self.assertEqual("deny", decision, "no assembly holds the code yet")
+        self.assertIn("--code-current", reason)
+        self.assertEqual("allow", self.decide("mcp__godot__get_scene_tree", {"projectPath": str(ready)})[0])
 
     def test_a_scene_read_is_not_held_to_the_linked_worktree_rule(self):
         ready = self.project("own", linked=False, stamped=True)

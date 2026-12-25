@@ -102,36 +102,6 @@ $runStartedAt = Get-Date
 . (Join-Path $PSScriptRoot 'PeerActivity.ps1')
 $null = Enter-KeepAwake
 
-function Get-SuiteTreeDigest {
-    param([string] $Repo, [string] $DigestScript)
-    try {
-        . $DigestScript
-        (Get-TreeDigest -Repo $Repo).digest
-    } catch { '' }
-}
-
-function Save-SuiteGreen {
-    param([string] $Repo, [string] $Path, [string] $Trx, [string] $Filter, [double] $ElapsedSec,
-          [datetime] $StartedAt, [string] $TreeDigest, [string] $DigestScript)
-    $record = @{ filter = $Filter; elapsedSec = $ElapsedSec }
-    if ($TreeDigest -and (Test-Path -LiteralPath $Trx) -and
-        (Get-Item -LiteralPath $Trx).LastWriteTimeUtc -ge $StartedAt.ToUniversalTime()) {
-        $endDigest = Get-SuiteTreeDigest -Repo $Repo -DigestScript $DigestScript
-        if ($endDigest -and $TreeDigest -eq $endDigest) {
-            $record.treeDigest = $TreeDigest
-            $record.startedAt = $StartedAt.ToUniversalTime().ToString('o')
-            $record.finishedAt = (Get-Date).ToUniversalTime().ToString('o')
-            $record.trxPath = [IO.Path]::GetFullPath($Trx)
-            $record.trxSha256 = (Get-FileHash -LiteralPath $Trx -Algorithm SHA256).Hash.ToLowerInvariant()
-        }
-    }
-    $temp = "$Path.$([guid]::NewGuid().ToString('N')).tmp"
-    try {
-        $record | ConvertTo-Json | Set-Content -LiteralPath $temp -Encoding utf8
-        Move-FileIntoPlace -TempPath $temp -Path $Path
-    } finally { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
-}
-
 # One line per pre-work phase, so a phase's share of the run's wall is measured, not guessed.
 function Write-PhaseMs {
     param([string] $Name, [int64] $Ms)
@@ -230,7 +200,6 @@ $runDir   = if ($runRoot) { Join-Path $runRoot $safe } else { '' }
 $trxPath  = if ($runRoot) { Join-Path $runDir "$safe.trx" } else { '' }
 $passTrx = if ($trxPath) { $trxPath } else { Join-Path $repo "TestResults\$safe.trx" }
 $godotLog = if ($runRoot) { Join-Path $runDir 'godot_test.log' } else { Join-Path $repo 'TestResults\godot_test.log' }
-$lastGreen = Join-Path $logDir "$safe.green"
 if (-not $PSBoundParameters.ContainsKey('TimeoutMs')) {
     $TimeoutMs = Get-SuiteDefaultCeilingMs -Repo $repo
 }
@@ -659,9 +628,6 @@ try {
 
     # --- Up to 2 attempts: a cold-boot / pipe-collision / orphan silent-skip self-heals on re-run
     #     (the failed attempt warms the .NET JIT + OS file cache and frees the pipe). ----
-    $digestScript = Join-Path $PSScriptRoot 'TreeDigest.ps1'
-    # Held gate children already have the gate's tree checks; only standalone narrow runs transfer here.
-    $suiteTreeDigest = if (-not $HeldCheckout) { Get-SuiteTreeDigest -Repo $repo -DigestScript $digestScript } else { '' }
     $maxAttempts = $bounds.MaxAttempts
     $attempt = 0
     while ($true) {
@@ -779,10 +745,6 @@ try {
             }
             Write-Output '  Before bisecting the change under test: re-run this exact filter in the PRIMARY checkout. A fresh worktree is not a control'
             Write-Output '  (.runsettings is gitignored, .godot is cold). Bisect the FILTER, not the code.'
-        }
-        if ($code -eq 0 -and -not $skip) {
-            Save-SuiteGreen -Repo $repo -Path $lastGreen -Trx $passTrx -Filter $Filter -ElapsedSec $secs `
-                -StartedAt $runStartedAt -TreeDigest $suiteTreeDigest -DigestScript $digestScript
         }
         Write-Output "LOG=$log"
         exit $code
