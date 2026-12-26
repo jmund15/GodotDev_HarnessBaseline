@@ -46,7 +46,7 @@ A `reference/` path below without "read" arrives on its own, when its artifact i
 - The brief's premises, paths, done-condition and the change's runs, a judged job's launch check and the return checklist: `reference/brief_checks.md`.
 - A job leaves an item open for the owner only when its answer turns on an input only the owner holds, and names that input and where it looked. The brief sets no wider test (a rule or a limit it touches, sides that disagree), because more reading settles those.
 - Read the preflight (`tools/dispatch_size.py`): its fit line gives each job's reading against its compaction point with room for work, and it lists every unmet launch precondition; a clean preflight is the launch's go. Check required reading outside its scan, including standing doctrine. If the set does not fit, hand paths and search targets for on-demand reads. `-M` only resumes a run already past its default window, because it can bill the whole run at a long-context rate (`reference/dispatch_rows.md` §A larger window).
-- A multi-job run is marked concurrent, and `guards/single_flight.json` owns what its rail bars. A job needing a machine-wide single-flight tool gets its own dispatch; runtime-test jobs use a solo dispatch or a chain lane within the runtime-slot rule (§2).
+- In a multi-job run, jobs that share a checkout are barred from single-flight tools, runtime tests included (`guards/single_flight.json`); a job alone in a `workdir` of its own is not. A job that needs one gets its own worktree, a chain lane or its own dispatch, within the runtime-slot rule (§2).
 - Tell the owner one line before dispatch: the jobs, their models, and what waits on them.
 - Which rows a job lists and its cache lifetime: `reference/dispatch_rows.md`.
 

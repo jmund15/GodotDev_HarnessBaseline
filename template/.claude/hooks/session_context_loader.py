@@ -244,6 +244,31 @@ def setup_submodule(root: Path) -> str:
     return "FIXED (" + done + ")"
 
 
+HISTORY_TIMEOUT_S = 120
+
+
+def setup_history(root: Path) -> str:
+    """Cloud only. The cloud clones the last 50 commits, and a search or a merge base over a cut log reads older work
+    as missing, so this fetches the rest for the checkout and its submodules."""
+    checkouts = [root] + [root / path for prefix, _, path in submodule_status(root) or [] if prefix != "-"]
+    fetched, failed = [], []
+    for checkout in checkouts:
+        try:
+            if _git_run.run(["rev-parse", "--is-shallow-repository"], timeout=15, cwd=str(checkout)).text.strip() != "true":
+                continue
+            result = _git_run.run(["fetch", "--quiet", "--unshallow", "origin"], timeout=HISTORY_TIMEOUT_S, cwd=str(checkout))
+            if result.returncode == 0:
+                fetched.append(checkout.name)
+            else:
+                failed.append(f"{checkout.name}: {result.err_text.strip()[:120]}")
+        except Exception as exc:
+            failed.append(f"{checkout.name}: {type(exc).__name__}")
+    if failed:
+        return ("FAILED (" + "; ".join(failed) + "); its log is cut short, so a commit missing from it may exist: "
+                "run git fetch --unshallow there")
+    return "FIXED (fetched the full history of " + ", ".join(fetched) + ")" if fetched else "OK"
+
+
 def skill_listing_banner(root: Path, input_data: dict) -> str:
     """One line naming skill-listing entries no file of ours authors and no ruling keeps; empty when none. `main` prints it to an owner session only."""
     transcript = input_data.get("transcript_path")
@@ -448,6 +473,8 @@ def main():
 
     # --- Worktree/cloud setup (runs for ALL sessions, idempotent) ---
     setup_results["submodule"] = setup_submodule(root)
+    if cloud:
+        setup_results["history"] = setup_history(root)
     submodule_ready = setup_results["submodule"] == "OK" or setup_results["submodule"].startswith("FIXED (")
     for status in _step_results("setup", root, source, worktree, cloud, submodule_ready):
         setup_results.update(status)

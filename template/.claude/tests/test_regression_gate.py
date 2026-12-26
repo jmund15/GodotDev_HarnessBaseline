@@ -68,6 +68,40 @@ def coordinator_lane(tmp):
           rc == 0 and "after=True:" in out, f"rc={rc} {out!r} {err[-300:]!r}")
 
 
+# The gate builds the game, then the library's own project. `dotnet` is a stub that fails only the project it is told to.
+BUILD_BODY = r"""
+$gate = [System.Management.Automation.Language.Parser]::ParseFile('{tool}', [ref]$null, [ref]$null)
+$fn = @($gate.FindAll({{ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-GateBuild' }}, $true))
+if ($fn.Count -ne 1) {{ 'NO-BUILD-FUNCTION'; exit 3 }}
+. ([scriptblock]::Create($fn[0].Extent.Text))
+function dotnet {{
+    $global:LASTEXITCODE = if ($args[1] -like '*{failing}') {{ 1 }} else {{ 0 }}
+}}
+$build = Invoke-GateBuild -Repo '{repo}'
+"code=$($build.Code)"
+"""
+
+
+def build_stage(tmp):
+    repo = os.path.join(tmp, "game")
+    os.makedirs(os.path.join(repo, "Jmodot"))
+    open(os.path.join(repo, "Jmodot", "Jmodot.csproj"), "w").close()
+
+    def code(failing, root=repo):
+        body = BUILD_BODY.format(tool=TOOL.replace("'", "''"), repo=root.replace("'", "''"), failing=failing)
+        rc, out, err = drive(body, tmp, None)
+        return out.strip().splitlines()[-1] if out.strip() else f"rc={rc} {err[-300:]!r}"
+
+    got = code("Jmodot.csproj")
+    check("a library that does not compile alone fails the build", got == "code=1", got)
+    got = code("never")
+    check("a game and a library that compile pass the build", got == "code=0", got)
+    plain = os.path.join(tmp, "plain")
+    os.makedirs(plain)
+    got = code("Jmodot.csproj", plain)
+    check("a checkout with no library project builds only itself", got == "code=0", got)
+
+
 def main(tmp):
     rc, _, _ = pwsh(["-File", TOOL, "-RouteOnly", "-IgnoreEditor", "-Repo", os.path.join(tmp, "missing")], tmp)
     check("a missing -Repo exits non-zero", rc != 0, f"rc={rc}")
@@ -76,6 +110,7 @@ def main(tmp):
     check("-RouteOnly prints the checkout and exits 0",
           rc == 0 and "ROUTE=" in out and os.path.samefile(route, tmp), f"rc={rc} {out!r} {err!r}")
     coordinator_lane(tmp)
+    build_stage(tmp)
 
 
 if __name__ == "__main__":

@@ -320,9 +320,9 @@ def skill_in_context(session_id, name, agent_id="", transcript_path=None, root=N
     """True when skill `name` was loaded since the session started or last compacted, in the subagent's own
     context when `agent_id` is given; one load counts, whichever checkout's copy it read. With the main thread's
     `transcript_path`, a skill the client re-attached whole after the latest compaction counts too, but only while
-    that copy's body matches the skill's `SKILL.md` under `root` (`_compaction_record.skill_file_digest`), since
+    that copy's body matches the file it loads under `root` (`_compaction_record.skill_file_digest`), since
     the attachment is a session-start snapshot and can be stale. The first such read marks every current skill of
-    that attachment. A skill with no `SKILL.md` on disk (bundled or plugin) cannot go stale, so it counts. `root`
+    that attachment. A skill with no file there (bundled or plugin) cannot go stale, so it counts. `root`
     defaults to `CLAUDE_PROJECT_DIR` (a Git Bash `/c/...` spelling is converted for Windows Python) else the cwd.
     A root that is no readable directory is an unknown, so no attached copy counts. An attachment not yet on disk,
     or an unreadable transcript, counts as not re-attached."""

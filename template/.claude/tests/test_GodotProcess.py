@@ -64,6 +64,7 @@ def main(tmp):
     start_stamp(tmp, batch)
     launch_seams(tmp, batch)
     project_manager(batch)
+    bare_path(batch, tmp)
     batch.run(tmp, TOOL)
     process_tree(tmp)
     launch_runs(tmp)
@@ -100,6 +101,32 @@ def project_manager(batch):
         check("Get-LiveEditor skips the Project Manager and keeps the unknown-checkout editors",
               got.get("LIVE") == "502,504", f"{out!r}")
     batch.add(PM_BODY, verify)
+
+
+BARE_PATH_BODY = r"""
+$mine = Join-Path $env:PROOF_TMP 'mine'
+$peer = Join-Path $env:PROOF_TMP 'peer'
+function Test-HasMainWindow { param([int] $ProcessId) $true }
+function Get-ProcessFolder { param([object] $Proc) @{ 511 = $peer; 512 = $mine; 514 = (Join-Path $env:PROOF_TMP 'no_project') }[[int] $Proc.ProcessId] }
+$map = @{}
+foreach ($id in 511, 512, 513, 514) {
+    $map[$id] = [pscustomobject]@{ ProcessId = $id; ParentProcessId = 8948; Name = 'Godot_v4.8.exe'; CommandLine = 'C:\Godot\Godot_v4.8.exe --path . res://x.tscn'; ExecutablePath = 'C:\Godot\Godot_v4.8.exe'; CreationDate = (Get-Date) }
+}
+'BLOCKS=' + ((@(Get-LiveEditor -Checkout $mine -Map $map) | ForEach-Object { $_.ProcessId } | Sort-Object) -join ',')
+"""
+
+
+def bare_path(batch, tmp):
+    """A game started by hand as `--path .` names no checkout: the folder it works in does. Seen 2026-12-25, when one
+    session's game stopped every other checkout's test runs."""
+    for name in ("mine", "peer"):
+        os.makedirs(os.path.join(tmp, name))
+        open(os.path.join(tmp, name, "project.godot"), "w", encoding="utf-8").close()
+
+    def verify(rc, out, err):
+        check("a `--path .` game blocks its own checkout and any it cannot be told from, never a peer's",
+              rc == 0 and kv(out).get("BLOCKS") == "512,513,514", f"rc={rc} {out!r} {err[-300:]!r}")
+    batch.add(BARE_PATH_BODY, verify)
 
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "agent_fixtures", "linux_proc", "dotnet_test_capture.json")

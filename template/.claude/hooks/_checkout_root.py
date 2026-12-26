@@ -115,7 +115,7 @@ def repo_fact(folder, name, ask):
     return answer
 
 
-def layout(start, timeout=10):
+def layout(start, timeout=30):
     """The repository `start` lies in, or None when git answers that it lies in none. Raises the launcher's
     OSError or SubprocessError when git cannot run, so each caller keeps its own failure answer. Asked of git once
     per folder while `repo_fact`'s stamp holds."""
@@ -197,7 +197,7 @@ def payload_cwd(payload):
 
 def _git_line(cwd, *argv):
     try:
-        done = _git_run.run(["-C", cwd, *argv], timeout=10)
+        done = _git_run.run(["-C", cwd, *argv])
     except (OSError, subprocess.SubprocessError):
         return ""
     return done.text.strip().replace("\\", "/").rstrip("/") if done.returncode == 0 else ""
@@ -214,7 +214,7 @@ def session_checkout(payload):
     if not cwd:
         return ""
     try:
-        done = _git_run.run(["-C", cwd, "rev-parse", "--show-toplevel", "--show-superproject-working-tree"], timeout=10)
+        done = _git_run.run(["-C", cwd, "rev-parse", "--show-toplevel", "--show-superproject-working-tree"])
     except (OSError, subprocess.SubprocessError):
         return ""
     if done.returncode == 128:
@@ -275,7 +275,7 @@ def declares_harness(found):
     if (found / ".git").exists():
         return True
     try:
-        done = _git_run.run(["ls-files", "--", ".claude"], cwd=str(found), timeout=10)
+        done = _git_run.run(["ls-files", "--", ".claude"], cwd=str(found))
     except (OSError, subprocess.SubprocessError):
         return True
     return done.returncode != 0 or bool(done.text.strip())

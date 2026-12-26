@@ -419,6 +419,34 @@ def main():
         check("a tool that cannot be loaded omits the step (fail open)",
               "workstation" not in env_line(out), env_line(out))
 
+    # A cloud clone holds only its last commits. A cloud start fetches the rest; a local start never asks.
+    with tempfile.TemporaryDirectory(prefix="scl_history_") as tmp:
+        def git(*args, cwd=tmp):
+            return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+        origin, cut = Path(tmp, "origin"), Path(tmp, "cut")
+        git("init", "-q", "-b", "main", str(origin))
+        for n in range(4):
+            git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "c%d" % n,
+                cwd=origin)
+        git("clone", "-q", "--depth", "1", origin.as_uri(), str(cut))
+        check("the planted clone is cut short", git("rev-list", "--count", "HEAD", cwd=cut) == "1")
+        status = scl.setup_history(cut)
+        check("a cut clone gets its whole history", git("rev-list", "--count", "HEAD", cwd=cut) == "4", status)
+        check("the start line says so", status.startswith("FIXED ("), status)
+        check("a whole clone is left alone", scl.setup_history(cut) == "OK")
+        shutil.rmtree(cut, onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+        git("clone", "-q", "--depth", "1", origin.as_uri(), str(cut))
+        git("remote", "set-url", "origin", Path(tmp, "gone").as_uri(), cwd=cut)
+        status = scl.setup_history(cut)
+        check("an unreachable remote is reported, and names the cut log", status.startswith("FAILED (")
+              and "cut short" in status, status)
+        for is_cloud in (True, False):
+            asked = []
+            run_main(cut, dict(patches, is_cloud=lambda v=is_cloud: v,
+                               setup_history=lambda root: asked.append(root) or "OK"))
+            check("a %s start %s for the full history" % (("cloud", "asks") if is_cloud else ("local", "never asks")),
+                  bool(asked) is is_cloud, asked)
+
     # The drift reader against a planted clone: two local commits on top of its upstream.
     with tempfile.TemporaryDirectory(prefix="scl_drift_") as tmp:
         def g(*args, cwd):

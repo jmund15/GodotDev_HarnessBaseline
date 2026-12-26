@@ -6777,6 +6777,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_vault_outbox.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_vault_read.py",
       "layer": "pure",
       "sync": "auto"
@@ -7643,6 +7648,11 @@
     },
     {
       "path": ".claude/tools/user_scope.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tools/vault_outbox.py",
       "layer": "pure",
       "sync": "auto"
     },

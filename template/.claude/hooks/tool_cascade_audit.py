@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Gate: every project `[GlobalClass]` Resource carries `[Tool]`.
+Gate: every `[GlobalClass]` Resource of the project and its framework carries `[Tool]`.
 
 The editor loads a non-`[Tool]` Resource as a bare `Godot.Resource`, so a typed `[Export]` that holds one throws
 InvalidCastException in the editor only, where no runtime test can see it. The policy and what this static check cannot
@@ -26,7 +26,7 @@ CLASS_DECL_RE = re.compile(
     r"^\s*(?:public|internal|private|protected|abstract|sealed|static|partial|new|file|\s)*"
     r"\b(?:class|struct|record)\s+([A-Za-z_]\w*)"
     r"\s*(<[^>{]*>)?"           # group 2: optional generic params (captured for exclusion)
-    r"\s*(?::\s*([^{]+?))?\s*(?:where\b.*)?$",   # group 3: base list
+    r"\s*(?::\s*([^{]+?))?\s*(?:where\b[^{\n]*)?(?:[{;/].*)?$",   # group 3: base list; a body or comment may follow
     re.MULTILINE,
 )
 # Attribute line: starts (after whitespace) with '[' — this anchor excludes the
@@ -76,9 +76,9 @@ def split_bases(base_str: str):
 
 
 def in_project(rel_path: str) -> bool:
-    """False for the Jmodot submodule, tests and addons, whose classes the policy does not gate."""
+    """False for tests and addons, whose classes the policy does not gate. The Jmodot submodule has no gate of its own."""
     p = "/" + rel_path.replace("\\", "/")
-    return not any(f"/{d}/" in p for d in ("Jmodot", "Tests", "addons"))
+    return not any(f"/{d}/" in p for d in ("Tests", "addons"))
 
 
 def parse_files(root: str):
@@ -125,7 +125,7 @@ def parse_files(root: str):
             entry["has_globalclass"] = entry["has_globalclass"] or has_gc
             entry["bases"] += [b for b in bases if b not in entry["bases"]]
             entry["decl_lines"].append((rel, line_idx))
-            # A project path wins over a framework or test one.
+            # A gated path wins over a test or addon one.
             if project and not entry["project"]:
                 entry["rel"], entry["project"] = rel, True
     # `FooAttribute : Attribute` is a C# attribute that collides by simple name with Jmodot's `Attribute` Resource.
@@ -147,7 +147,7 @@ def is_resource(name, types, memo):
 
 
 def missing_tool(types):
-    """Project [GlobalClass] Resources that lack [Tool]."""
+    """Gated [GlobalClass] Resources that lack [Tool]."""
     memo = {}
     return sorted(n for n, e in types.items()
                   if e["project"] and e["has_globalclass"] and not e["has_tool"] and is_resource(n, types, memo))
@@ -205,7 +205,7 @@ def main():
     types = parse_files(root)
     write_resource_allowlist(root, types)
     flagged = missing_tool(types)
-    print(f"Project [GlobalClass] Resources lacking [Tool]: {len(flagged)}")
+    print(f"[GlobalClass] Resources lacking [Tool]: {len(flagged)}")
     for name in flagged:
         print(f"  {name}  ({types[name]['rel']})")
     return 1 if flagged else 0

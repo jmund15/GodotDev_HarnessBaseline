@@ -152,14 +152,14 @@ def main():
         repos.append(repo)
         seed_docs(repo)
         write_cs(repo, "Src/Types.cs",
-                 "public partial class BTCondition : Resource {}\n"
+                 "public partial class AICondition : Resource {}\n"
                  "public partial class Category : Resource {}\n"
                  "public partial class Holder : Node {}\n"
                  "public class Mystery : Unknowable {}\n"
                  "public class Gen<T> : Category {}\n")
         write_cs(repo, "Tests/Typed.cs",
                  "class T {\n"
-                 "  private BTCondition _condition;\n"
+                 "  private AICondition _condition;\n"
                  "  void A() { _condition?.Free(); }\n"
                  "  void B() { var c = new Category(); c.Free(); }\n"
                  "  private Gen<int> _gen;\n"

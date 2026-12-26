@@ -146,7 +146,7 @@ def fixes(content: str, path: str) -> tuple[str, list[str]]:
     code = _NON_CODE.sub(lambda m: ''.join('\n' if c == '\n' else ' ' for c in m.group()), content)
     norm = path.replace('\\', '/')
     resource_scope = not (harness_tail(norm) is not None
-                          or any(part in norm for part in ('/Jmodot/', '/Tests/', '/addons/')))
+                          or any(part in norm for part in ('/Tests/', '/addons/')))
     edits, notes = [], []
     for match in _ATTRS_DECL.finditer(code):
         attrs = match.group('attrs')

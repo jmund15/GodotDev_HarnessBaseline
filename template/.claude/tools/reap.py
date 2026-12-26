@@ -87,8 +87,8 @@ beside the whole transcript. The tool reads no transcript for it, no stop verb, 
               (`leftover_check`) serves this path, the stray path and the shell census.
   ledger      every kill (and every refusal) is appended to .claude/logs/reap_ledger.jsonl.
 
-The kill stops the target's verified tree member by member, deepest first (`taskkill /PID <pid> /F`, never `/T`,
-which walks reused OS parent pids; a child belongs to a parent only if the parent started no later). A launcher
+The kill stops the target's verified tree member by member, deepest first (on Windows `taskkill /PID <pid> /F`, never `/T`,
+which walks reused OS parent pids; elsewhere SIGKILL; a child belongs to a parent only if the parent started no later). A launcher
 detaches its headless claude seat outside that tree, so killing a process whose tree carries launch X also kills each owned process carrying
 SIDECAR_SEAT_LAUNCH_ID=X (its never-kill members spared), printed `KILLED <pid> ... (seat of launch X)`.
 Exit 0 = every target killed (or dry-run); 2 = at least one target refused (nothing partial
@@ -108,6 +108,7 @@ except ImportError:  # pragma: no cover
     ctypes = None
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -1133,9 +1134,37 @@ def orphan_evidence(table, pid):
 
 
 # ----------------------------------------------------------------- act + record
+def _runs(pid):
+    """Off Windows: whether `pid` still runs. A zombie does not: it has ended, and only its parent can clear it."""
+    try:
+        with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as handle:
+            return handle.read().rpartition(")")[2].split()[0] not in ("Z", "X")
+    except (OSError, IndexError):
+        return False
+
+
+def _sigkill(pid):
+    """`taskkill` off Windows: True once the process has ended."""
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    deadline = time.monotonic() + 5
+    while _runs(pid):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.02)
+    return True
+
+
 def taskkill(pid):
-    """Kill the one process `pid`. Never `/T`: it walks the OS parent pids, which Windows reuses, so it can stop a
-    stranger; a tree goes member by member through `kill_subtree_sparing_infra`. Success is the target gone."""
+    """Kill the one process `pid`: `taskkill` on Windows, SIGKILL elsewhere. Never `/T`: it walks the OS parent pids,
+    which Windows reuses, so it can stop a stranger; a tree goes member by member through
+    `kill_subtree_sparing_infra`. Success is the target gone."""
+    if not _on_windows():
+        return _sigkill(int(pid))
     try:
         r = subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
         if r.returncode == 0:

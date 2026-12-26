@@ -167,12 +167,13 @@ def with_rooms(rooms, check):
         value = rooms[transport]
         return ({"transport": transport, "room": value} if value is not None
                 else {"transport": transport, "room": None, "why": "exhausted"})
-    saved = sf.plan_room
+    saved, wish = sf.plan_room, sf.provider_bands.plan_first
     sf.plan_room = room_of
+    sf.provider_bands.plan_first = lambda now=None: None  # the owner's wish is this machine's, not the case's
     try:
         return check()
     finally:
-        sf.plan_room = saved
+        sf.plan_room, sf.provider_bands.plan_first = saved, wish
 
 
 PLAN_OFF = {"transports": dict(PLAN_DATA["transports"], **{"anthropic-secondary": dict(
@@ -547,6 +548,13 @@ CASES = [
                            dict(KJOB, label="r-none", kind="arm", armDisclosure="none", baseBuiltins="Read"),
                            dict(KJOB, label="r-scout", kind="scout")])
      == {"r-bare": True, "r-none": False, "r-scout": True}),
+    ("a job alone in a checkout of its own keeps its engine; jobs that share one, by a path or by none, are barred",
+     lambda: _guard_files([dict(KJOB, label="own", kind="author", workdir=TMP),
+                           dict(KJOB, label="shared-a", kind="author", workdir=HERE),
+                           dict(KJOB, label="shared-b", kind="author", workdir=os.path.join(HERE, "..", "tests")),
+                           dict(KJOB, label="home-named", kind="author", workdir=str(sf.MAIN_CHECKOUT)),
+                           dict(KJOB, label="home", kind="author")])
+     == {"own": False, "shared-a": True, "shared-b": True, "home-named": True, "home": True}),
     ("a none arm in a chain lane is refused, naming the lane",
      lambda: refuses(dict(KJOB, kind="arm", armDisclosure="none", baseBuiltins="Read", _lane="A"), "lane")),
 

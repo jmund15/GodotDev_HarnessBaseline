@@ -92,12 +92,20 @@ class Hook(unittest.TestCase):
         self.assertNotIn('paths:', cloud.stdout)
         self.assertEqual(self.run_hook(cloud=False).stdout, '')
 
-    def plant_status(self, ok, age_minutes, error=None, refusals=()):
+    def plant_status(self, ok, age_minutes, error=None, refusals=(), held_edits=()):
         git_dir = self.base / 'local' / 'vault-git-test'
         git_dir.mkdir(parents=True, exist_ok=True)
         at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - age_minutes * 60))
         (git_dir / 'sync_status.json').write_text(json.dumps(
-            {'at': at, 'ok': ok, 'code': 0 if ok else 1, 'error': error, 'refusals': list(refusals)}), encoding='utf-8')
+            {'at': at, 'ok': ok, 'code': 0 if ok else 1, 'error': error, 'refusals': list(refusals),
+             'heldEdits': list(held_edits)}), encoding='utf-8')
+
+    def test_off_the_cloud_an_edit_that_did_not_merge_is_named_beside_a_healthy_sync(self):
+        self.plant_status(True, 5, held_edits=[{'path': 'Proj/a.md', 'why': 'the same lines changed in the vault'}])
+        result = self.run_hook(cloud=False)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('NOT MERGED 1', result.stdout)
+        self.assertIn('Proj/a.md', result.stdout)
 
     def test_off_the_cloud_a_refused_sync_prints_its_reason(self):
         self.plant_status(False, 5, refusals=[{'kind': 'secret', 'path': 'a.md', 'pattern': 'ghp'}])

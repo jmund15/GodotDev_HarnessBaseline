@@ -64,19 +64,22 @@ def row(label, **overrides):
 def skill_copy(name):
     """The content the client attaches for skill `name`: a `Base directory for this skill:` line, then the
     SKILL.md body with its frontmatter removed. That is the shape cut from the captured attachment at
-    transcript line 2799."""
+    transcript line 2799. A command has no base directory line, and its file is `commands/<name>.md`."""
     path = CLAUDE / "skills" / name / "SKILL.md"
+    command = not path.exists()
+    if command:
+        path = CLAUDE / "commands" / (name + ".md")
     text = path.read_text(encoding="utf-8")
     if text.startswith("---"):
         end = text.find("\n---", 3)
         if end != -1:
             text = text[end + 4:].lstrip("\n")
-    return "Base directory for this skill: %s\n\n%s" % (path.parent, text)
+    return text if command else "Base directory for this skill: %s\n\n%s" % (path.parent, text)
 
 
 def current_attachment(*names, fixture="invoked_skills"):
-    """An `invoked_skills` attachment carrying the current bytes of each named skill. A skill with no
-    project SKILL.md (a bundled one) keeps the fixture's whole copy, which no disk change can stale."""
+    """An `invoked_skills` attachment carrying the current bytes of each named skill or command. A skill with no
+    project file (a bundled one) keeps the fixture's whole copy, which no disk change can stale."""
     by_name = {s["name"]: s["content"] for s in row(fixture)["attachment"]["skills"]}
     skills = []
     for name in names:
@@ -208,7 +211,7 @@ class RetentionTest(unittest.TestCase):
         self.assertTrue(_hook_state.skill_in_context("ret00001", "workflow-authoring", transcript_path=path))
 
     def test_any_skill_with_no_fixed_list(self):
-        path = self.compacted("ret00002")
+        path = self.compacted("ret00002", attachment=current_attachment("sync_subsystems"))
         self.assertTrue(_hook_state.skill_in_context("ret00002", "sync_subsystems", transcript_path=path))
 
     def test_a_truncated_copy_loses_its_marker(self):
@@ -307,7 +310,7 @@ class CompactionOrderTest(unittest.TestCase):
 
 
 class FreshnessTest(unittest.TestCase):
-    """A re-attached copy earns its marker only while its body still matches the skill's SKILL.md on disk.
+    """A re-attached copy earns its marker only while its body still matches the file it loads.
     The stale arm replays the attachment the client wrote at transcript line 2799, trimmed to `orchestration`."""
 
     ROOT = str(CLAUDE.parent)
@@ -344,6 +347,22 @@ class FreshnessTest(unittest.TestCase):
         self.assertFalse(_hook_state.skill_in_context("fresh004", "orchestration", transcript_path=path,
                                                       root=self.ROOT))
 
+
+    def command_credited(self, sid, name, content):
+        attachment = {"type": "attachment", "attachment": {"type": "invoked_skills", "skills": [
+            {"name": name, "path": "projectSettings:" + name, "content": content}]}}
+        return _hook_state.skill_in_context(sid, name, transcript_path=self.planted(sid, attachment), root=self.ROOT)
+
+    def test_a_command_is_credited_only_while_its_file_is_unchanged(self):
+        current = skill_copy("codify")
+        self.assertTrue(self.command_credited("fresh008", "codify", current))
+        self.assertTrue(self.command_credited("fresh009", "codify", current + "\n\nARGUMENTS: the caller's words"))
+        self.assertFalse(self.command_credited("fresh010", "codify", current + "\nA line the file dropped since."))
+
+    # The client fills in `$ARGUMENTS`, so the copy differs from the file though nothing changed.
+    def test_a_command_the_client_fills_in_is_not_called_stale(self):
+        filled = skill_copy("worklog").replace("$ARGUMENTS", "complete the first item")
+        self.assertTrue(self.command_credited("fresh011", "worklog", filled))
 
     # The fallback root is `CLAUDE_PROJECT_DIR`, which a Git Bash child spells `/c/Users/...`; Windows Python
     # cannot open that. An unreadable root must never read as a current copy.

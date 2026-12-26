@@ -64,11 +64,15 @@ def _worktree_production():
     return pe.fixes(MISSING_TOOL, path)[0] == HAS_TOOL
 
 
+@case("a library .cs in the Jmodot submodule gets it too")
+def _submodule_production():
+    return pe.fixes(MISSING_TOOL, "C:/repo/Jmodot/Implementation/BogusResource.cs")[0] == HAS_TOOL
+
+
 @case("the checkout's own .claude/ tree, vendored and test trees are left alone")
 def _skips():
     return all(pe.fixes(MISSING_TOOL, path)[0] == MISSING_TOOL for path in (
         "C:/repo/.claude/worktrees/sync-pr110/.claude/hooks/BogusResource.cs",
-        "C:/repo/Jmodot/Implementation/BogusResource.cs",
         "C:/repo/Tests/Logic/BogusResource.cs",
         "C:/repo/addons/thing/BogusResource.cs"))
 

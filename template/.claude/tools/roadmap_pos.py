@@ -67,18 +67,20 @@ def parse(text):
 
 
 def split_deps(cell, names):
-    """Known Part names in a Deps cell, matched longest first: Part names may themselves hold commas."""
+    """Known Part names in a Deps cell, bare or in quotes, matched longest first: Part names may themselves
+    hold commas."""
     rest, found = cell.strip(), []
     if rest in ("", DASH, "-"):
         return found
     while rest:
-        match = next((n for n in names if rest.startswith(n) and (len(rest) == len(n) or rest[len(n)] == ",")), None)
+        form, match = next(((f, n) for n in names for f in (n, '"%s"' % n)
+                            if rest.startswith(f) and (len(rest) == len(f) or rest[len(f)] == ",")), (None, None))
         if match is None:  # a cross-folder or unknown Dep: skip to the next comma
             cut = rest.find(",")
             rest = rest[cut + 1:].strip() if cut >= 0 else ""
             continue
         found.append(match)
-        rest = rest[len(match):].lstrip(",").strip()
+        rest = rest[len(form):].lstrip(",").strip()
     return found
 
 
