@@ -342,7 +342,8 @@ def test_monitor_and_other_tools_pass_the_destructive_checks_as_in_v1(plant):
     ("Bash", "echo " + "x" * 8000, "allow"),
 ], ids=["grep-r", "find-xargs-grep", "pwsh-recurse", "monitor-grep-r", "git-grep", "quoted-mention", "past-cut",
         "under-cut"])
-def test_the_helpers_judge_through_the_entry(tmp_path, tool, command, kind):
+def test_the_helpers_judge_through_the_entry(tmp_path, monkeypatch, tool, command, kind):
+    monkeypatch.setattr(pre_bash_dispatch.bash_length_guard, "CUTS", True)  # the cut exists on Windows only
     (tmp_path / ".git").mkdir()  # the grep guard refuses a walk of a main checkout
     (tmp_path / ".claude").mkdir()
     assert bash(command, tmp_path, tool=tool).kind == kind
@@ -359,7 +360,8 @@ def test_a_cd_compound_of_reads_is_allowed_through_the_floor(tmp_path):
     assert out["hookSpecificOutput"]["permissionDecision"] == "allow"
 
 
-def test_a_deny_in_the_same_call_beats_the_cd_approvers_allow(tmp_path):
+def test_a_deny_in_the_same_call_beats_the_cd_approvers_allow(tmp_path, monkeypatch):
+    monkeypatch.setattr(pre_bash_dispatch.bash_length_guard, "CUTS", True)
     command = "cd %s && git status && echo %s" % (tmp_path.as_posix(), "x" * 8200)
     assert bash(command, tmp_path).denied
 
