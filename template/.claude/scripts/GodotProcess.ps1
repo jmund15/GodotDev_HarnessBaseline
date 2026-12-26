@@ -745,6 +745,23 @@ function Get-GodotRole {
 }
 
 # --- Checkout attribution ---------------------------------------------------------------
+# The folder a process works in, or $null when it cannot be read. One answer per process: the gate asks on every poll.
+$script:ProcessFolders = @{}
+function Get-ProcessFolder {
+    param([Parameter(Mandatory)] [object] $Proc)
+    $key = "$($Proc.ProcessId)|$($Proc.CreationDate)"
+    if (-not $script:ProcessFolders.ContainsKey($key)) {
+        $found = $null
+        try {
+            $found = if ((Get-HostPlatform) -eq 'linux') { [System.IO.File]::ResolveLinkTarget("/proc/$($Proc.ProcessId)/cwd", $false).FullName }
+                     else { & python3 (Join-Path $PSScriptRoot '../hooks/_win_processes.py') --folder ([int] $Proc.ProcessId) 2>$null }
+        }
+        catch { }
+        $script:ProcessFolders[$key] = if ($found) { [string] $found } else { $null }
+    }
+    return $script:ProcessFolders[$key]
+}
+
 function Resolve-GodotCheckout {
     param(
         [Parameter(Mandatory)] [object] $Proc,
@@ -757,8 +774,7 @@ function Resolve-GodotCheckout {
     $cl = [string] $Proc.CommandLine
 
     # 1. Absolute `--path <dir>` token (present on editors and playtests launched with an
-    #    explicit project path). A relative `--path .` -- what the test runner uses -- is
-    #    unresolvable from here and falls through to step 2.
+    #    explicit project path). A relative `--path .` -- what the test runner uses -- falls through.
     $m = [regex]::Match($cl, '--path\s+(?:"([^"]+)"|(\S+))')
     if ($m.Success) {
         $raw = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
@@ -783,8 +799,12 @@ function Resolve-GodotCheckout {
         if ([System.IO.Path]::IsPathRooted($kraw)) { return (Resolve-RootPath $kraw) }
     }
 
-    # 3. Editor with no resolvable --path (project-manager or shortcut launch): the checkout whose
-    #    .godot/ was touched within this process's lifetime is the one it is actually attached to.
+    # 2c. The folder it works in: Godot moves into its project's folder as it starts.
+    $folder = Get-ProcessFolder -Proc $Proc
+    if ($folder -and (Test-Path -LiteralPath (Join-Path $folder 'project.godot'))) { return (Resolve-RootPath $folder) }
+
+    # 3. Its folder is unread or holds no project: the checkout whose .godot/ was touched within this process's
+    #    lifetime is the one it is most likely attached to.
     $start = $Proc.CreationDate
     if ($start) {
         foreach ($root in $norm) {

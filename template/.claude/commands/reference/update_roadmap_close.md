@@ -62,6 +62,7 @@ from roadmap edits made outside this command, so the no-op case is exactly the o
 applied" gate would wrongly skip.
 
 **Non-blocking.** A generator failure warns with its named error and never rolls back the roadmap edit;
-the index is a derived vault document that its next run rebuilds.
+the index is a derived vault document that its next run rebuilds. In a cloud session, open the index
+pages and each roadmap through the outbox first (`rules/vault_mirror.md` §Changing a vault page in a cloud session).
 Generated docs live outside the git checkout and are never committed. Report any Health finding the
 generator surfaces for the roadmap just edited.

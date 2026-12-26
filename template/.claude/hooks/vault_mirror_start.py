@@ -8,7 +8,8 @@ silent or past its time. Off the cloud it prints a `[vault] sync REFUSED: <reaso
 `[vault] sync STALE: <age>` line when this machine's `sync_status.json` says the last sync failed or is
 older than two sync intervals, a `[vault] sync pushed but HELD BACK` line stating the held count and the
 first MAX_REFUSALS_SHOWN paths out of how many, each with its key pattern or refusal kind, and nothing when
-the sync is healthy or never ran here. A status file it cannot read prints `[vault] sync UNKNOWN: status unreadable (<ExcType>)`. A HELD BACK line, and a REFUSED line with
+the sync is healthy or never ran here. A `[vault] NOT MERGED` line names the edits landed from the cloud that the last
+sync left out of the live vault. A status file it cannot read prints `[vault] sync UNKNOWN: status unreadable (<ExcType>)`. A HELD BACK line, and a REFUSED line with
 a path the sync holds back, cite `rules/vault_mirror.md` §Held-back paths. It always exits 0:
 a lost mirror must not fail the session, and the line tells the agent to treat design docs as unavailable.
 
@@ -35,6 +36,7 @@ from vault_sync import SYNC_INTERVAL_MIN, default_git_dir
 # The first few refused files name the cause; `sync_status.json` holds the full list.
 MAX_REFUSALS_SHOWN = 3
 RULE = 'Rule: .claude/rules/vault_mirror.md §Held-back paths'
+EDITS_RULE = 'Rule: .claude/rules/vault_mirror.md §An edit that did not merge'
 # Under the 120 s the registration gives the hook (settings.project.json).
 TOOL_TIMEOUT_S = 100
 
@@ -48,6 +50,18 @@ def mirror_line(root: Path, timeout: int = TOOL_TIMEOUT_S) -> str:
     if result.returncode is None:
         return f'vault mirror UNAVAILABLE: no answer in {timeout} s'
     return result.stdout.strip() or f'vault mirror UNAVAILABLE: tool printed nothing (exit {result.returncode})'
+
+
+def held_edits_line(git_dir: Path) -> str:
+    """The line for edits landed from the cloud that the last sync could not merge into the live vault, else ''. A status
+    file it cannot read is `sync_status_line`'s to report."""
+    try:
+        held = json.loads((git_dir / 'sync_status.json').read_text(encoding='utf-8')).get('heldEdits') or []
+        shown = '; '.join(f"{row['path']} ({row['why']})" for row in held[:MAX_REFUSALS_SHOWN])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ''
+    return (f'[vault] NOT MERGED {len(held)} edit(s) from the cloud; showing {min(len(held), MAX_REFUSALS_SHOWN)}: '
+            f'{shown}. {EDITS_RULE}') if held else ''
 
 
 def sync_status_line(git_dir: Path, now: float | None = None) -> str:
@@ -88,9 +102,9 @@ def main() -> int:
         print(f'[vault] vault mirror UNAVAILABLE: {reason}' if is_cloud() else f'[vault] sync NOT-CONFIGURED: {reason}')
         return 0
     if not is_cloud():
-        line = sync_status_line(default_git_dir())
-        if line:
-            print(line)
+        for line in (sync_status_line(default_git_dir()), held_edits_line(default_git_dir())):
+            if line:
+                print(line)
         return 0
     root = Path(os.environ.get('CLAUDE_PROJECT_DIR') or Path(__file__).resolve().parents[2])
     print(f'[vault] {mirror_line(root)}')

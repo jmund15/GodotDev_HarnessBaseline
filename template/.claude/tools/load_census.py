@@ -768,6 +768,13 @@ def _run_hook_once(script: str, payload: dict, env: dict, cwd: str | None = None
         return {"status": "TIMEOUT", "ms": int(timeout * 1000), "stdout_bytes": 0, "stderr_bytes": 0}
 
 
+def _run_hook(script: str, payload: dict, env: dict, cwd: str | None = None, timeout: float = 60) -> dict:
+    """One run, repeated once when it hits its limit: a loaded machine can hold one start past the limit, and only a
+    hook that is slow by its own work hits it twice."""
+    ran = _run_hook_once(script, payload, env, cwd=cwd, timeout=timeout)
+    return ran if ran["status"] != "TIMEOUT" else _run_hook_once(script, payload, env, cwd=cwd, timeout=timeout)
+
+
 DISPATCHER_NAME = "prompt_dispatch.py"
 
 
@@ -896,8 +903,8 @@ def profile_user_prompt_hooks_two_pass(root: Path, settings: dict) -> list[dict]
                     # The live harness kills a hook at its registered timeout (seconds); a
                     # dispatcher member is killed at its CHAIN budget.
                     hook_timeout = entry["timeout"]
-                    first = _run_hook_once(script, hook_payload, env, cwd=hook_cwd, timeout=hook_timeout)
-                    steady = _run_hook_once(script, hook_payload, env, cwd=hook_cwd, timeout=hook_timeout)
+                    first = _run_hook(script, hook_payload, env, cwd=hook_cwd, timeout=hook_timeout)
+                    steady = _run_hook(script, hook_payload, env, cwd=hook_cwd, timeout=hook_timeout)
                     row["status_first"], row["ms_first"], row["stdout_bytes_first"] = (
                         first["status"], first["ms"], first["stdout_bytes"])
                     row["status_steady"], row["ms_steady"], row["stdout_bytes_steady"] = (

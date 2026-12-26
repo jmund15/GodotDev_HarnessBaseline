@@ -8,7 +8,21 @@ paths:
 
 In cloud sessions, SessionStart prints `[vault] vault mirror: <sha>, last vault change <date> (<N> h ago), at <dir>`. The read-only mirror of the folders `tools/vault_sync.project.json` names is under `~/OneDrive/Documents/ObsidianVault/DevProjects`, where `vault_read.py` resolves the vault. Map a workstation's `<home>/OneDrive/...` path to `~/OneDrive/...`.
 
-The date is the last commit that changed the vault, not the fetch time; a quiet vault can read old while in sync. Never write to the mirror, even when root can bypass its file modes. `AI/` is never mirrored. A design fact absent from the mirror is unavailable; never reconstruct it. `[vault] vault mirror UNAVAILABLE: <reason>`, or no `[vault]` line, means design docs are unavailable: report that gap rather than use an old extract as current evidence. Cloud worklog writes follow `commands/reference/worklog_cloud.md`.
+The date is the last commit that changed the vault, not the fetch time; a quiet vault can read old while in sync. `AI/` is never mirrored. A design fact absent from the mirror is unavailable; never reconstruct it. `[vault] vault mirror UNAVAILABLE: <reason>`, or no `[vault]` line, means design docs are unavailable: report that gap rather than use an old extract as current evidence.
+
+## Changing a vault page in a cloud session
+
+A command or skill that writes a vault page works here through the outbox, a tracked folder the next workstation sync merges into the vault:
+
+1. **Open the page:** `python3 .claude/tools/vault_sync.py edit "<path under DevProjects>"`, with as many paths as you need. It prints the file to edit, under `.claude/vault-outbox/pages/`. A path the vault lacks starts an empty page. `delete "<path>"` asks for a page to go, under the same owner's yes a workstation needs.
+2. **Edit that file.** The mirror shows it at once, so every tool that reads the vault sees the edit. A file written into the mirror any other way is lost at the next session start.
+3. **Commit `.claude/vault-outbox/` whole and land it on the default branch.** An edit left on another branch waits there. The first sync after a workstation fetches it merges it in, and keeps what the owner changed in the page meanwhile.
+
+`vault_sync.py pending` lists what the vault does not hold yet. For a generated page (an index its tool rebuilds), open the page, then run its tool, which writes through the mirror into the outbox. Worklog changes queue by `commands/reference/worklog_cloud.md` instead, because each is an operation on one shared list.
+
+## An edit that did not merge
+
+A workstation's SessionStart line `[vault] NOT MERGED` names edits from the cloud that the sync left out, with the reason; `sync_status.json` `heldEdits` has them all. The live page is as the owner left it. For each, compare `.claude/vault-outbox/pages/<path>` with the live page, write the text that keeps both intents into the live page, then run `python3 .claude/tools/vault_sync.py drop "<path>"` and commit. Where the two say opposite things, ask the owner. For a generated page, drop the edit and run the page's tool. An edit refused for a key pattern is reworded in the outbox instead.
 
 ## Held-back paths
 

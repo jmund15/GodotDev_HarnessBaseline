@@ -20,10 +20,11 @@ The `architecture_brainstorm` skill's Socratic-and-approaches Step 3 procedure s
 
 **Dispatch:** `/explore` with `TOPIC` = the brainstorm topic. It evaluates triggers and reports UNCOVERED dimensions explicitly — an empty result from a lens that never ran is flagged rather than read as "nothing exists".
 
-Two asks stay inline, because neither earns a lens:
+Three asks stay inline, because none earns a lens:
 
 1. **Skim `git log --oneline -- <relevant paths>`** to establish the topic's current state.
 2. **If the dossier names a relevant existing doc:** read it and route through §1.1. An autonomous design drive resumes or extends the covering doc within its authorized scope; owner-held forks still use its owner stop. In an interactive brainstorm, offer that route to the user and wait for their choice.
+3. **List the open PRs and unmerged branches** of every repository the topic reaches, a shared library's consumers included, and give the list to every survey job. An absence or a pick read only from the checked-out tree misses work already built there.
 
 ### §1.1 Resume from an existing doc
 

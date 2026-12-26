@@ -6,11 +6,19 @@
 Declarative, data-driven state logic. States and transitions are defined as Resources in the editor, not hardcoded if/else chains. This makes behavior visible, editable, and reusable.
 
 ### Mental Model
-States are Nodes with exported Transition resources. Each frame, the active state checks its transitions in order - first one where all conditions pass triggers a transition. Conditions are pure functions that read state but never modify it.
+States are Nodes. A state says when it takes over (`EntryRules`), how hard it is to break into (`Guard`), and which moves only it makes (`Transitions`). On each physics tick the running state asks its moves in order, and the first one whose conditions all pass and that is not refused happens.
 
 ```
-State checks Transitions[] → each Transition has Conditions[] → first all-true wins
+sibling EntryRules, in scene-tree order (skipped when the Guard stops them) → own Transitions[]
 ```
+
+| `EntryRule.Strength` | Takes over a running state whose `Guard` is |
+|---|---|
+| Normal | Open |
+| Strong | Open, Steady |
+| Unstoppable | Open, Steady, Locked |
+
+Nothing takes over a Final state. The guard in force is the highest among the running state and the states active inside it. The state's `Takeovers` line in the inspector shows the result; `StateMoves` computes it from the scene without running the game.
 
 ### HSM vs Behavior Tree - When to Use Which
 
@@ -23,10 +31,14 @@ State checks Transitions[] → each Transition has Conditions[] → first all-tr
 
 ### Rules
 
-1. **Transitions are stateless** - They're shared resources, don't store per-instance data
+1. **Rules and transitions are stateless** - They're shared resources, don't store per-instance data
 2. **Conditions are pure** - Read BB/world state, never modify it
-3. **`Urgent` bypasses `CanExit()`** - Use for interrupts (damage, stun)
-4. **First match wins** - Order transitions by priority
+3. **Put an interrupt on the state it leads to, as a `StateEntryRule`** - Then every sibling, a new one included, can be interrupted by it with no list to update. Use a `StateTransition` for a move only one state makes, and for a target outside the compound
+4. **`Urgent` bypasses `CanExit()`** - On by default for an entry rule, off for a transition
+5. **Order decides ties** - Place the state that must win higher in the scene tree. A move that `CanExit()` refuses does not block the moves behind it. A compound warns when a state with an entry rule sits above one whose rule is Unstoppable
+6. **For either-or, add a second rule or transition** - All conditions of one must pass, and one with no conditions never happens
+7. **Leave a state's "where next" empty for "go back"** - A state that ends itself calls `Finish(next)`. Empty goes to the compound's start state: `InitialSubState`, or the first child with no entry rules when that is empty too
+8. **Set how the body moves on the state** (`MovementStrategyOverride`) - It is held from before `OnEnter` until the state is left. The movement processor has one override slot, so a step under that state that also asks for it is refused, and warns
 
 ### Anti-Patterns
 
@@ -38,7 +50,7 @@ public override bool Check(Node agent, IBlackboard bb) {
     return true;
 }
 ```
-Deferred side effects (e.g. consuming a one-shot flag) belong in `OnTransitionCommitted(agent, bb)` — fires only after the transition fully commits. See `rules/hsm_bt_patterns.md`.
+What uses a check up (e.g. lowering a one-shot flag) belongs in `OnUsed(agent, bb)`, which runs once the move is made or the step starts. `rules/hsm_bt_patterns.md` §AICondition Authoring owns writing a check; every check extends `AICondition` and fits a move and a tree step alike.
 
 ---
 
@@ -50,6 +62,8 @@ For complex, sequential action chains that need to be interruptible. Better than
 ### Mental Model
 Tree of tasks evaluated top-down. Composites (Sequence, Selector) control flow. Leaf tasks do actual work. Each task returns Success/Failure/Running.
 
+A tree runs under a `BTState`, which decides what its end means. With nothing set, the tree starts over in place and the state is not left. `OnSuccessGoTo` and `OnFailureGoTo` send the state on instead; the ended tree then stays stopped until the state leaves.
+
 ### Composites
 
 | Composite | Behavior |
@@ -58,11 +72,31 @@ Tree of tasks evaluated top-down. Composites (Sequence, Selector) control flow. 
 | **Selector** | Run children in order. Succeed on first success. |
 | **Parallel** | Run all children simultaneously. |
 
+### A Step's Own Fields
+
+Every step (`BehaviorTask`, composites included) carries its own checks and clocks. Reach for these before writing a check or a wrapper step.
+
+| Field | What it does |
+|---|---|
+| `StartWhen` | All must be true to start the step. Not looked at again |
+| `RunWhile` | All must be true to start. The step fails on the first physics tick one is false |
+| `TimeLimit`, `RandomExtra` | Seconds the step may run, plus up to this much more, rolled on each start. 0 means no limit |
+| `WhenTimeIsUp` | Whether running out of time fails or succeeds |
+| `Cooldown` | Seconds before the step can start again after it succeeds. The rest goes on while the state is left |
+
+- **An attack's range check goes in `StartWhen`, its hit check in `RunWhile`** - A target that steps out of range then does not cut the swing short, and a hit does.
+- **`ConditionsMet()` answers "could this step start now?"** - It covers the cooldown and both lists, so a `ReactiveSelector` does not switch to a resting step.
+- **A cooldown several steps or systems share stays a check** - `BBCooldownReadyCondition` reading a `CooldownChannel`.
+- **A step that runs until something stops it overrides `EndsItself` to false** - The Inspector then warns where a sibling would wait on it for good. A composite says when that is so in `DescribeStarvationBy`. A time limit ends the step anywhere; a `RunWhile` check ends it under a selector.
+- **`WhyNotStarted` says which check refused a step** - The tree view shows it beside the step, and the log has a Debug line when the refusing check changes. A check whose `RowText` does not say enough overrides `Sees`, such as "target at 4.2 m".
+
 ### Rules
 
 1. **Tasks are stateless between runs** - Reset state in `OnEnter()` (`Enter()`, `Exit()` and `Process*` are the framework's wrappers; never override them)
 2. **Return Running for multi-frame work** - Don't block in `OnProcessPhysics()`, where gameplay runs
 3. **`OnExit()` cleans up** - Cancel animations, timers, etc.
+4. **Give a tree that can fail at once something that takes time** - A Selector's last child, such as a `Lag`. A tree that ends as it starts is run again up to a cap per frame and then once per frame, which holds the frame together but does no work
+5. **Keep a tree from being interrupted with its state's `Guard`** - The tree has no lock of its own
 
 ---
 
@@ -80,9 +114,11 @@ This allows AI to "forget" things not recently seen, enabling behaviors like sea
 
 ### Rules
 
-1. **Sensors are autonomous** - They fire events, don't care who's listening
-2. **Memory has decay** - Configure decay strategy per perception type
+1. **Sensors are autonomous** - They fire events, don't care who's listening. The manager hears every sensor on its entity, so there is no list to fill; an entity nested inside keeps its own
+2. **Memory has decay** - A sensor's empty decay slot uses the manager's default; fill it only where this sense forgets differently
 3. **Query memory, not sensors** - AI decisions use the memory bank
+4. **The manager forgets on its own** - It makes its own cleanup timer; a scene adds none
+5. **A reader of the main target says when nothing publishes it** - The publisher is a `[Tool]` script that implements `IPrimaryTargetPublisher`. A new reader reports `ConfigWarnings.PrimaryTargetPublisher`: a resource from `IAgentConfigurationWarnings`, a node from `_GetConfigurationWarnings`. The warning never stops a run
 
 ---
 
@@ -107,6 +143,8 @@ Considerations score directions → Modifiers apply personality → sum scores �
 1. **Considerations are stateless** - Same input → same scores
 2. **Modifiers are personality** - Use them to differentiate AI types
 3. **Sum all considerations** - Final direction is highest combined score
+4. **A creature's own terms go in Extra Considerations** - Editing the inherited `Considerations` replaces the whole list; edit it only to drop or swap a standing term
+5. **Path following needs no setup** - An entity with an `AINavigator3D` gets the default nav-path term; fill `_navPathConsideration` only to change its weight
 
 ---
 
@@ -222,7 +260,7 @@ public partial class AISteeringProcessor3D : Node, IBlackboardProvider
 
 ## Stat-Driven AI
 
-AI reads stats so buffs, debuffs and per-creature stat sheets change behavior without code. AI attributes live in `Global/Attributes/AI/`. Perception does not read `SightRange`; do not expect it to resize a sensor.
+AI reads stats so buffs, debuffs and per-creature stat sheets change behavior without code. AI attributes live in `Global/Attributes/AI/`. A sensor resizes from a stat only through its `_rangeDefinition`, as `NPCs/sight_sensor.tscn` does with `sight_range`.
 
 | Component | Type | Purpose |
 |-----------|------|---------|

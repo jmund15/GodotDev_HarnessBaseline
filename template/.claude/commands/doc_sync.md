@@ -10,7 +10,7 @@ Bring the docs up to date with the code: refresh pages it has moved past, write 
 - a subject or a folder: only that.
 - `check`: do §1 and §2, then report and change nothing.
 
-In a cloud session the vault is a read-only copy, so run it there as `check`.
+In a cloud session, open each page through the outbox before you or a writer changes it (`rules/vault_mirror.md` §Changing a vault page in a cloud session).
 
 ## 1. See what has drifted
 ```bash

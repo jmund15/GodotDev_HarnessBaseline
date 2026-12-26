@@ -35,7 +35,7 @@ Attack → Payload (effects[]) → Combatant applies each → Results → Reacti
 The CombatLog stores results per-frame so HSM conditions can query them:
 
 ```csharp
-// In a TransitionCondition
+// In an AICondition
 public override bool Check(Node agent, IBlackboard bb) {
     var log = bb.Get<CombatLog>(BBDataSig.CombatLog);
     return log.HasEvent<DamageResult>(r => r.FinalAmount > 10f);

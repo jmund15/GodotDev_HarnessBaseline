@@ -15,7 +15,7 @@ Read a section when [`rules/csharp_patterns.md`](../../rules/csharp_patterns.md)
 
 ## Export tooltip mechanics
 
-A `<summary>` on an `[Export]` reaches the designer-facing Inspector tooltip through Jmodot's `Tools/DocTooltips/`, wired by `addons/csharp_doc_tooltips`. The engine supplies nothing here: `CSharpScript::get_documentation()` is an empty stub at 4.7.1.
+A `<summary>` on an `[Export]` reaches the designer-facing Inspector tooltip through Jmodot's `Tools/DocTooltips/`, wired by `addons/jmodot_editor_help`. The engine supplies nothing here: `CSharpScript::get_documentation()` is an empty stub at 4.7.1.
 
 Two consequences at the authoring site:
 
@@ -61,7 +61,7 @@ public float Degrees => !(Speed > 0f) || !float.IsFinite(Along) ? 90f : ...;
 
 - **Why the cascade exists:** Godot's source generator does not inherit `[Tool]`. When a `[Tool]` script `[Export]`s a typed Resource, the generated setter loads the instance as a bare `Godot.Resource` and casts it, so a subclass without `[Tool]` throws `InvalidCastException` — **in the editor only**. No GdUnit4 or runtime test catches it, because at runtime every script is its real type.
 - **Why Nodes are selective and Resources are blanket:** `[Tool]` on a Resource is side-effect-free (the editor only runs property setters); on a Node the editor runs `_EnterTree` / `_Ready` / `_Process`, firing game logic in-editor.
-- **Escape hatch:** type the `[Export]` as base `Resource` / `Node` and cast at runtime (`prop as IFoo`) to break the cascade. This is the route for exporting a non-`[Tool]` Jmodot Resource — Jmodot is a submodule, so fix its gaps in a Jmodot PR, not a project-side edit.
+- **Escape hatch:** type the `[Export]` as base `Resource` / `Node` and cast at runtime (`prop as IFoo`) to break the cascade. A Jmodot `[GlobalClass]` Resource missing `[Tool]` is fixed in Jmodot, never worked around here.
 - **Enforcement chain:** `pattern_enforcer.py` adds `[Tool]` to a `[GlobalClass]` Resource at edit time; `tool_cascade_audit.py` checks the static graph in `/regression_gate`, whose headless import then loads every Resource. Full mechanism: [`architecture_philosophy/SKILL.md`](../../skills/architecture_philosophy/SKILL.md) → *`[Tool]` Attribute Policy*.
 - **Parameterless constructor entry points:** `_ParseEnd` is one of the engine-invoked `_Parse*` entry points that must tolerate the inert recreated instance.
 

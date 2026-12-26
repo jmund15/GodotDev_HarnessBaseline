@@ -92,6 +92,14 @@ def test_a_part_depending_on_a_complete_part_without_pos_is_placed():
     assert got["MVP 1"] == 1 and got["Board"] == 3, got
 
 
+def test_a_quoted_dep_name_constrains_like_a_bare_one():
+    import roadmap_pos
+    text = ROADMAP.replace("| — | Board | arch-pending | Core, Data & Save |",
+                           '| — | Board | arch-pending | (other-folder) "Engine, Fast", "Core, Data & Save" |')
+    got = pos_of(roadmap_pos.render(text)[0])
+    assert got["Core, Data & Save"] == 2 and got["Board"] == 3, got
+
+
 def test_a_later_pos_is_kept_for_priority():
     import roadmap_pos
     # Polish and Extra share Board's floor; Polish sits earlier in the table but at a later Pos.

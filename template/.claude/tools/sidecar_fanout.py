@@ -169,8 +169,8 @@ that ends has its final message (the stdout `result` event its `-R` record summa
 deliverable; the result's `deliveryFlag` warns when that message answered a later turn. `tools/dispatch_result.py`
 owns the extraction.
 
-CONCURRENCY -- more than one flat job allowed at once (no --max-parallel, or one above 1) hands every child but a `gate` job or a clean reader the single-flight
-guard dispatch.js injects, as a `-C` file rendered from `guards/single_flight.json` (the no-shell, writer or
+CONCURRENCY -- more than one flat job allowed at once (no --max-parallel, or one above 1) hands every child but a `gate` job, a clean reader or a job alone
+in another checkout (its `workdir`) the single-flight guard dispatch.js injects, as a `-C` file rendered from `guards/single_flight.json` (the no-shell, writer or
 read-only wording by whether the job's resolved built-ins hold Bash, then a writing tool). A chain lane instead gets
 a lane guard: it owns its lane (a chain's `exclusiveResource`, such as its worktree, so it may build and run its
 own tests), and only the object's `sharedSingleFlight` list is barred.
@@ -202,6 +202,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import Counter
 from typing import NamedTuple
 from pathlib import Path
 
@@ -2064,15 +2065,23 @@ def concurrency_guard_text(variant):
     return src["header"] + "\n" + src["rule"] + src[variant] + src["stop"] + "\n"
 
 
+def _checkout_key(job):
+    """The folder `job` runs in, in one spelling; the main checkout when it names none."""
+    return os.path.normcase(os.path.realpath(str(job.get("workdir") or MAIN_CHECKOUT)))
+
+
 def add_concurrency_guard(planned, jobs, max_parallel, out_dir):
     """`planned` with the guard's `-C` file inserted before each `-P` when the jobs run at once. A clean reader
     (`armDisclosure` none) keeps its argv: the bar is a delegate rail, and it reads nothing but its inputs. So does
-    a `gate` job, as in dispatch.js: its named run is its own."""
+    a `gate` job, as in dispatch.js: its named run is its own. So does a job alone in another checkout, which shares no
+    build or test lock with its peers; the machine's own slots hold back what the whole machine shares."""
     if len(planned) < 2 or (max_parallel is not None and max_parallel < 2):
         return planned
+    checkouts = Counter(_checkout_key(job) for job in jobs)
     guarded = []
     for (label, argv, out_path), job in zip(planned, jobs):
-        if job.get("armDisclosure") == CLEAN_READER or job.get("kind") == "gate":
+        alone = _elsewhere(job) and checkouts[_checkout_key(job)] == 1
+        if alone or job.get("armDisclosure") == CLEAN_READER or job.get("kind") == "gate":
             guarded.append((label, argv, out_path))
             continue
         variant = guard_variant(job_builtins(normalize_job(job)))

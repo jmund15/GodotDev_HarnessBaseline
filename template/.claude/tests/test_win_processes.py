@@ -11,7 +11,9 @@ import contextlib
 import ctypes
 import io
 import os
+import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks"))
 import _win_processes as w  # noqa: E402
@@ -157,6 +159,19 @@ def main():
             return (me["ppid"] == os.getppid() and os.path.basename(__file__) in me["cmd"]
                     and bool(me["start"]) and me["cpu"] is not None), me
         case("the live table holds this process, its parent and its command line", live)
+
+        def folder():
+            with tempfile.TemporaryDirectory() as where:
+                with subprocess.Popen([sys.executable, "-c", "input()"], cwd=where, stdin=subprocess.PIPE) as child:
+                    try:
+                        out = io.StringIO()
+                        with contextlib.redirect_stdout(out):
+                            rc = w.main(["--folder", str(child.pid)])
+                        return rc == 0 and os.path.samefile(out.getvalue(), where), (rc, out.getvalue())
+                    finally:
+                        child.communicate(b"\n")
+        case("the CLI prints the folder another process works in", folder)
+        case("a process that cannot be opened has no folder", lambda: (w.folder(4) == "", w.folder(4)))
 
     failures = [c for c in cases if not c[1]]
     for label, ok, got in cases:

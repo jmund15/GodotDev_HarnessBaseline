@@ -22,6 +22,12 @@ paths:
 - `KnockbackComponent3D` / `KnockbackComponent2D`
 - `IPayloadInterceptor3D` / `IPayloadInterceptor2D`
 
+## Changelog
+
+**Rule:** A public type that is removed, renamed, moved to another namespace or changed in what it does for its callers gets a line in `Jmodot/CHANGELOG.md`, in the same commit.
+
+- *Why:* Other games use the library too, and that line is the only thing that tells them what to change.
+
 ## Framework Boundary
 
 **Rule:** Jmodot code MUST NOT reference `{{PROJECT_NAME}}.*` namespaces. The framework is a submodule consumed by {{PROJECT_NAME}}, not the reverse.

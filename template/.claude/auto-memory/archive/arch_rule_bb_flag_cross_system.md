@@ -5,7 +5,7 @@ type: feedback
 ---
 **BB flags (`BBFlagCondition` / `BBBoolCondition`) are for HSM transition conditions ONLY.** Cross-system state communication must route via one of:
 - C# events → interface calls → component state (e.g., `StatusRunner` / `IStatusEffectComponent` tag-keyed API)
-- Direct physics observation (HSM `TransitionCondition` reading `ICharacterController3D` from Blackboard)
+- Direct physics observation (an HSM `AICondition` reading `ICharacterController3D` from Blackboard)
 
 **Never** `BBDataSig.Flag = true` to signal another system. That conflates "this entity is in HSM state X" with "this entity has property Y" — the BB becomes flag soup with no clear ownership, no typed contract, and no compile-time discipline on who's allowed to set the flag.
 

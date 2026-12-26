@@ -12,7 +12,8 @@ process's own (with that broken, every row would read as having no command). One
 launcher, seat or harness-owned process is one this user cannot open.
 
 `tree` is the one walk down from a parent pid. CLI: `python3 .claude/hooks/_win_processes.py <pid>` prints that
-tree's pids, parents first, one per line (exit 1 with none when no process holds <pid> or the listing fails).
+tree's pids, parents first, one per line (exit 1 with none when no process holds <pid> or the listing fails);
+`--folder <pid>` prints the folder that process works in (exit 1 when it cannot be read).
 """
 import contextlib
 import ctypes
@@ -24,7 +25,12 @@ from ctypes import wintypes
 # PROCESS_QUERY_LIMITED_INFORMATION: enough for the image path, times, memory counters and command line.
 QUERY_LIMITED = 0x1000
 TERMINATE = 0x0001
+VM_READ = 0x0010
+_PROCESS_BASIC_INFORMATION = 0
 _PROCESS_COMMAND_LINE_INFORMATION = 60
+# 64-bit offsets: PEB.ProcessParameters, then RTL_USER_PROCESS_PARAMETERS.CurrentDirectory.
+_PEB_PARAMETERS = 0x20
+_PARAMETERS_FOLDER = 0x38
 
 
 class ProcessEntry(ctypes.Structure):
@@ -40,6 +46,12 @@ class MemoryCounters(ctypes.Structure):
             "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
             "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage",
             "PrivateUsage")]
+
+
+class BasicInformation(ctypes.Structure):
+    _fields_ = [("ExitStatus", ctypes.c_void_p), ("PebBaseAddress", ctypes.c_void_p),
+                ("AffinityMask", ctypes.c_void_p), ("BasePriority", ctypes.c_void_p),
+                ("UniqueProcessId", ctypes.c_void_p), ("ParentProcessId", ctypes.c_void_p)]
 
 
 class UnicodeString(ctypes.Structure):
@@ -68,6 +80,8 @@ def _api():
     k32.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(ctypes.c_ulonglong),) * 4
     k32.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
                                                ctypes.POINTER(wintypes.DWORD))
+    k32.ReadProcessMemory.argtypes = (wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                                      ctypes.c_void_p)
     k32.K32GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.POINTER(MemoryCounters), wintypes.DWORD)
     ntdll.NtQueryInformationProcess.restype = ctypes.c_long
     ntdll.NtQueryInformationProcess.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
@@ -187,6 +201,29 @@ def command_line(handle):
     return ctypes.string_at(us.Buffer, us.Length).decode("utf-16-le", "replace") if us.Buffer else ""
 
 
+def folder(pid):
+    """The folder a 64-bit process works in now, or '' when it cannot be read."""
+    handle = open_process(pid, QUERY_LIMITED | VM_READ)
+    if not handle:
+        return ""
+
+    def read(address, into):
+        return address and _api()[0].ReadProcessMemory(handle, address, ctypes.byref(into), ctypes.sizeof(into), None)
+
+    try:
+        basic, parameters, name = BasicInformation(), ctypes.c_void_p(), UnicodeString()
+        if _api()[1].NtQueryInformationProcess(handle, _PROCESS_BASIC_INFORMATION, ctypes.byref(basic),
+                                               ctypes.sizeof(basic), None) != 0:
+            return ""
+        if not read(basic.PebBaseAddress and basic.PebBaseAddress + _PEB_PARAMETERS, parameters) \
+                or not read(parameters.value and parameters.value + _PARAMETERS_FOLDER, name) or not name.Length:
+            return ""
+        text = ctypes.create_string_buffer(name.Length)
+        return text.raw.decode("utf-16-le", "replace") if read(name.Buffer, text) else ""
+    finally:
+        close(handle)
+
+
 def image_path(handle):
     """The full path of the process's image, or ''."""
     size = wintypes.DWORD(1024)
@@ -227,9 +264,16 @@ def table():
 
 
 def main(argv):
+    wants_folder = argv[:1] == ["--folder"]
+    argv = argv[1:] if wants_folder else argv
     if len(argv) != 1 or not argv[0].isdigit():
-        print("accepts: one Windows pid\nexample: python3 .claude/hooks/_win_processes.py 4242", file=sys.stderr)
+        print("accepts: [--folder] and one Windows pid\nexample: python3 .claude/hooks/_win_processes.py 4242",
+              file=sys.stderr)
         return 2
+    if wants_folder:
+        found = folder(int(argv[0]))
+        print(found, end="")
+        return 0 if found else 1
     try:
         with tree(int(argv[0])) as members:
             pids = list(members)

@@ -19,8 +19,9 @@
       Push nothing; safe to rerun. The remote defaults to this repo's origin.
 
   sync [--worktree DIR] [--git-dir DIR] [--allow-deletions N] [--first-push]
-      Under a lock (taken over after LOCK_STALE_S), fetch origin/vault, point the branch at it,
-      add -A (working tree wins), precommit, commit, push fast-forward. A refusal tied to one path
+      Under a lock (taken over after LOCK_STALE_S), fetch origin/vault, point the branch at it, merge in
+      the edits that cloud sessions landed (`vault_outbox.py`), add -A (working tree wins), precommit,
+      commit, push fast-forward. An edit that cannot merge leaves its page alone and stays in the report. A refusal tied to one path
       (a secret hit, a blank, a forbidden or unlisted path) unstages that path and commits and pushes the rest;
       the refusals stay in the report and sync_status.json. Refusals that judge the whole change
       (deletions over the cap, an existing path deleted, an unreadable blob, a missing remote branch
@@ -37,11 +38,26 @@
   mirror [--target DIR]
       Fetch origin/vault in the current clone; replace only the configured folders beneath DIR
       (default: the harness readers' home-relative root), read-only after extraction completes.
+      A page with an undelivered edit in this checkout's outbox is a link to that edit.
       Peer folders and parent modes stay untouched. Reject unlisted archive entries or a missing
       allowlisted folder without replacing the old extract. Print
       `vault mirror: <sha>, last vault change <date> (<N> h ago), at <DIR>` or
       `vault mirror UNAVAILABLE: <reason>`; exit 0 either way. Age is the last vault change,
       not the fetch time, so a quiet vault reads old while in sync.
+
+  edit PATH...
+      Where the vault is a mirror: open each page (its path under DevProjects, or in the mirror) for editing.
+      Prints the file to edit, under `.claude/vault-outbox/pages/`. A path the vault lacks starts an empty page.
+      Edits already delivered are cleared from the outbox. Commit and land the folder; `sync` delivers it.
+
+  delete PATH...
+      Ask for each page to be deleted from the vault.
+
+  drop PATH...
+      Withdraw an edit, or clear one that was merged into the vault by hand.
+
+  pending
+      List each edit in this checkout that the vault does not hold yet. Exit 1 when an entry's files do not fit together.
 
   install-task [--pythonw PATH] [--dry-run]
       Windows: register the configured taskName with schtasks /Create /F, every SYNC_INTERVAL_MIN minutes,
@@ -75,6 +91,7 @@ EXCLUDED_DIRS = frozenset({'.obsidian', '.search-index'})
 EXCLUDED_SUFFIXES = ('.db',)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+import vault_outbox
 import vault_read
 try:
     from _hook_state import replace_path  # noqa: E402
@@ -117,6 +134,7 @@ LOCK_STALE_S = 600
 GIT_TIMEOUT_S = LOCK_STALE_S
 LOG_ROWS = 500
 CONFIG_PATH = Path(__file__).with_name('vault_sync.project.json')
+REPO = Path(__file__).resolve().parents[2] if len(Path(__file__).resolve().parents) > 2 else None
 ALLOWLIST: tuple = ()
 GIT_DIR_NAME = ''
 TASK_NAME = ''
@@ -418,7 +436,38 @@ def _head_sha(worktree, git_dir) -> str:
     return _git(worktree, git_dir, 'rev-parse', 'HEAD').decode('utf-8').strip()
 
 
-def _sync(worktree, git_dir, allow_deletions, first_push, report) -> int:
+def _in_repo(repo):
+    return lambda *args, data=None: _git_run(repo, None, *args, data=data)
+
+
+def _refuse(path: str, data: bytes) -> str | None:
+    hits = scan_bytes(data)
+    return forbidden_path(path) or (f'key pattern {hits[0]}' if hits else None)
+
+
+def _deliver(worktree, git_dir, repo, report) -> list[vault_outbox.Entry]:
+    """Merge the landed outbox into the vault. Returns the edits the vault now holds and no vault commit names."""
+    def in_vault(*args, data=None):
+        return _git_run(worktree, git_dir, *args, data=data)
+    in_repo = _in_repo(repo)
+    ref = vault_outbox.default_branch(in_repo)
+    entries, broken = vault_outbox.landed(in_repo, ref) if ref else ([], [])
+    report['heldEdits'] = [{'path': path, 'why': 'its outbox files do not fit together'} for path in broken]
+    if not entries:
+        return []
+    known = vault_outbox.delivered(in_vault, f'refs/heads/{BRANCH}')
+    fresh = [entry for entry in entries if entry.receipt not in known]
+    versions = vault_outbox.history(in_repo, ref) if fresh else {}
+    done, held = vault_outbox.deliver(
+        in_vault, worktree, fresh, _refuse,
+        lambda entry, live: vault_outbox.earlier(
+            in_repo, versions.get(entry.path, []), entry.path, entry.base, live, known))
+    report['heldEdits'] += held
+    return done
+
+
+def _sync(worktree, git_dir, allow_deletions, first_push, report, repo=None) -> int:
+    done = []
     probe = _git_run(worktree, git_dir, 'ls-remote', '--exit-code', '--heads', 'origin', BRANCH)
     if probe.returncode not in (0, 2):
         report['error'] = _first_line(probe)
@@ -434,13 +483,17 @@ def _sync(worktree, git_dir, allow_deletions, first_push, report) -> int:
         if fetch.returncode:
             report['error'] = _first_line(fetch)
             return 3
+        done = _deliver(worktree, git_dir, repo, report) if repo else []
+        removed = sum(entry.text is None for entry in done)
+        if removed:
+            allow_deletions = (DELETION_CAP if allow_deletions is None else allow_deletions) + removed
     add = _git_run(worktree, git_dir, 'add', '-A')
     if add.returncode:
         report['error'] = _first_line(add)
         return 3
     # One staged-change read serves the emptiness check, precommit's judgement and the held-path reset.
     changes = staged_changes(worktree, git_dir)
-    if not changes:
+    if not changes and not done:
         return 0
     verdict, judged = precommit(worktree, git_dir, allow_deletions, changes=changes)
     report.update({k: judged[k] for k in ('deletions', 'caseRenames', 'conflictCopies')})
@@ -456,9 +509,13 @@ def _sync(worktree, git_dir, allow_deletions, first_push, report) -> int:
             return 3
         if not any(c['path'] not in held and c.get('old') not in held for c in changes):
             return 1
+        done = [entry for entry in done if entry.path not in held]
     env = {'VAULT_SYNC_ALLOW_DELETIONS': str(allow_deletions)} if allow_deletions is not None else None
     stamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    commit = _git_run(worktree, git_dir, 'commit', '-q', '-m', f'vault sync {stamp}', env=env)
+    message = '\n'.join([f'vault sync {stamp}', '', *(vault_outbox.RECEIPT + entry.receipt for entry in done)])
+    # An edit the vault already held changes nothing, and its receipt still needs a commit.
+    commit = _git_run(worktree, git_dir, 'commit', '-q', '--allow-empty', '-F', '-', env=env,
+                      data=message.encode('utf-8'))
     if commit.returncode:
         report['error'] = _first_line(commit)
         return 1 if b'vault_sync: refused' in (commit.stderr or b'') else 3
@@ -468,6 +525,7 @@ def _sync(worktree, git_dir, allow_deletions, first_push, report) -> int:
         report['error'] = _first_line(push)
         return 3
     report['pushed'] = True
+    report['deliveredEdits'] = [entry.path for entry in done]
     return 0
 
 
@@ -476,7 +534,7 @@ def _record(git_dir: Path, code: int, report: dict) -> None:
            'pushed': report['pushed'], 'commit': report['commit'], 'deletions': report['deletions'],
            'caseRenames': report.get('caseRenames', []), 'conflictCopies': report.get('conflictCopies', []),
            'refusals': [{k: r[k] for k in ('kind', 'path', 'pattern') if k in r} for r in report['refusals']],
-           'error': report['error']}
+           'error': report['error'], 'heldEdits': report['heldEdits'], 'deliveredEdits': report['deliveredEdits']}
     tmp = git_dir / 'sync_status.json.tmp'
     tmp.write_text(json.dumps(row, indent=1), encoding='utf-8')
     replace_path(tmp, git_dir / 'sync_status.json')
@@ -486,16 +544,19 @@ def _record(git_dir: Path, code: int, report: dict) -> None:
         log.write_text('\n'.join((old + [json.dumps(row)])[-LOG_ROWS:]) + '\n', encoding='utf-8')
 
 
-def sync(worktree, git_dir, allow_deletions: int | None = None, first_push: bool = False) -> tuple[int, dict]:
+def sync(worktree, git_dir, allow_deletions: int | None = None, first_push: bool = False,
+         repo=None) -> tuple[int, dict]:
+    """One locked run. `repo` is the checkout whose landed outbox it delivers; without one it delivers nothing."""
     worktree, git_dir = Path(worktree), Path(git_dir)
-    report = {'busy': False, 'pushed': False, 'commit': None, 'deletions': 0, 'refusals': [], 'error': None}
+    report = {'busy': False, 'pushed': False, 'commit': None, 'deletions': 0, 'refusals': [], 'error': None,
+              'heldEdits': [], 'deliveredEdits': []}
     lock = git_dir / 'sync.lock'
     if not _take_lock(lock):
         report['busy'] = True
         return 0, report
     try:
         try:
-            code = _sync(worktree, git_dir, allow_deletions, first_push, report)
+            code = _sync(worktree, git_dir, allow_deletions, first_push, report, repo)
         except subprocess.CalledProcessError as exc:
             report['error'] = f'git {exc.cmd[0]} exited {exc.returncode}'
             code = 3
@@ -514,7 +575,8 @@ def sync(worktree, git_dir, allow_deletions: int | None = None, first_push: bool
 def _chmod_tree(root: Path, file_mode: int, dir_mode: int) -> None:
     for base, dirs, files in os.walk(root, topdown=False):
         for name in files:
-            os.chmod(Path(base) / name, file_mode)
+            if not (Path(base) / name).is_symlink():  # a link's mode is its target's, the outbox page
+                os.chmod(Path(base) / name, file_mode)
         for name in dirs:
             os.chmod(Path(base) / name, dir_mode)
     os.chmod(root, dir_mode)
@@ -529,10 +591,10 @@ def _writable_file(folder: Path) -> Path | None:
         for name in files:
             path = Path(base) / name
             try:
-                mode = path.stat().st_mode
+                mode = path.lstat().st_mode
             except OSError:
                 continue
-            if mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH):
+            if not stat.S_ISLNK(mode) and mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH):
                 return path
     return None
 
@@ -567,6 +629,7 @@ def mirror(target, repo=None, now: datetime | None = None) -> str:
         for folder in ALLOWLIST:
             if not (staging / folder).is_dir():
                 raise ValueError(f'archive is missing {folder}')
+        waiting = vault_outbox.overlay(repo or REPO, staging, vault_outbox.delivered(_in_repo(repo), 'FETCH_HEAD'))
         target.mkdir(parents=True, exist_ok=True)
         for folder in ALLOWLIST:
             dest = target / folder
@@ -594,7 +657,8 @@ def mirror(target, repo=None, now: datetime | None = None) -> str:
     except (OSError, tarfile.TarError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as exc:
         return f'vault mirror UNAVAILABLE: {type(exc).__name__}: {exc}'
     hours = int(((now or datetime.now(timezone.utc)) - datetime.fromisoformat(date)).total_seconds() // 3600)
-    return f'vault mirror: {sha[:7]}, last vault change {date[:10]} ({hours} h ago), at {target}'
+    return f'vault mirror: {sha[:7]}, last vault change {date[:10]} ({hours} h ago), at {target}' + (
+        f', {waiting} page(s) showing an edit the vault does not hold yet' if waiting else '')
 
 
 def _mirror_cmd(args) -> int:
@@ -603,6 +667,67 @@ def _mirror_cmd(args) -> int:
         return 2
     print(mirror(args.target))
     return 0
+
+
+def _outbox_path(raw: str, root) -> str:
+    """A page's path under DevProjects, from that path or one inside the mirror. Never resolved: a mirror page may link
+    into the outbox."""
+    path = Path(raw)
+    rel = (path.relative_to(Path(root)) if path.is_absolute() else path).as_posix().removeprefix('DevProjects/')
+    problem = forbidden_path(rel) or ('it leaves its folder' if '..' in rel.split('/') else None)
+    if problem:
+        raise ValueError(f'{rel}: {problem}')
+    return rel
+
+
+def _relink(root, repo, entry: vault_outbox.Entry) -> None:
+    """Show an edit in the mirror extract already on this machine."""
+    folder = Path(root) / entry.path.split('/')[0]
+    if folder.is_dir() and not _writable_file(folder):
+        _chmod_tree(folder, 0o444, 0o755)
+        try:
+            vault_outbox.link(repo, root, entry)
+        finally:
+            _chmod_tree(folder, 0o444, 0o555)
+
+
+def _outbox_cmd(args) -> int:
+    git, ref = _in_repo(args.repo), f'refs/remotes/origin/{BRANCH}'
+    fetch = git('fetch', '-q', 'origin', f'+refs/heads/{BRANCH}:{ref}')
+    if fetch.returncode:
+        print(f'the vault branch could not be fetched, so this uses its last copy: {_first_line(fetch)}', file=sys.stderr)
+    known = vault_outbox.delivered(git, ref)
+    entries, broken = vault_outbox.in_checkout(args.repo)
+    if args.cmd == 'pending':
+        for entry in entries:
+            if entry.receipt not in known:
+                print(f'{"delete" if entry.text is None else "edit"}  {entry.path}')
+        for path in broken:
+            print(f'broken  {path}: pages/ and base/ do not fit together')
+        return 1 if broken else 0
+    try:
+        paths = [_outbox_path(raw, args.root) for raw in args.paths]
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    if args.cmd == 'drop':
+        for path in paths:
+            print(f'{path}: {"dropped" if vault_outbox.drop(args.repo, path) else "no edit here"}')
+        return 0
+    code = 0
+    for path in paths:
+        entry, state = vault_outbox.stage(git, args.repo, ref, path, delete=args.cmd == 'delete')
+        if entry is None:
+            print(f'{path}: {state}', file=sys.stderr)
+            code = 1
+            continue
+        page = vault_outbox.put(args.repo, entry)
+        _relink(args.root, args.repo, entry)
+        print(f'{path}: will be deleted' if entry.text is None else f'{page}  ({state})')
+    for entry in entries:
+        if entry.receipt in known and entry.path not in paths:
+            vault_outbox.drop(args.repo, entry.path)
+    return code
 
 
 def pythonw_path() -> Path | None:
@@ -642,7 +767,7 @@ def _init(args) -> int:
 
 
 def _sync_cmd(args) -> int:
-    code, report = sync(args.worktree, args.git_dir, args.allow_deletions, args.first_push)
+    code, report = sync(args.worktree, args.git_dir, args.allow_deletions, args.first_push, REPO)
     print(json.dumps(report, indent=1))
     return code
 
@@ -707,6 +832,13 @@ def main(argv=None) -> int:
     mirror_cmd = sub.add_parser('mirror')
     mirror_cmd.add_argument('--target', default=str(DEFAULT_ROOT))
     mirror_cmd.set_defaults(func=_mirror_cmd)
+    for name in ('edit', 'delete', 'drop', 'pending'):
+        cmd = sub.add_parser(name)
+        cmd.add_argument('--root', default=str(DEFAULT_ROOT))
+        cmd.add_argument('--repo', default=str(REPO))
+        if name != 'pending':
+            cmd.add_argument('paths', nargs='+')
+        cmd.set_defaults(func=_outbox_cmd)
     for name, func in (('init', _init), ('sync', _sync_cmd)):
         cmd = sub.add_parser(name)
         cmd.add_argument('--worktree', default=str(DEFAULT_ROOT))

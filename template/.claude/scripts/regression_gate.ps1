@@ -516,6 +516,19 @@ function Get-ImportStamp {
     finally { $sha.Dispose() }
     (($bytes | ForEach-Object { $_.ToString('x2') }) -join '')
 }
+# The game, then the library's own project: that one holds no game and no addon, so it fails when the library names either.
+function Invoke-GateBuild {
+    param([Parameter(Mandatory)][string] $Repo)
+    $projects = @($Repo)
+    $library = Join-Path $Repo 'Jmodot/Jmodot.csproj'
+    if (Test-Path -LiteralPath $library) { $projects += $library }
+    $output = @()
+    foreach ($project in $projects) {
+        $output += & dotnet build $project 2>&1
+        if ($LASTEXITCODE -ne 0) { return @{ Code = $LASTEXITCODE; Output = $output } }
+    }
+    @{ Code = 0; Output = $output }
+}
 function Format-Short { param([string] $S) if ($S -and $S.Length -ge 10) { $S.Substring(0, 10) } else { $S } }
 # Engine probe — defined EARLY because the REUSE block (gate entry) calls it; the probe call
 # with its hard-stops lives at engine preflight. The toolchain is not in the tree digest
@@ -1441,8 +1454,9 @@ Assert-NoEditor -Phase 'build'
 # Computed at run start, before the build — this is the tree the verdict is readable against.
 $script:RunTree = Get-TreeDigest -Repo $repo
 Emit ("TREE head={0} digest={1}" -f (Format-Short $script:RunTree.head), (Format-Short $script:RunTree.digest))
-$buildOut  = & dotnet build $repo 2>&1
-$buildCode = $LASTEXITCODE
+$build     = Invoke-GateBuild -Repo $repo
+$buildOut  = $build.Output
+$buildCode = $build.Code
 if ($buildCode -ne 0) {
     Emit "BUILD=FAIL exit=$buildCode"
     Add-Detail "## Build failure`n`n``````"
@@ -1504,19 +1518,25 @@ if ($true) {
     # --force: the cast scan below reads this run's own import log. The gate has built, so the importer does not.
     $editorOk = @(if ($IgnoreEditor) { '--ignore-editor' })
     $callerEngine = $env:GODOT_BIN
-    $env:GODOT_BIN = $godotBin
-    $import = & python3 (Join-Path $PSScriptRoot 'engine_import.py') $repo --log $importLog `
-        --force --no-build --require-import --timeout 360 --wait 360 @editorOk
-    $importCode = $LASTEXITCODE
-    $env:GODOT_BIN = $callerEngine
-    if ($importCode -ne 0) {
-        $fail = if ("$import" -match ' exit=(-?\d+)') { "exit=$($Matches[1])" }
-                elseif ("$import" -match '^IMPORT=(\w+)') { "status=$($Matches[1])" } else { 'status=UNKNOWN' }
-        Emit "IMPORT_GATE=FAIL $fail"
-        Add-Detail "## Import failure`n`n$import`n`nFull log: $importLog"
-        Complete-Gate 'BLOCKED' 4
+    # A script that moved since the last import is read at its old path first, and that cast error is gone once the
+    # import has refreshed the cache. A missing [Tool] throws on every import, so the second one is the judge.
+    foreach ($pass in 1, 2) {
+        $env:GODOT_BIN = $godotBin
+        $import = & python3 (Join-Path $PSScriptRoot 'engine_import.py') $repo --log $importLog `
+            --force --no-build --require-import --timeout 360 --wait 360 @editorOk
+        $importCode = $LASTEXITCODE
+        $env:GODOT_BIN = $callerEngine
+        if ($importCode -ne 0) {
+            $fail = if ("$import" -match ' exit=(-?\d+)') { "exit=$($Matches[1])" }
+                    elseif ("$import" -match '^IMPORT=(\w+)') { "status=$($Matches[1])" } else { 'status=UNKNOWN' }
+            Emit "IMPORT_GATE=FAIL $fail"
+            Add-Detail "## Import failure`n`n$import`n`nFull log: $importLog"
+            Complete-Gate 'BLOCKED' 4
+        }
+        $cast = @(Select-String -Path $importLog -Pattern 'InvalidCastException|Unable to cast object of type' -ErrorAction SilentlyContinue)
+        if ($cast.Count -eq 0) { break }
+        if ($pass -eq 1) { Emit "IMPORT_GATE=AGAIN casts=$($cast.Count)" }
     }
-    $cast = @(Select-String -Path $importLog -Pattern 'InvalidCastException|Unable to cast object of type' -ErrorAction SilentlyContinue)
     if ($cast.Count -gt 0) {
         Emit 'IMPORT_GATE=FAIL'
         Add-Detail "## [Tool] cascade import gate — FAIL`n"

@@ -17,6 +17,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import _settings_probe
 
@@ -1109,6 +1110,13 @@ class RegisteredTimeoutTests(unittest.TestCase):
             row = next(r for r in rows if r["hook"] == "slow_hook.py")
             self.assertEqual(row["status_first"], "TIMEOUT")
             self.assertEqual(lc.unmeasured_prompt_hooks(rows), ["slow_hook.py (exit TIMEOUT/TIMEOUT)"])
+
+    def test_a_run_cut_at_its_limit_once_is_measured_on_the_repeat(self):
+        """A loaded machine held one hook's start past its limit, so a budget proof went red with nothing changed."""
+        cut = {"status": "TIMEOUT", "ms": 1000, "stdout_bytes": 0, "stderr_bytes": 0}
+        whole = {"status": 0, "ms": 40, "stdout_bytes": 7, "stderr_bytes": 0}
+        with mock.patch.object(lc, "_run_hook_once", side_effect=[cut, whole]):
+            self.assertEqual(lc._run_hook("hook.py", {}, {}), whole)
 
 
 class GeneralRegisteredTimeoutTests(unittest.TestCase):

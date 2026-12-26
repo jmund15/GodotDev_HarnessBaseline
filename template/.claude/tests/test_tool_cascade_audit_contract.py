@@ -47,11 +47,34 @@ class ToolCascadeAuditContract(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("Thing", done.stdout)
 
+    def test_a_declaration_with_more_on_its_line_is_still_judged(self):
+        for tail in (" { }", " // a pure data key", ";"):
+            with self.subTest(tail=tail):
+                self.resource.write_text("[GlobalClass]\npublic partial class Thing : Resource%s\n" % tail, encoding="utf-8")
+                done = self.audit()
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("Thing", done.stdout)
+
     def test_global_class_resource_with_tool_passes_the_audit(self):
         self.resource.write_text(RESOURCE % ", Tool", encoding="utf-8")
         done = self.audit()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertTrue((self.temp / ".claude" / "hooks" / "tool_resource_classes.txt").is_file())
+
+    def test_a_framework_resource_without_tool_fails_the_audit(self):
+        framework = self.temp / "Jmodot"
+        framework.mkdir()
+        (framework / "Verb.cs").write_text(RESOURCE.replace("Thing", "Verb") % "", encoding="utf-8")
+        done = self.audit()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("Verb", done.stdout)
+
+    def test_a_test_or_addon_resource_without_tool_is_not_judged(self):
+        for folder in ("Tests", "addons"):
+            (self.temp / folder).mkdir()
+            (self.temp / folder / "Double.cs").write_text(RESOURCE % "", encoding="utf-8")
+        done = self.audit()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_a_submodule_not_checked_out_fails_the_audit_and_keeps_the_class_list(self):
         self.resource.write_text(RESOURCE % ", Tool", encoding="utf-8")

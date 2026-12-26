@@ -53,7 +53,7 @@ Is this Part's execution inherently user-domain (spatial design, manual content 
 
 A Part may be marked `plan-pending` (ready for plan production + impl) only when ALL FIVE criteria hold:
 
-1. **Files-nameable** — the design commitment names concrete files OR extends classes inventoried in Step 3. *"The X subsystem"* fails; *"new `StaminaComponent.cs` + extends `Framework.AI.HSM.Transitions.TransitionCondition`"* passes.
+1. **Files-nameable** — the design commitment names concrete files OR extends classes inventoried in Step 3. *"The X subsystem"* fails; *"new `StaminaComponent.cs` + extends `Framework.AI.AICondition`"* passes.
 2. **Tests-writable** — the test plan translates DIRECTLY to one of:
    - Logic-Domain: one `[TestSuite]` + 2–5 `[TestCase]` method names, OR
    - Gameplay-Domain (per CLAUDE.md *Hybrid TDD*): an `ISceneRunner` integration plan + a playtest verification rubric.

@@ -77,7 +77,7 @@ public override void _Ready()
 ## Exports & Inspector
 
 - **Numeric Parameters:** when a value could be constant OR attribute-driven (speed, cooldown, duration), export `BaseFloatValueDefinition` rather than a raw `Attribute`, so designers pick `ConstantFloatDefinition` or `AttributeFloatDefinition` per-field without code changes. Resolve via `definition.ResolveFloatValue(statProvider)`.
-- **Configuration:** use `[Export]` for values designers tweak (Speed, Damage, Prefabs).
+- **Configuration:** use a plain `[Export]` for what a designer picks and nothing in play changes (a scene, a profile, a fade time); a number play can change takes the slot above.
 - **References:** find a child node by type with `NodeExts` ([`jmodot_utilities.md`](jmodot_utilities.md) §Node & Scene Querying). Use an `[Export]` slot where type alone cannot pick the node: several share the type, it sits in another subtree, or the designer chooses which one. A Resource that must point at a scene node stores its `%UniqueName`. Cache per the node-lookup litmus in [Lifecycle & Constructors](#lifecycle--constructors).
 - **Data Types:** prefer `Godot.Collections.Array<T>` over `System.Collections.Generic.List<T>` **only** if it must be Inspector-visible; otherwise standard .NET collections. In files needing both usings, alias `using GCol = Godot.Collections;`.
 

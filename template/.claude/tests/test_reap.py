@@ -229,12 +229,27 @@ def main():
        f"rc={rc} killed={killed}\n{out[-300:]}")
     seen_cmds = []
     real_run = reap.subprocess.run
+    real_platform = reap._on_windows
     reap.subprocess.run = lambda cmd, **kw: seen_cmds.append(cmd) or types.SimpleNamespace(returncode=0, stdout="")
+    reap._on_windows = lambda: True
     try:
-        ck("taskkill never walks the OS tree", REAL_TASKKILL(5) and seen_cmds == [["taskkill", "/PID", "5", "/F"]],
-           str(seen_cmds))
+        ck("on Windows, taskkill never walks the OS tree",
+           REAL_TASKKILL(5) and seen_cmds == [["taskkill", "/PID", "5", "/F"]], str(seen_cmds))
     finally:
-        reap.subprocess.run = real_run
+        reap.subprocess.run, reap._on_windows = real_run, real_platform
+    if os.name != "nt":
+        # A real child that ignores the polite stop, left unreaped: the stop must end it and count a zombie as gone.
+        child = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, "
+                                  "signal.SIG_IGN); print('up', flush=True); time.sleep(120)"],
+                                 stdout=subprocess.PIPE)
+        child.stdout.readline()
+        stopped = REAL_TASKKILL(child.pid)
+        if not stopped:
+            child.kill()
+        code = child.wait(10)
+        child.stdout.close()
+        ck("off Windows, a stop ends the process", stopped and code == -9, f"stopped={stopped} code={code}")
+        ck("off Windows, a process that already ended counts as stopped", REAL_TASKKILL(child.pid))
 
     # 2. a peer's process: identical command line, other session -> denied, nothing killed
     rc, killed, out = run(["901", "--why", "x"], table())
@@ -998,12 +1013,14 @@ def main():
                 return subprocess.CompletedProcess(cmd, 128, "", "ERROR: The process \"77\" not found.")
             raise AssertionError("only taskkill is spawned, got %r" % (cmd,))
         reap.subprocess.run = planted_run
-        real_listing = reap._win_processes.listing
+        real_listing, real_platform = reap._win_processes.listing, reap._on_windows
         reap._win_processes.listing = lambda gone=gone: [(4, 0, "System")] + ([] if gone else [(77, 4, "bash.exe")])
+        reap._on_windows = lambda: True
         try:
             got = REAL_TASKKILL(77)
         finally:
             reap.subprocess.run, reap._win_processes.listing = real_run, real_listing
+            reap._on_windows = real_platform
         ck(name, got is want, f"got={got}")
 
     err = io.StringIO()
