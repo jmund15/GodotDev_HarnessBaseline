@@ -24,13 +24,13 @@ An error that names a missing dir, or the Overnight dir itself listed as `unread
 
 ## Step 2 — Close lapsed rows
 
-For each `open` and `malformed` row, check the premise it cites against live state: the branch, commit, file, worktree or PR it names. A premise that no longer holds, or a decision already carried out, gets `Resolved: <YYYY-MM-DD> — obsolete — <current evidence>` directly under the row (below its `Evidence:` line when it has one), at its indentation. Ask no question for it.
+For each `open` and `malformed` row, check the premise it cites against live state: the branch, commit, file, worktree or PR it names. A premise that no longer holds, or a decision already carried out, gets `Resolved: <YYYY-MM-DD> — obsolete — <current evidence>` directly under the row (below its `Evidence:` line when it has one), at its indentation. A fork the owner has since ruled on in any session takes that ruling as its answer and goes to Step 4. Ask no question for either.
 
 ## Step 3 — Ask
 
 Ask the remaining rows in batched `AskUserQuestion` calls, 4 per call, one question per row. Each question states the fork and what each option buys as a packet per `CLAUDE.interactive.md` §Answering and asking the owner.
 
-- Options come from the row's `Options:` text. Split on `O<n>` or `(a)` markers, else on ` / ` or `;`.
+- The row's `Options:` text is the starting set; where that section's ideal answer changes the fork, ask the changed one. Split on `O<n>` or `(a)` markers, else on ` / ` or `;`.
 - More than 4 options: quote the full row and offer its first 4.
 - A `malformed` row, or fewer than 2 parsed options: quote the raw line and offer `Still open` / `Obsolete`. The tool's free-text answer carries any other decision.
 - The row's Recommendation goes first, marked "(Recommended)". A recommendation matching no option is quoted in the question.

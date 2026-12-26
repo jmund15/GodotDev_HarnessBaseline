@@ -1,23 +1,28 @@
 #!/usr/bin/env python3
 """Re-runnable proof for hooks/bash_length_guard.py, driven through the real dispatcher.
 
-Deny arm: a Bash command longer than the tool's 8191-character cut, heredoc or not, quoted or not; the deny
-names the write-to-file route and its rule's home.
+Deny arm, Windows only: a Bash command longer than the tool's 8191-character cut there, heredoc or not, quoted or
+not; the deny names the write-to-file route and its rule's home. Elsewhere the same commands pass, because no cut exists.
 Route arm: the deny names both routes, so a caller with no Write tool has a next step.
 Must-allow arms: a command at the limit, a short quoted heredoc mixing a quote with a backtick, a plain heredoc,
 a here-string, and a non-Bash tool.
 
     python3 .claude/tests/test_bash_length_guard.py
 """
+import contextlib
+import io
 import json
 import os
 import subprocess
 import sys
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOKS_DIR = os.path.normpath(os.path.join(HERE, "..", "hooks"))
 REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
 DISPATCH = os.path.join(HOOKS_DIR, "pre_bash.py")
+sys.path.insert(0, HOOKS_DIR)
+import bash_length_guard  # noqa: E402
 LIMIT = 8191
 
 BT = "`"
@@ -71,9 +76,28 @@ def decision(proc):
     return hso.get("permissionDecision", "") or "", hso.get("permissionDecisionReason", "") or ""
 
 
+def guard_reason(command, cuts):
+    """The guard's own deny reason for `command` on a machine whose Bash tool does (`cuts`) or does not cut."""
+    out = io.StringIO()
+    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": REPO})
+    with patch.object(bash_length_guard, "CUTS", cuts), patch.object(sys, "stdin", io.StringIO(payload)), \
+            contextlib.redirect_stdout(out):
+        bash_length_guard.main()
+    if not out.getvalue().strip():
+        return ""
+    return json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecisionReason"]
+
+
 def main():
     failures = []
-    for label, command, want in CASES:
+    for label, command, over in CASES:
+        for cuts in (True, False):
+            where = "where the tool cuts" if cuts else "where it does not"
+            if bool(guard_reason(command, cuts)) != (over and cuts):
+                failures.append("%s, %s: wrong decision" % (label, where))
+            else:
+                print("ok   %s, %s" % (label, where))
+        want = over and os.name == "nt"
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": REPO})
         proc = run_dispatch(payload)
         if proc.returncode not in (0, 2):
@@ -85,8 +109,7 @@ def main():
         else:
             print("ok   %s" % label)
 
-    reason = decision(run_dispatch(json.dumps({"tool_name": "Bash", "tool_input": {"command": CASES[0][1]},
-                                               "cwd": REPO})))[1]
+    reason = guard_reason(CASES[0][1], True)
     for part in (".claude/scratch", "CLAUDE.core.md", "with the Write tool", "in parts"):
         if part not in reason:
             failures.append("deny does not name %r: %r" % (part, reason[:400]))
