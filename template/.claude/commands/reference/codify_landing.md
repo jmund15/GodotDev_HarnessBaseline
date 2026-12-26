@@ -19,7 +19,7 @@ A trigger goes in `retire_when:` in the memory file's frontmatter, or a `<!-- re
 
 **Reach differs by location.** SessionStart evaluates `review-by` dates in `rule_retirement._review_scope` (top-level `CLAUDE*.md`, `rules/**`, top-level `auto-memory/*.md`). Put staleness that should prompt a review in a file that scope lists; a command rule whose condition is usage takes the prose usage condition.
 
-`tools/rule_retirement.py` evaluates them, `/autolearn` proposes the retirement once one fires, and a trigger no kind matches (`claude >= X`, `tool:<name> absent`, `load_census budget` and `model-rule` are retired kinds) is reported as malformed — it retires nothing.
+`tools/rule_retirement.py` evaluates them, `/autolearn` reviews the text it covers once one fires, and a trigger no kind matches (`claude >= X`, `tool:<name> absent`, `load_census budget` and `model-rule` are retired kinds) is reported as malformed — it retires nothing.
 
 CLAUDE.md and a `rules/` file may carry one file-level `review-by` comment covering every rule in the file; the always-loaded bundle is paid every session, so per-rule comments would grow it.
 

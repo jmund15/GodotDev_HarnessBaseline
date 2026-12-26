@@ -2,8 +2,8 @@
 """Report whether `/autolearn` is due.
 
 Due when 5 or more `review-by` triggers in the review scope (CLAUDE.md, `rules/**`, top-level
-`auto-memory/`) have passed, per `rule_retirement.review_due`. `/autolearn`'s retirement pass
-proposes keep, retire or demote for each.
+`auto-memory/`) have passed, per `rule_retirement.review_due`. `/autolearn` §Due reviews
+checks each file's claims.
 
     python3 .claude/tools/self_improvement_due.py [--root .claude] [--today YYYY-MM-DD] [--line]
 

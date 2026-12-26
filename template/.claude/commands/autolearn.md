@@ -2,7 +2,7 @@
 description: Find session learning signals; use /codify for a known item
 ---
 
-Phase 2 of `/session_end`. This command owns discovery, the retirement pass and the packet; `/codify` owns every decision and landing.
+Phase 2 of `/session_end`. This command owns discovery, the due reviews and the packet; `/codify` owns every decision and landing.
 
 ## Step 0: Session digest (MANDATORY FIRST STEP)
 
@@ -40,15 +40,15 @@ Each proposal names its executor: `/codify` for a guidance or memory edit, a fix
 
 The pass is done when every friction row has a ruling, and the parent has read the source rows behind every `accepted` or disputed claim and ruled on each proposal the analyst returned.
 
-## Retirement pass (runs beside signal detection)
+## Due reviews (runs beside signal detection)
 
-Codified rules may carry a retirement trigger (`/codify` Step 6). A missing marker is intentional when no invalidating condition is known; it is not malformed and implies no permanence. Scan the declared triggers and propose only rows the scan lists as fired, so the pass removes as well as adds:
+A codified rule may carry a review date (`/codify` Step 6). A passed date means the text it covers is due for a review, never that it should go. A missing marker is intentional when no invalidating condition is known; it is not malformed and implies no permanence. List what is due:
 
 ```bash
 python3 .claude/tools/rule_retirement.py --json logs/rule_retirement.json
 ```
 
-Each `fired` row becomes one proposed retirement in the review packet, naming the rule, its trigger and the reason it fired. Propose keep (renew the date to when the rule's evidence could next plausibly change, stating that reason in the renewal row), retire, or demote to `.claude/auto-memory/archive/`, citing `git log -1 --format=%cs -- <path>`. After a retire or demote, `git grep` the removed name and path across `.claude/` and rewrite every cite, because a removal without that sweep leaves citations dangling. Each `malformed` row becomes a proposed trigger repair: a trigger no kind matches retires nothing.
+Review each `fired` row before the packet, yourself or through `/delegate`, because an offer to keep or retire text nobody checked hands the owner the review the date exists to start. A row this run has no room for keeps its passed date, so it is listed again. Check every claim the marker covers at what decides it now (the source, the installed tool, a run), and judge whether each rule still earns its load (`CLAUDE.core.md` *Build on what exists*). A last commit date, a cited path that resolves and a use count never show that the text is true. Fix or cut a description the source contradicts. Where the text is a requirement the source breaks, suspect the source and trace why it does, because rewriting the rule to match records the defect as the design. Once the text is settled, keep the marker and set your best estimate of when the evidence could next change, in a commit that names what was checked and what could not be. None of that is asked, the new date included. The review packet gets only what the owner alone can settle, and any removal or demotion (to `.claude/auto-memory/archive/`) of text that is still true, with the review's evidence. After a removal or demotion lands, `git grep` the removed name and path across `.claude/` and rewrite every cite, because a removal without that sweep leaves citations dangling. Each `malformed` row becomes a proposed trigger repair: a trigger no kind matches retires nothing.
 
 ## Signal detection
 
@@ -85,7 +85,7 @@ A proposed entry that asserts how a tool/engine/API *behaves* ("X isolates Y", "
 
 A packet row is your own verdict; the analyst's proposal is a lead. Before a signal gets a row, run it through [`/codify`](codify.md) §Steps 0–5 yourself, under its `/autolearn` caller contract, reading the source the change touches, and decide its surface there. A signal its §Step 0 rules no change gets no row, and a tool or hook that broke its own design is fixed and reported, never asked (`CLAUDE.interactive.md` §Corrections and surfaced work), because a row the owner must work out costs them the judgment the packet exists to save.
 
-Proposals reach the owner as one packet (`CLAUDE.interactive.md` §Answering and asking the owner), retirements included. Each row names its target file and section, the change (a memory entry's text; a skill's current and proposed text), the signal quote, its confidence and recommendation; recommended rows come first. It also carries `/codify`'s §Step 0 verdict with the target's quoted text and its §Step 2 model scope. It prices the trade: what each occurrence cost and how often it recurs, against the edit's cost in loaded bytes, new code, its proof and any state its guard would need recorded. Recommend a row only when that benefit is larger (`feedback_price_the_tradeoff_before_recommending_it`). Ask once: apply the recommended rows, choose rows, or apply none. Under an armed `/overnight`, each row becomes a `Q` row parked `owner-domain` in its Close doc, and `/overnight off` applies the answers.
+Proposals reach the owner as one packet (`CLAUDE.interactive.md` §Answering and asking the owner), removals from a due review included. Each row names its target file and section, the change (a memory entry's text; a skill's current and proposed text), the signal quote, its confidence and recommendation; recommended rows come first. It also carries `/codify`'s §Step 0 verdict with the target's quoted text and its §Step 2 model scope. It prices the trade: what each occurrence cost and how often it recurs, against the edit's cost in loaded bytes, new code, its proof and any state its guard would need recorded. Recommend a row only when that benefit is larger (`feedback_price_the_tradeoff_before_recommending_it`). Ask once: apply the recommended rows, choose rows, or apply none. Under an armed `/overnight`, each row becomes a `Q` row parked `owner-domain` in its Close doc, and `/overnight off` applies the answers.
 
 ## Applying changes
 

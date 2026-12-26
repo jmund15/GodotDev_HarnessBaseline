@@ -17,7 +17,7 @@ cannot be read: a trigger no one evaluates retires nothing.
 
 Exit: 2 when any malformed row exists, 1 when any rule fired, else 0.
 
-Consumer: `/autolearn` (proposes the retirements it lists).
+Consumer: `/autolearn` §Due reviews (reviews each file it lists).
 """
 import argparse
 import datetime
@@ -184,7 +184,7 @@ def report(result, ctx):
     print("root: %s   markdown scanned: %d   rules with a trigger: %d"
           % (ctx["root"], result["scanned"], result["rules"]))
     print("today: %s" % ctx["today"])
-    for label, key in (("FIRED — past their trigger", "fired"),
+    for label, key in (("DUE FOR REVIEW — check each file's claims (/autolearn, Due reviews)", "fired"),
                        ("MALFORMED — reported, not skipped", "malformed")):
         rows = result[key]
         print("\n%s: %d" % (label, len(rows)))

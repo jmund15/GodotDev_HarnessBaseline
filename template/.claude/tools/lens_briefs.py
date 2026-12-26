@@ -396,8 +396,8 @@ def findings_block(brief_path) -> str:
             "Your structured return is one large JSON object, and a single malformed string fails all of it and "
             "keeps none of your work. As you settle each finding, record it with "
             f"`python3 .claude/tools/seat_findings.py add {shlex.quote(Path(brief_path).resolve().as_posix())} --json '<the finding object>'`, "
-            "the same object you will return. Send one finding per call, never several in one command or script: the "
-            "shell refuses a command past 8191 characters whole, and every finding in it is lost. "
+            "the same object you will return. Send one finding per call, never several in one command or script: a "
+            "command that fails, or that Windows cuts at 8191 characters, loses every finding in it. "
             "The tool refuses text that is not one object: resend that one finding. "
             "Send it on stdin when it holds a single quote. When you finish, record one coverage row "
             '`{"checked": {...}, "gaps": [...]}` (with `"report"` when your brief asks for one) the same way. '

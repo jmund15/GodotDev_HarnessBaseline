@@ -13,6 +13,7 @@ or by subprocess as each case needs. The client is the stubbed boundary: its liv
 import json
 import os
 import sys
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _reach_plant import (  # noqa: E402
@@ -240,7 +241,9 @@ def test_a_deny_that_can_follow_the_observer_in_pre_bash_leaves_the_carried_unit
     names = ("bash_length_guard", "reach_carry")
     chain = tuple((module, argv) for module, argv in pre_bash_dispatch.HOOKS if module.__name__ in names)
     command = "echo " + "x" * 8200
-    code, out, _err = pre_bash_dispatch.dispatch(_bash_raw(plant, command), hooks=chain)
+    # The length deny holds on Windows only; this proof needs one real deny ahead of the observer on every platform.
+    with mock.patch.object(pre_bash_dispatch.bash_length_guard, "CUTS", True):
+        code, out, _err = pre_bash_dispatch.dispatch(_bash_raw(plant, command), hooks=chain)
     hso = json.loads(out)["hookSpecificOutput"]
     assert hso.get("permissionDecision") == "deny", hso
     hs, _, _, _ = reach_modules()
