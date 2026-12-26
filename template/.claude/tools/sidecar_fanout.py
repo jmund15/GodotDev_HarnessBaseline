@@ -1104,8 +1104,7 @@ def pick_plan(label, transport, plans, data, read=None, rest=None, quiet=False, 
             if row.get("free"):
                 return f"{name} {row['why']}" if ok else placed.unfit[name]
             if not ok:
-                return (placed.unfit[name] if not _slot_state(name, data, load)[0]
-                        else f"{name} does not hold it: {_fit_text(drain)}")
+                return placed.unfit[name]
             return f"{name} {_pick_facts(row)}; {_fit_text(drain)}"
 
         # An unreadable plan decides nothing and is not a viable option: name it once, then leave it out.

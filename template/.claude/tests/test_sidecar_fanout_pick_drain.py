@@ -209,6 +209,12 @@ def the_pick_line_prints_the_jobs_draw_against_the_windows_room():
     return said(err, PB, "5h", "97%", "%.0f%%" % DRAIN)
 
 
+def the_pick_line_names_what_the_running_jobs_take_on_a_passed_over_plan():
+    plant(PA, PB)
+    got, err = run_pick([PA, PB], {PA: reading(PA, 100 - DRAIN * 3), PB: reading(PB, 3)}, load={PA: [SIG] * 3})
+    return got == PB and said(err, PA, "3", "%.0f%%" % (DRAIN * 3), "%.0f%%" % DRAIN)
+
+
 def the_pick_line_says_when_the_draw_is_the_default():
     plant(PA, PB, history=False)
     _, err = run_pick([PA, PB], {PA: reading(PA, 20), PB: reading(PB, 30)})
@@ -1075,6 +1081,7 @@ for fn in (incident_goes_to_the_plan_that_holds_it, incident_alone_is_admitted_w
            the_second_job_of_the_incident_is_admitted_over_forecast,
            a_plan_admits_beyond_the_summed_forecast, no_forecast_fit_picks_the_most_headroom,
            rest_lists_only_plans_that_hold_the_job, the_pick_line_prints_the_jobs_draw_against_the_windows_room,
+           the_pick_line_names_what_the_running_jobs_take_on_a_passed_over_plan,
            the_pick_line_says_when_the_draw_is_the_default, a_one_plan_route_with_room_launches_on_it,
            a_one_plan_route_with_an_unreadable_reading_keeps_the_launchers_gate,
            admission_admits_a_one_plan_job_over_forecast,
