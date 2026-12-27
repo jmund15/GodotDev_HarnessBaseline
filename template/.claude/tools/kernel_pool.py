@@ -6,8 +6,8 @@ process memory totals do not explain it.
     python3 .claude/tools/kernel_pool.py --launch-test N
 
 Each row: tag, paged MB and live objects, nonpaged MB and live objects. A tag's live count is
-allocations minus frees. A large stock may still be held by a user-mode process: the session-start
-`Env:` line's `handles:` entry names any process holding more than 200k handles.
+allocations minus frees. A large stock may still be held by a user-mode process:
+`Get-Process | sort Handles -Descending` puts a hoarder (hundreds of thousands of handles) first.
 
 `--launch-test N` launches N console-less `cmd /c exit` children, then idles as long as they took, and
 prints each watched tag's live change per launch less its idle change. A driver that leaks per process

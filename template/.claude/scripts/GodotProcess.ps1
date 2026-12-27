@@ -119,7 +119,8 @@ function Start-DetachedPwshScript {
 }
 
 # Godot's runtime tests need a display. A Linux host with xvfb-run starts the launch under a virtual one on a
-# free server number; Windows and a host without xvfb-run launch unchanged.
+# free server number, and Windows under a hidden one (hidden_display.py), so no test window opens over the owner's
+# work. A Linux host without xvfb-run launches unchanged.
 # -XvfbRun names the binary (empty: none); unset, it is looked up on PATH.
 function Get-HeadlessDisplayArgv {
     param([Parameter(Mandatory)] [string] $FilePath, [string[]] $Arguments = @(),
@@ -127,7 +128,10 @@ function Get-HeadlessDisplayArgv {
     $xvfb = if ($PSBoundParameters.ContainsKey('XvfbRun')) { $XvfbRun }
             elseif ($Platform -eq 'linux') { [string] (Get-Command xvfb-run -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
             else { '' }
-    if ($Platform -ne 'linux' -or -not $xvfb) { return [pscustomobject]@{ FilePath = $FilePath; Arguments = $Arguments } }
+    if ($Platform -eq 'windows') {
+        return [pscustomobject]@{ FilePath = 'python3'; Arguments = @((Join-Path $PSScriptRoot 'hidden_display.py'), $FilePath) + $Arguments }
+    }
+    if (-not $xvfb) { return [pscustomobject]@{ FilePath = $FilePath; Arguments = $Arguments } }
     [pscustomobject]@{ FilePath = $xvfb; Arguments = @('--auto-servernum', $FilePath) + $Arguments }
 }
 

@@ -2647,6 +2647,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/scripts/hidden_display.py",
+      "layer": "godot",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/scripts/land_run.ps1",
       "layer": "pure",
       "sync": "auto"
@@ -5059,6 +5064,11 @@
     {
       "path": ".claude/tests/test_harness_tests_tiers.py",
       "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_hidden_display.py",
+      "layer": "godot",
       "sync": "auto"
     },
     {

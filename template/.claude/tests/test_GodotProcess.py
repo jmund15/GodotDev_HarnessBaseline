@@ -371,7 +371,7 @@ def start_stamp(tmp, batch):
 
 
 def launch_seams(tmp, batch):
-    """What a Linux host launches differently: the virtual display wrapper."""
+    """The display a runtime launch gets: virtual on Linux, hidden on Windows."""
     wrap = ("$w = Get-HeadlessDisplayArgv -FilePath 'dotnet' -Arguments @('test', '--filter', 'X') -Platform %s -XvfbRun '%s'; "
             "'FILE=' + $w.FilePath; 'ARGS=' + ($w.Arguments -join ' ')")
 
@@ -383,7 +383,9 @@ def launch_seams(tmp, batch):
     batch.add(wrap % ("linux", "/usr/bin/xvfb-run"), wrapped("on Linux the runtime launch goes through xvfb-run with a free server number",
                                                               "/usr/bin/xvfb-run", "--auto-servernum dotnet test --filter X"))
     batch.add(wrap % ("linux", ""), wrapped("on Linux with no xvfb-run the launch is unchanged", "dotnet", "test --filter X"))
-    batch.add(wrap % ("windows", "/usr/bin/xvfb-run"), wrapped("on Windows the launch is unchanged", "dotnet", "test --filter X"))
+    hidden = os.path.join(REPO, ".claude", "scripts", "hidden_display.py")
+    batch.add(wrap % ("windows", "/usr/bin/xvfb-run"), wrapped("on Windows the runtime launch goes to a hidden display",
+                                                                "python3", hidden + " dotnet test --filter X"))
     with open(os.path.join(REPO, ".claude", "scripts", "run_test_suite.ps1"), encoding="utf-8") as f:
         suite = f.read()
     check("run_test_suite.ps1 asks for the display on a runtime launch, and only on one",

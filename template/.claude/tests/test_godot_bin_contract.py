@@ -31,7 +31,7 @@ class GodotBinContract(unittest.TestCase):
         scripts = self.temp / ".claude" / "scripts"
         scripts.mkdir(parents=True)
         shutil.copy(ROOT / ".claude" / "scripts" / "godot_bin.sh", scripts / "godot_bin.sh")
-        copy_closure(self.temp / ".claude", "scripts/engine_userdata.py", "scripts/engine_import.py")
+        copy_closure(self.temp / ".claude", "scripts/engine_userdata.py", "scripts/engine_import.py", "scripts/hidden_display.py")
         (self.temp / "stub.js").write_text(STUB, encoding="utf-8")
         self.engine = self.temp / "fake_engine.exe"
         try:
@@ -123,6 +123,19 @@ class GodotBinContract(unittest.TestCase):
         self.assertIn("/agent-appdata/", seen["userdir"].replace("\\", "/"))
         self.assertRegex(seen["userdir"].replace("\\", "/"), r"/[Gg]odot/app_userdata/[^/]+$")
         self.assertIn("USERDIR=", done.stderr)
+
+    def test_an_agents_windowed_run_is_muted_and_the_owners_is_not(self):
+        mute = ["--audio-driver", "Dummy"]
+        owner = {"ENGINE_OWNER_USERDATA": "1", "APPDATA": (self.temp / "roaming").as_posix()}
+        for args, env, want in (
+                (["res://a.tscn", "--", "--seed=1"], {}, ["res://a.tscn", *mute, "--", "--seed=1"]),
+                (["res://a.tscn"], {}, ["res://a.tscn", *mute]),
+                (["--audio-driver", "WASAPI"], {}, ["--audio-driver", "WASAPI"]),
+                (["res://a.tscn"], owner, ["res://a.tscn"]),
+                (["--editor"], {}, ["--editor"])):
+            done = self.run_script("stub.js", *args, env={**self.env, **env})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(json.loads(self.out.read_text(encoding="utf-8"))["argv"], want)
 
     def test_each_project_has_its_own_userdata_whichever_checkout_holds_the_launcher(self):
         seen = {}
