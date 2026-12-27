@@ -60,6 +60,7 @@ import exhausted_marker  # noqa: E402
 import model_registry  # noqa: E402
 import provider_capacity  # noqa: E402
 import quota_bands  # noqa: E402
+import tool_profiles  # noqa: E402
 try:
     import usage_samples  # noqa: E402
 except Exception:  # no sample reader: every projection falls back to a bound or the average
@@ -755,7 +756,7 @@ def ledger_job(row):
     model = next((row[k] for k in ("requestedModel", "servedModel") if isinstance(row.get(k), str)), None)
     return {"plan": row["transport"], "start": end - span, "end": end, "usd": float(usd), "model": model,
             "effort": row.get("effort"),
-            "shape": (row.get("toolProfile") or {}).get("kind") or (row.get("toolProfile") or {}).get("shape"),
+            "shape": tool_profiles.record_kind(row.get("toolProfile")),
             "truncated": row.get("stopReason") == "provider-usage-limit"}
 
 

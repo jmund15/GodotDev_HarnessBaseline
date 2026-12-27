@@ -770,6 +770,14 @@ def plugin_cases(cases, tmp):
         cases.append(("plugin_entry raises PluginUnreadable: " + label,
                       raised is not None and raised.name == "bench" and raised.error == got.error))
 
+    label = "test_registration_accepts_the_core_names_and_refuses_a_wrong_type: "
+    names = dict(REGISTRATION, core_source="../core", core_commit="0123456789abcdef")
+    for how, registration in (("with them", names), ("without them", REGISTRATION)):
+        cases.append((label + how, state_of({"bench": _plugin_root(tmp, "core_ok", registration)}).state == "ready"))
+    for key in ("core_source", "core_commit"):
+        got = state_of({"bench": _plugin_root(tmp, "core_bad", dict(names, **{key: 7}))})
+        cases.append((label + key + " of a wrong type", got.state == "unreadable" and key in got.error))
+
     profile = os.path.join(tmp, "workstation_profile.json")
     gone = os.path.join(tmp, "not_installed_here")
     saved = os.environ.get("WORKSTATION_PROFILE_PATH")

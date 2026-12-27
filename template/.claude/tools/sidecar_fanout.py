@@ -133,9 +133,8 @@ metrics collector counts its rows as probe rows, never as ratable dispatches. Pe
     runs / writes         lists: the shell commands (or `mcp:<server>[/<tool>]`) the job runs and the paths it
                           writes. Refused when the kind's tools on a listed row lack one (`check_job_operations`);
                           omitted, the launch proceeds and the preflight names the job unchecked
-    outFile               the job's return path. The launcher hands it, with `writes`, to the child's workdir
-                          guard (`SC_JOB_WRITES`), so a declared return path in the main checkout is writable by a
-                          worktree job; the guard's brief `writeSet` stays the alternative
+    outFile               the job's return path. The launcher reads it, with `writes`, as `SC_JOB_WRITES`: the
+                          agy seat (`tools/agy_seat.py`) fails a run that wrote outside its root, except there
     toolsCsv              kind `arm` only: its task row as an unsigned `-t`; cannot be combined with `tools`
     baseBuiltins          the `arm` kind's task row -> `-B`; required when an arm job carries a
                           `tools` delta, which cannot share that arm's unsigned `-t` CSV
@@ -673,7 +672,7 @@ REOPENS = {}
 _EFFORT_RECORD_FIELDS = ("requestedEffort", "effort", "effortCase", "justification", "pick")
 CACHE_TTL = {}  # label -> the job's written `cacheTtl`, which the launcher reads as SIDECAR_CACHE_TTL
 # label -> the paths the job's entry declares it writes (`outFile` plus `writes`), which the launcher reads as
-# SC_JOB_WRITES and the child's workdir guard admits.
+# SC_JOB_WRITES and the agy seat admits outside the job's root (`agy_seat.declared_writes`).
 LAUNCH_WRITES = {}
 # label -> the `runs` the job's entry declares ([] when it declares `writes` alone), which the launcher reads as
 # SC_JOB_RUNS and exports to the child as CLAUDE_CODE_SIDECAR_RUNS, where `correction_record_guard` reads them. A job
@@ -682,8 +681,7 @@ LAUNCH_RUNS = {}
 
 
 def declared_writes(job):
-    """The paths a job declares it writes: its `outFile` (the return path its brief names) and its `writes`. The
-    launcher hands them to the child's workdir guard, so a declared return path is writable by that job."""
+    """The paths a job declares it writes: its `outFile` (the return path its brief names) and its `writes`."""
     entries = [job.get("outFile")]
     if isinstance(job.get("writes"), list):
         entries += job["writes"]
@@ -1240,7 +1238,8 @@ CLEAN_READER = "none"  # the `armDisclosure` whose child is handed its brief and
 
 def check_job_kind(job, label):
     """The job's `kind`, refusing a kindless job, a retired key, an unknown or internal kind, an
-    `armDisclosure` on any kind but `arm`, and an `arm` without one. The kind alone sets tools, `-D` and agent type."""
+    `armDisclosure` on any kind but `arm`, and an `arm` without one or without its tools. The kind alone sets tools,
+    `-D` and agent type."""
     try:
         public = ", ".join(tool_profiles.public_kinds())
     except ValueError as err:
@@ -1257,6 +1256,8 @@ def check_job_kind(job, label):
         raise JobError(f"job {label}: `armDisclosure` is for kind arm only; kind {kind!r} sets its own -D")
     if kind == "arm" and not job.get("armDisclosure"):
         raise JobError(f"job {label}: kind arm needs `armDisclosure` (the arm's -D)")
+    if kind == "arm" and not (job.get("baseBuiltins") or job.get("toolsCsv")):
+        raise JobError(f"job {label}: kind arm needs its task row's tools: `baseBuiltins`, or an absolute `toolsCsv`")
     if job.get("armDisclosure") == CLEAN_READER and "_lane" in job:
         raise JobError(f"job {label}: a `{CLEAN_READER}` reader gets its brief and `contextFiles` alone, and a chain "
                        f"lane hands its job the lane guard and the earlier steps' position: put it in a flat jobs "
@@ -2526,13 +2527,30 @@ def run_jobs(planned, max_parallel, out_dir, fallbacks=None, lanes=None, after_s
     def place(label, move=None, **fields):
         """Change the job's inventory row, in one write: the record of its latest attempt, so every reader sees one
         job whichever attempt runs, what it runs on, and what this driver decided about it. `refused` is the reason
-        of a launch that ran nothing and will not be moved; `move` adds {from, to, why} to `moved`."""
+        of a launch that ran nothing and will not be moved; `move` adds {from, to, why} to `moved`. `final` says this
+        driver will not start the job again: until a row says it, `job_state` reads an ended job as not over."""
         with lock:
             for row in inventory['jobs']:
                 if row['label'] == label:
                     row.update(fields)
                     if move:
                         row.setdefault("moved", []).append(move)
+            save_inventory()
+
+    def note_hold(label, verdict):
+        """Keep on the job's row what it is held for, while it is, so a watcher can say it. The caller holds `lock`."""
+        why = None
+        if verdict.kind == "wait":
+            plan = waves.plan_of(label)
+            why = "held by its fan-out until " + (
+                f"plan {plan} resets at {provider_bands.reset_text(verdict.until)}" if verdict.until is not None
+                else f"a running job on plan {plan} ends")
+        row = next(job for job in inventory['jobs'] if job['label'] == label)
+        if row.get("hold") != why:
+            if why:
+                row["hold"] = why
+            else:
+                del row["hold"]
             save_inventory()
 
     def one(label, argv, out_path, launch_id, record_path, continuing=False):
@@ -2552,8 +2570,8 @@ def run_jobs(planned, max_parallel, out_dir, fallbacks=None, lanes=None, after_s
         child_env.pop("HARNESS_SLOT_BUDGET", None)
         if label in CACHE_TTL:
             child_env["SIDECAR_CACHE_TTL"] = CACHE_TTL[label]
-        # The child's workdir guard admits the path this job declared it writes; a job declaring none inherits no
-        # earlier job's declaration.
+        # The agy seat admits the path this job declared it writes; a job declaring none inherits no earlier job's
+        # declaration.
         if label in LAUNCH_WRITES:
             child_env["SC_JOB_WRITES"] = json.dumps(LAUNCH_WRITES[label])
         else:
@@ -2713,6 +2731,7 @@ def run_jobs(planned, max_parallel, out_dir, fallbacks=None, lanes=None, after_s
                 waiting = []
                 for at, (lane, unit) in enumerate(pending):
                     verdict = waves.decide(unit[0][0])
+                    note_hold(unit[0][0], verdict)
                     if verdict.kind != "wait":
                         del pending[at]
                         return lane, unit, verdict
@@ -2730,6 +2749,7 @@ def run_jobs(planned, max_parallel, out_dir, fallbacks=None, lanes=None, after_s
                     return Verdict("stop", "not run: the launch was stopped before this job started")
                 waves.round()
                 verdict = waves.decide(label)
+                note_hold(label, verdict)
                 if verdict.kind != "wait":
                     return verdict
                 wake([verdict])
@@ -2828,14 +2848,17 @@ def run_jobs(planned, max_parallel, out_dir, fallbacks=None, lanes=None, after_s
                     lane_ended(lane, job[0], unit[at:], error=verdict.error)
                     break
                 try:
-                    run_seated(retarget(job))
+                    try:
+                        run_seated(retarget(job))
+                    finally:
+                        done(job[0])
+                    try:
+                        continue_stopped(job)
+                    except Exception as err:
+                        print(f"[fanout] {job[0]}: continuation failed ({type(err).__name__}: {err}); "
+                              f"the stopped result stands", file=sys.stderr, flush=True)
                 finally:
-                    done(job[0])
-                try:
-                    continue_stopped(job)
-                except Exception as err:
-                    print(f"[fanout] {job[0]}: continuation failed ({type(err).__name__}: {err}); "
-                          f"the stopped result stands", file=sys.stderr, flush=True)
+                    place(job[0], final=True)
                 ran = results.get(job[0]) or {}
                 if ran.get("exit") != 0 or _blocked(ran.get("stdout")):
                     if unit[at + 1:]:

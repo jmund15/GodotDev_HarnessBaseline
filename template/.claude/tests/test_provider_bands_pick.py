@@ -3,17 +3,20 @@
 
 Room is the share of a window's allowance left over the share of its time left. Every case plants
 the registry rows (a dict, never the live registry) and the capacity readings (a reader function),
-so no case depends on this machine's quota. The CLI case plants a fresh capacity cache for the
+so no case depends on this machine's quota, and an empty home folder stands in for the
+machine's, so none depends on the plan its owner wants first. The CLI case plants a fresh capacity cache for the
 live registry's plan-quota transports and runs `provider_bands.py pick executor` as a process.
 A Console credit plan (S5) is one more plan-quota window: its `credit_cycle` window takes the room
 formula unchanged, and its dollars travel in `quota.credits`.
 
     python3 .claude/tests/test_provider_bands_pick.py
 """
+import atexit
 import importlib.util
 import inspect
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,6 +27,9 @@ from _display_words import banned_in
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "..", "tools", "provider_bands.py")
+HOME = tempfile.mkdtemp(prefix="pb_pick_home_")
+atexit.register(shutil.rmtree, HOME, ignore_errors=True)
+os.environ.update(HOME=HOME, USERPROFILE=HOME)
 spec = importlib.util.spec_from_file_location("pb_pick", TOOL)
 pb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pb)
@@ -988,6 +994,8 @@ def drain_cases(case):
          row and row["plan"] == "anthropic-secondary" and row["truncated"] and row["shape"] == "author"
          and row["model"] == "claude-sonnet-5-5" and row["effort"] == "high" and row["usd"] == 2.241479
          and round(row["end"] - row["start"], 1) == 611.5, repr(row))
+    retired = pb.ledger_job(dict(LEDGER_ROW, toolProfile={"shape": "review"}))
+    case("a row recorded under a retired shape name groups under its kind", retired["shape"] == "reviewer", repr(retired))
     case("a ledger row with no priced cost or not plan-quota is no job",
          pb.ledger_job(dict(LEDGER_ROW, costUSD=None)) is None
          and pb.ledger_job(dict(LEDGER_ROW, costModel="marginal-usd")) is None)

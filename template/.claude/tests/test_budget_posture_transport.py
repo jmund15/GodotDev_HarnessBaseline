@@ -13,11 +13,13 @@ seat (`CLAUDE_CODE_TRANSPORT`) emits no Anthropic pace line.
 
     python3 .claude/tests/test_budget_posture_transport.py
 """
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from _display_words import banned_in
@@ -37,26 +39,57 @@ HOOK = os.path.join(HERE, "..", "hooks", "budget_posture.py")
 COMPACT_START = os.path.join(HERE, "..", "hooks", "subagent_compaction_rail.py")
 SEVEN_DAY = 7 * 24 * 3600
 
+# The live read is planted: a copy of the registry whose host probe prints `PLANTED_LIVE_READING` (exit 1 when the
+# case plants none) and marks each run in `probes.txt`, so no case reaches the real usage endpoint.
+sys.path.insert(0, os.path.join(HERE, "..", "tools"))
+import model_registry  # noqa: E402
+import quota_bands  # noqa: E402
+
+PLANT = tempfile.mkdtemp(prefix="bptplant_")
+PROBE = os.path.join(PLANT, "probe.py")
+REGISTRY = os.path.join(PLANT, "registry.json")
+with open(PROBE, "w", encoding="utf-8") as fh:
+    fh.write("""import json, os, sys, time
+planted = os.environ["PLANTED_LIVE_READING"]
+open(planted + ".probes", "a").write("probe\\n")
+while os.path.exists(planted + ".stall"):
+    time.sleep(0.05)
+if not os.path.exists(planted):
+    sys.exit(1)
+reading = json.load(open(planted))
+reading["observedAt"] = time.time()
+print(json.dumps(reading))
+""")
+_registry = model_registry.load()
+_registry["transports"]["anthropic"]["capacityProbe"] = {"command": "python3", "args": [PROBE], "kind": "quota",
+                                                         "timeoutSeconds": 20}
+with open(REGISTRY, "w", encoding="utf-8") as fh:
+    json.dump(_registry, fh)
+
 
 def env_for(tmp, state, **extra):
-    """The hook environment: all temp roots planted, the host seat by default."""
-    env = dict(os.environ, HARNESS_HOOK_STATE_DIR=state, TMP=tmp, TEMP=tmp, TMPDIR=tmp,
+    """The hook environment: all temp roots and the home planted, the host seat by default. The planted home keeps the
+    machine's own settings under `~/.claude` (`plan_first.json`) out of the line."""
+    home = os.path.join(tmp, "home")
+    env = dict(os.environ, HARNESS_HOOK_STATE_DIR=state, TMP=tmp, TEMP=tmp, TMPDIR=tmp, HOME=home, USERPROFILE=home,
                PYTHONIOENCODING="utf-8", PROVIDER_CAPACITY_CACHE=os.path.join(tmp, "pc.json"),
-               HARNESS_USAGE_SAMPLES=os.path.join(tmp, "samples.jsonl"))
+               HARNESS_USAGE_SAMPLES=os.path.join(tmp, "samples.jsonl"),
+               PLANTED_LIVE_READING=os.path.join(tmp, "live.json"))
     for key in ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_TRANSPORT", "ANTHROPIC_BASE_URL",
                 "HARNESS_MODEL_REGISTRY", "CLAUDE_CONFIG_DIR"):
         env.pop(key, None)
+    env["HARNESS_MODEL_REGISTRY"] = REGISTRY
     env.update(extra)
     return env
 
 
-def write_capture(tmpdir, session, used7=45.0, used5=30.0, reset7=None, reset5=None):
+def write_capture(tmpdir, session, used7=45.0, used5=30.0, reset7=None, reset5=None, age=0):
     now = time.time()
     reset7 = now + SEVEN_DAY / 2 if reset7 is None else reset7(now)
     reset5 = now + 5 * 3600 / 2 if reset5 is None else reset5(now)
     with open(os.path.join(tmpdir, "cc-cachestat-%s.json" % session), "w", encoding="utf-8") as fh:
         json.dump({"rate_limits": {
-            "captured_at": now,
+            "captured_at": now - age,
             "seven_day": {"used_percentage": used7, "resets_at": reset7},
             "five_hour": {"used_percentage": used5, "resets_at": reset5},
         }}, fh)
@@ -136,6 +169,191 @@ def line_cases():
         fh.write("{not json")
     cases.append(("a malformed capture emits nothing",
                   prompt(env_for(empty, tempfile.mkdtemp(prefix="bptst_")), "bpt00008") == ""))
+    return cases
+
+
+def live_reading(used7, status="available"):
+    """A plan-quota reading of the host plan in the capacity schema, the 7d window at `used7`."""
+    now = time.time()
+    windows = []
+    for name, used, seconds, floor in (("five_hour", 10.0, 5 * 3600, 98.0), ("seven_day", used7, SEVEN_DAY, 99.0)):
+        pressure, band = quota_bands.compute_band(used, now + seconds / 2, seconds, now)
+        windows.append({"name": name, "usedPercent": used, "resetsAt": now + seconds / 2,
+                        "windowDurationMins": seconds // 60, "dispatchFloorPercent": floor,
+                        "pressure": pressure, "band": band,
+                        "runoutRatio": quota_bands.runout_ratio_for(used, now + seconds / 2, seconds, now)})
+    return {"schemaVersion": 1, "transport": "anthropic", "costModel": "plan-quota", "sourceKind": "live",
+            "observedAt": now, "status": status, "error": None, "liveFailure": None, "balance": None,
+            "quota": {"windows": windows, "routingWindow": "seven_day", "bindingWindow": "seven_day",
+                      "routingBand": windows[1]["band"], "dispatchBand": windows[1]["band"], "credits": None}}
+
+
+def plant_live(env, reading):
+    with open(env["PLANTED_LIVE_READING"], "w", encoding="utf-8") as fh:
+        json.dump(reading, fh)
+
+
+def probes(env):
+    try:
+        with open(env["PLANTED_LIVE_READING"] + ".probes", encoding="utf-8") as fh:
+            return len(fh.readlines())
+    except OSError:
+        return 0
+
+
+def blocking_cases():
+    """A capture that reads blocking is stated as current only when a live read says so."""
+    cases = []
+
+    env = fresh("bptlive01", 100.0, 30.0)
+    plant_live(env, live_reading(0.0))
+    out = prompt(env, "bptlive01")
+    cases.append(("a spent capture over a reset plan prints the live band, never Exhausted",
+                  "Exhausted" not in out and "7d Surplus: 0% used" in out and probes(env) == 1, (out, probes(env))))
+
+    env = fresh("bptlive02", 100.0, 30.0)
+    write_capture(env["TMP"], "bptlive02", 100.0, 30.0, age=60)
+    plant_live(env, live_reading(100.0, "exhausted"))
+    out = prompt(env, "bptlive02")
+    cases.append(("a spent capture the live read confirms still prints Exhausted, as current",
+                  "7d Exhausted: 100% used" in out and "captured" not in out and probes(env) == 1, out))
+    plant_live(env, live_reading(0.0))
+    # Age the stored reading past `reading()`'s 2 s window for sharing one confirmation; it stays newer than the capture.
+    if os.path.exists(env["PROVIDER_CAPACITY_CACHE"]):
+        with open(env["PROVIDER_CAPACITY_CACHE"], encoding="utf-8") as fh:
+            stored = json.load(fh)
+        stored["anthropic"]["observedAt"] = time.time() - 10
+        with open(env["PROVIDER_CAPACITY_CACHE"], "w", encoding="utf-8") as fh:
+            json.dump(stored, fh)
+    out = prompt(env, "bptlive02")
+    cases.append(("a reset between two prompts over the same capture re-emits the live band",
+                  "7d Surplus: 0% used" in out and probes(env) == 2, (out, probes(env))))
+
+    env = fresh("bptlive03", 45.0, 30.0)
+    write_capture(env["TMP"], "bptlive03", 100.0, 30.0, age=300)
+    out = prompt(env, "bptlive03")
+    cases.append(("a failed live read leaves the capture's band with its age ahead of it",
+                  "captured 5m ago" in out and out.index("captured 5m ago") < out.index("7d Exhausted: 100% used"),
+                  out))
+
+    env = fresh("bptlive04", 95.0, 60.0)
+    plant_live(env, live_reading(0.0))
+    out = prompt(env, "bptlive04")
+    cases.append(("a capture with no blocking band reads nothing live",
+                  "7d Hot: 95% used" in out and probes(env) == 0, (out, probes(env))))
+
+    env = fresh("bptlive05", 100.0, 30.0)
+    older = live_reading(10.0)
+    older["observedAt"] = time.time() - 60
+    with open(env["PROVIDER_CAPACITY_CACHE"], "w", encoding="utf-8") as fh:
+        json.dump({"anthropic": older}, fh)
+    plant_live(env, live_reading(100.0, "exhausted"))
+    out = prompt(env, "bptlive05")
+    cases.append(("a cached reading observed before the capture cannot overrule it",
+                  "7d Exhausted: 100% used" in out and probes(env) == 1, (out, probes(env))))
+
+    env = fresh("bptlive06", 100.0, 30.0)
+    plant_live(env, live_reading(99.5, "dispatch-floor"))
+    out = prompt(env, "bptlive06")
+    cases.append(("a live dispatch floor is what prints over a spent capture",
+                  "dispatch floor" in out and "Exhausted" not in out, out))
+
+    env = fresh("bptlive07", 100.0, 30.0)
+    env["CLAUDE_CONFIG_DIR"] = os.path.join(env["TMP"], "no-plan-login")
+    plant_live(env, live_reading(0.0))
+    out = prompt(env, "bptlive07")
+    cases.append(("an unidentified plan reads no other plan's meter and prints the capture with its age",
+                  "captured" in out and "7d Exhausted" in out and probes(env) == 0, (out, probes(env))))
+
+    spec = importlib.util.spec_from_file_location("bpt_hook", HOOK)
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    release = threading.Event()
+
+    def stuck(plan, newer_than):
+        release.wait()
+        return live_reading(0.0)
+
+    read_live = getattr(hook, "live_capacity", None)
+    got = read_live("anthropic", time.time(), wait=0.05, read=stuck) if read_live else "no live read"
+    release.set()
+    cases.append(("a live read past its wait confirms nothing, so the hook still prints", got is None, got))
+    return cases
+
+
+BAND_ARGV = ["--band", "--pressure", "--five-hour", "--used", "--session"]
+
+
+def band_fields(env, session, *extra):
+    out, code = cli_run(env, BAND_ARGV + [session] + list(extra))
+    return out.split("\t"), code
+
+
+def gate_cases():
+    """`--band` is a gate input: a figure that would limit or refuse a dispatch is confirmed live or says when it
+    was captured."""
+    cases = []
+
+    env = fresh("bptgate01", 45.0, 95.0)
+    plant_live(env, live_reading(0.0))
+    parts, code = band_fields(env, "bptgate01")
+    cases.append(("`--band` over a hot 5h capture of a reset plan grades the live window",
+                  code == 0 and len(parts) == 5 and parts[4] == "10.0" and probes(env) == 1, (parts, probes(env))))
+
+    env = fresh("bptgate02", 100.0, 30.0)
+    plant_live(env, live_reading(0.0))
+    parts, code = band_fields(env, "bptgate02")
+    cases.append(("`--band` over a spent week of a reset plan never prints Exhausted",
+                  code == 0 and parts[0] == "Surplus", (parts, code)))
+
+    env = fresh("bptgate03", 45.0, 95.0)
+    write_capture(env["TMP"], "bptgate03", 45.0, 95.0, age=300)
+    parts, code = band_fields(env, "bptgate03")
+    cases.append(("an unconfirmed blocking capture keeps its figures and adds when it was taken",
+                  code == 0 and len(parts) == 6 and parts[4] == "95.0"
+                  and parts[5] == "captured 5m ago, not confirmed live", parts))
+
+    env = fresh("bptgate04", 45.0, 30.0)
+    plant_live(env, live_reading(0.0))
+    parts, code = band_fields(env, "bptgate04")
+    cases.append(("`--band` over a capture that blocks nothing reads nothing live",
+                  code == 0 and len(parts) == 5 and probes(env) == 0, (parts, probes(env))))
+
+    env = fresh("bptgate05", 45.0, 95.0)
+    plant_live(env, live_reading(0.0))
+    stall = env["PLANTED_LIVE_READING"] + ".stall"
+    open(stall, "w").close()
+    try:
+        parts, code = band_fields(env, "bptgate05", "--wait", "0")
+    finally:
+        os.remove(stall)
+    cases.append(("`--wait` bounds the live read, and the capture still grades",
+                  code == 0 and len(parts) == 6 and parts[4] == "95.0", parts))
+
+    env = fresh("bptgate06", 45.0, 95.0)
+    env["CLAUDE_CONFIG_DIR"] = os.path.join(env["TMP"], "no-plan-login")
+    plant_live(env, live_reading(0.0))
+    parts, code = band_fields(env, "bptgate06")
+    cases.append(("`--band` for an unidentified plan reads no meter",
+                  len(parts) == 6 and parts[4] == "95.0" and probes(env) == 0, (parts, probes(env))))
+
+    env = fresh("bptpeer2", 45.0, 95.0)
+    parts, code = band_fields(env, "bptnone02")
+    cases.append(("an unconfirmed figure from another session's capture says so",
+                  len(parts) == 6 and "another session" in parts[5], parts))
+    return cases
+
+
+def foreign_cases():
+    """A session with no capture of its own prints another's, which may be another plan's."""
+    cases = []
+    env = fresh("bptpeer3", 45.0, 30.0)
+    out = prompt(env, "bptnew001")
+    cases.append(("another session's capture is never printed as this session's, and says when it was taken",
+                  "7d On pace: 45% used" in out and "another session" in out and "captured" in out
+                  and "this session" not in out, out))
+    cases.append(("another session's capture is not sampled under this session's plan",
+                  not os.path.exists(env["HARNESS_USAGE_SAMPLES"]), env["HARNESS_USAGE_SAMPLES"]))
     return cases
 
 
@@ -330,7 +548,7 @@ def spend_cases():
 
 
 def main():
-    cases = line_cases() + cli_cases() + spend_cases()
+    cases = line_cases() + blocking_cases() + gate_cases() + foreign_cases() + cli_cases() + spend_cases()
     failures = [name for name, ok, *_ in cases if not ok]
     for row in cases:
         name, ok = row[0], row[1]

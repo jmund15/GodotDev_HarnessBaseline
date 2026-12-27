@@ -202,6 +202,9 @@ def claims_contract_channel():
           "_is_claim" in text and "_is_checked" in text, text[:600])
     check("the contract no longer claims a schema validates shape", "the schema validates shape" not in text, text[:300])
     check("the contract names the per-claim lens key a multi-lens seat sets", "`lens`" in text, text[:800])
+    kinds = json.loads((explore_result.REPO / ".claude" / "schemas" / "evidence.json").read_text(encoding="utf-8"))["items"]["oneOf"]
+    unnamed = [key for kind in kinds for key in kind["required"] if f"`{key}`" not in text]
+    check("the contract names every required key of every evidence kind the schema holds", kinds and not unnamed, unnamed)
     for name, values in (("stoppedAt", explore_result.STOPPED), ("polarity", explore_result.POLARITIES),
                          ("bearing", explore_result.BEARINGS)):
         check(f"the contract names every {name} value _is_checked/_is_claim accepts",
@@ -213,6 +216,9 @@ def deliverable_parsing():
     prose = "The lens swept three targets.\n\n```json\n" + json.dumps(obj, indent=2) + "\n```\n"
     check("a deliverable of prose plus one json fence delivers its claims",
           explore_result.parse_lens_object(prose) == obj, explore_result.parse_lens_object(prose))
+    after_block = "Digest.\n\n```offers\n- a cleanup the lens noticed\n```\n\n```json\n" + json.dumps(obj) + "\n```\n"
+    check("a json fence that follows another fenced block still delivers its claims",
+          explore_result.parse_lens_object(after_block) == obj, explore_result.parse_lens_object(after_block))
     malformed = "prose only\n\n```json\n{\"claims\": \n```\n"
     check("a fence that does not parse is no claims object", explore_result.parse_lens_object(malformed) is None,
           explore_result.parse_lens_object(malformed))

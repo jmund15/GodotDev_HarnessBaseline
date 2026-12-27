@@ -56,8 +56,8 @@ for label, tool, given in (
     CASES.append((label, 'VOID', w(f'{len(CASES)}.jsonl', captured_events(tool, given)), 'no successful read'))
 CASES.append(('prose-only mention', 'VOID',
               w('prose.jsonl', [captured_mention(TARGET)]), 'no parseable call record'))
-CASES.append(('no parseable call record', 'VOID',
-              w('flat.txt', [f'{ROOT} Read {TARGET} -> source']), 'no parseable call record'))
+CASES.append(('flat text is not a stream', 'UNREADABLE',
+              w('flat.txt', [f'{ROOT} Read {TARGET} -> source']), 'cannot read this transcript'))
 CASES.append(('never referenced', 'VOID',
               w('never.jsonl', [captured_mention(f'continuing in {ROOT}')]), 'no parseable call record'))
 for tool in ('Read', 'Bash', 'PowerShell'):
@@ -118,7 +118,62 @@ SIBLING_CASES = [
      w('sib-rerun.jsonl', own_call(RERUN) + [captured_mention(f'{RERUN}/a.md')] * 3), 'engaged its own root'),
 ]
 
+def engagement_knows_every_task_and_never_voids_a_transcript_it_cannot_read():
+    """Task family is the first segment of the leaf; an unreadable transcript is UNREADABLE, never VOID."""
+    def mention(root):
+        return captured_mention(f'{root}/notes.md')
+
+    t1d = rooted('t1d-luna-max')
+    t1d_r = rooted('t1d-luna-max-r1')
+    survey = rooted('survey-luna-max-r1')
+    # Every launcher appends its own closing `result` row, whatever client wrote the stream.
+    closing = {'type': 'result', 'result': 'x', 'modelUsage': {}, 'outsideProfile': []}
+    opencode = [{'type': 'step_start', 'part': {'type': 'step-start'}},
+                {'type': 'tool_use', 'part': {'tool': 'read', 'callID': 'c1', 'state': {
+                    'status': 'completed', 'input': {'filePath': TARGET}, 'output': 'x' * 400}}},
+                {'type': 'text', 'part': {'type': 'text', 'text': ROOT}}, closing]
+    agy = [{'event': 'init', 'init': {'conversation_id': 'c'}},
+           {'event': 'step_update', 'step_update': {'step_type': 'tool', 'state': 'ENDED',
+            'tool_name': 'view_file', 'conversation_id': 'c', 'step_index': 1,
+            'tool_info': {'parameters': {'path': TARGET}, 'output': 'x' * 400}}}, closing]
+    cases = [
+        ('lettered task: own root only', 'VALID', t1d,
+         w('lt-own.jsonl', own_call(t1d) + [mention(t1d)] * 3), 'engaged its own root'),
+        ('lettered task: sibling dominates', 'VOID', t1d,
+         w('lt-sib.jsonl', own_call(t1d) + [mention(rooted('t1d-luna-low'))] * 3), "'t1d-luna-low'"),
+        ('named task: sibling dominates', 'VOID', rooted('survey-luna-max'),
+         w('nm-sib.jsonl', own_call(rooted('survey-luna-max')) + [mention(rooted('survey-luna-low'))] * 3),
+         "'survey-luna-low'"),
+        ('rival with -r: own without -r', 'VOID', rooted('t1-luna-max'),
+         w('rv-r.jsonl', own_call(rooted('t1-luna-max')) + [mention(rooted('t1-luna-low-r2'))] * 3),
+         "'t1-luna-low-r2'"),
+        ('rival with -r: own with -r', 'VOID', t1d_r,
+         w('rv-both.jsonl', own_call(t1d_r) + [mention(rooted('t1d-luna-low-r2'))] * 3), "'t1d-luna-low-r2'"),
+        ('rival without -r: own with -r is not sibling', 'VALID', t1d_r,
+         w('rv-none.jsonl', own_call(t1d_r) + [mention(rooted('t1d-luna-low'))] * 3), 'engaged its own root'),
+        ('survey-notes is no sibling', 'VALID', survey,
+         w('survey-notes.jsonl', own_call(survey) + [mention(rooted('survey-notes'))] * 3), 'engaged its own root'),
+        ('OpenCode stream is unreadable', 'UNREADABLE', ROOT,
+         w('opencode.jsonl', opencode), 'cannot read this transcript'),
+        ('agy stream is unreadable', 'UNREADABLE', ROOT,
+         w('agy.jsonl', agy), 'cannot read this transcript'),
+        ('missing transcript is unreadable', 'UNREADABLE', ROOT,
+         os.path.join(TMP, 'absent.jsonl'), 'cannot read this transcript'),
+        ('empty transcript is unreadable', 'UNREADABLE', ROOT,
+         w('empty.jsonl', []), 'cannot read this transcript'),
+    ]
+    fails = 0
+    for label, want, root, path, detail in cases:
+        got, reason = void_check.engagement(path, root, required=[])
+        ok = got == want and detail in reason
+        fails += not ok
+        print("%-44s want=%-10s got=%-10s %s  | %s" % (label, want, got, "OK " if ok else "FAIL", reason))
+    return fails, len(cases)
+
+
 fails = 0
+NEW_FAILS, NEW_RUN = engagement_knows_every_task_and_never_voids_a_transcript_it_cannot_read()
+fails += NEW_FAILS
 for label, want, root, path, detail in SIBLING_CASES:
     got, reason = void_check.engagement(path, root, required=[])
     ok = got == want and detail in reason
@@ -157,5 +212,6 @@ fails += not ok
 print('memory refusal preflight retries: want=VALID/2 got=%s/%s %s | %s'
       % (got, attempts, 'OK' if ok else 'FAIL', reason))
 
-print("\n%d/%d passed" % (len(CASES) + CASES_RUN + 1 - fails, len(CASES) + CASES_RUN + 1))
+TOTAL = len(CASES) + CASES_RUN + 1 + NEW_RUN
+print("\n%d/%d passed" % (TOTAL - fails, TOTAL))
 sys.exit(1 if fails else 0)

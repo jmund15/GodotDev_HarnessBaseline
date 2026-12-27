@@ -7,7 +7,7 @@
 run: rec, model, rc, transport, costmodel, effort, label, launch_id, parent_session, work_key, hb and hs (the workdir's
 exact tag and HEAD), dsha (a stamped doctrine revision), disclosure, schema, progress, price_at, ctxwin, ctxsource,
 ctxoverride, usage_limit ("1") and reset, perm, maxout, stall, workpri, pinbasis, resumed, prof (the tool profile's
-JSON), prompt (the brief's path), brief_chars, append_chars, proxyver, attest, attest_effort, ledger ("__default__" takes
+JSON), prompt (the brief's path), brief_chars, toolframe (a sealed caller's, kept as `toolFrame`), append_chars, proxyver, attest, attest_effort, ledger ("__default__" takes
 ledger_default, "" writes no row). An absent fact is recorded as null or left out, never as 0.
 
 Caller: tools/job_runner.py.
@@ -237,6 +237,7 @@ def write(run, raw):
         # machine load), "tree" (the whole child, API time included), null (nothing lowered).
         "workPriority": run.get("workpri") or None,
         "resumedFrom": run.get("resumed") or None,
+        **({"toolFrame": run["toolframe"]} if run.get("toolframe") else {}),
         "toolVersions": _tool_versions(run.get("transport") or None),
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }

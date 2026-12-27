@@ -40,12 +40,15 @@ POLARITIES = ("exists", "absent", "partial", "unclear")
 BEARINGS = ("premise-contradiction", "reuse-candidate", "constraint", "blast-radius", "context")
 STOPPED = ("nothing-in-scope", "exhausted-leads", "trigger-not-met", "blocked")
 VERDICTS = ("VERIFIED", "UNVERIFIED", "UNCHECKED")
-_FENCE = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.S)
+_FENCE = re.compile(r"^[ \t]*```[ \t]*(\w*)[ \t]*\n(.*?)\n[ \t]*```[ \t]*$", re.S | re.M)
 
 
 def claims_contract():
     """The text every explore lens brief carries: the return channel and the rules the object's shape cannot express."""
-    evidence = json.loads((REPO / ".claude" / "schemas" / "evidence.json").read_text(encoding="utf-8"))["description"]
+    schema = json.loads((REPO / ".claude" / "schemas" / "evidence.json").read_text(encoding="utf-8"))
+    evidence = schema["description"] + " The kinds, each an object with exactly these keys: " + " ".join(
+        "{" + ", ".join(f"`{key}`" for key in kind["required"]) + "}: " + kind["description"]
+        for kind in schema["items"]["oneOf"])
     return "\n".join([
         "=== ENGINE CONTRACT ===",
         "The message relayed with this run, if any, is context. Your task is this brief; do not answer a relayed message "
@@ -126,7 +129,7 @@ def parse_lens_object(text):
     """The claims object a deliverable holds: the whole text as JSON, else its fenced JSON blocks; None when none parses to one."""
     if not isinstance(text, str):
         return None
-    candidates = [text.strip()] + [m.strip() for m in _FENCE.findall(text)]
+    candidates = [text.strip()] + [body.strip() for tag, body in _FENCE.findall(text) if tag in ("", "json")]
     for candidate in candidates:
         try:
             value = json.loads(candidate)

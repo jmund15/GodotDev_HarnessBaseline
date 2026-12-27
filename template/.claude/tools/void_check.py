@@ -38,7 +38,12 @@ import model_registry  # noqa: E402
 import review_result  # noqa: E402
 import sidecar_launch  # noqa: E402
 
-VALID, VOID, WARN = "VALID", "VOID", "WARN"
+VALID, VOID, WARN, UNREADABLE = "VALID", "VOID", "WARN", "UNREADABLE"
+
+# A Claude stream row: a typed row, or a message with a content list (escape_sweep._blocks reads the same).
+# Anything else is a stream this check cannot read, and says so rather than calling the arm void. A `result`
+# row names no client: each launcher appends one to the stream it kept.
+CLAUDE_ROW_TYPES = frozenset({"system", "assistant", "user"})
 
 
 def verdict(record, expect):
@@ -147,20 +152,26 @@ def engagement(progress_path, root, required=()):
         with open(progress_path, encoding="utf-8", errors="replace") as fh:
             text = fh.read()
     except Exception as exc:
-        return VOID, f"unreadable progress transcript {progress_path}: {exc}"
+        return UNREADABLE, f"cannot read this transcript {progress_path}: {exc}"
+    if not _claude_rows(text):
+        return UNREADABLE, (f"cannot read this transcript {progress_path}: no Claude stream row "
+                            f"(an OpenCode, agy or plain-text stream is not read here)")
 
     leaf = os.path.basename(os.path.normpath(root))
     own = len(re.findall(r'\b%s\b' % re.escape(leaf), text))
 
     # Sibling roots of the SAME task family. A cross-family path is legitimate context (the
     # holdout, the primary checkout); a sibling is the one that silently substitutes.
-    fam = re.match(r'(t\d+)-', leaf)
+    # The family is the leaf's first segment: t1d, t2e, or a named task such as survey.
+    fam = leaf.split("-")[0] if "-" in leaf else ""
     rival = {}
     if fam:
         # A root is one whole hyphenated token (t9-luna-low-r2, t12-inkling-local-engine-192k-r1):
         # matching a fixed number of segments split a longer name, so the arm's own root also
-        # counted as a hit on its own prefix and a clean cell read VOID at parity.
-        for hit in re.findall(r'\b%s(?:-[a-z0-9]+)+(?![a-z0-9-])' % re.escape(fam.group(1)), text):
+        # counted as a hit on its own prefix and a clean cell read VOID at parity. When the own
+        # leaf ends -r<n>, a rival must too, or a word like survey-notes reads as a sibling.
+        tail = r'-r\d+' if re.search(r'-r\d+$', leaf) else ''
+        for hit in re.findall(r'\b%s(?:-[a-z0-9]+)+%s(?![a-z0-9-])' % (re.escape(fam), tail), text):
             if hit != leaf:
                 rival[hit] = rival.get(hit, 0) + 1
 
@@ -186,6 +197,21 @@ def engagement(progress_path, root, required=()):
     extra = f"; {worst[1]} sibling ref(s) to {worst[0]}" if worst else ""
     return VALID, (f"engaged its own root {leaf!r} ({own} refs){extra}"
                    + (f"; {len(required)} required input(s) have successful reads" if required else ""))
+
+
+def _claude_rows(text):
+    rows = []
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        message = row.get("message")
+        if row.get("type") in CLAUDE_ROW_TYPES or (isinstance(message, dict) and isinstance(message.get("content"), list)):
+            rows.append(row)
+    return rows
 
 
 def preflight(plan, expect, effort=None, model=None):
@@ -250,7 +276,9 @@ def main(argv=None):
     else:
         status, reason = preflight(args.plan, args.expect, args.effort)
     print(f"{status}: {reason}")
-    # WARN exits 0 -- the cell is scoreable. Only VOID gates.
+    # WARN exits 0 -- the cell is scoreable. Only VOID gates. UNREADABLE is not a verdict on the arm.
+    if status == UNREADABLE:
+        return 2
     return 1 if status == VOID else 0
 
 

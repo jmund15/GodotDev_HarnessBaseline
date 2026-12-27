@@ -35,6 +35,8 @@ TMP = tempfile.mkdtemp(prefix="sfanout_")
 # Every plan has room, in-process and in the CLI children: a job's plan pick never reads the machine's quota.
 os.environ["PROVIDER_CAPACITY_CACHE"] = write_capacity_cache(os.path.join(TMP, "capacity.json"), sf.model_registry.load())
 os.environ["HARNESS_USAGE_SAMPLES"] = os.path.join(TMP, "usage.jsonl")
+# A planted home: the owner's own `~/.claude/plan_first.json` would lead every plan pick below.
+os.environ["HOME"] = os.environ["USERPROFILE"] = os.path.join(TMP, "home")
 PROMPT = os.path.join(TMP, "p.md")
 CTX = os.path.join(TMP, "c.md")
 open(PROMPT, "w", encoding="utf-8").write("lens body\n")
@@ -197,8 +199,8 @@ def relative_paths_reach_argv_absolute():
 
 
 def a_jobs_declared_return_path_reaches_the_launcher_guard():
-    """A jobs-file `outFile` and `writes` ride to the child's workdir guard as `SC_JOB_WRITES`, so a declared return
-    path in the main checkout is writable by a job whose workdir is a linked worktree."""
+    """A jobs-file `outFile` and `writes` ride to the launcher as `SC_JOB_WRITES`, so a declared return path outside the
+    job's root does not fail an agy run (`agy_seat.declared_writes`)."""
     ret = os.path.join(TMP, "returns", "lens-a.return.md")
     wild = os.path.join(TMP, "returns", "**")
     plan(dict(JOB, label="lens-ret", kind="author", outFile=ret, writes=[wild]))
@@ -539,6 +541,9 @@ CASES = [
      == "pointer"),
     ("an arm job without `armDisclosure` is refused at planning, naming it",
      lambda: refuses(dict(KJOB, kind="arm", baseBuiltins="Read,Grep"), "armDisclosure")),
+    ("an arm job with no task row (`baseBuiltins` or `toolsCsv`) is refused at planning, naming it",
+     lambda: refuses(dict(KJOB, kind="arm", armDisclosure="none"), "baseBuiltins")
+     and flag(plan(dict(KJOB, kind="arm", armDisclosure="none", toolsCsv="Read"))[1], "-D") == "none"),
     ("`armDisclosure` on any other kind is refused",
      lambda: refuses(dict(KJOB, kind="scout", armDisclosure="pointer"), "armDisclosure")),
     ("an arm job at disclosure none plans -D none",

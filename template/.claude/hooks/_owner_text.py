@@ -18,6 +18,7 @@ through all three consumers, so a projection change that is not written here fai
 | sidechain | drop | drop | drop |
 | injection-prefixed | drop | text | text |
 | envelope-only | drop | drop | drop |
+| interrupt notice | text | drop | drop |
 | agent-message | drop | drop | drop |
 | cross-session message | drop | drop | drop |
 | command with args | name args | drop | args |
@@ -62,7 +63,8 @@ A command row that opens with `<command-message>` before
 (so the bounded builder keeps a `<command-message>`-first row that carries args).
 
 Shapes: `envelope-only` is a runtime envelope (`task-notification`, `local-command-stdout`,
-`cross-session-message`, or the `[Cross-session ...]` idle notice); `injection-prefixed` is owner text after a leading `system-reminder`,
+`cross-session-message`, or the `[Cross-session ...]` idle notice); `interrupt notice` is the
+`[Request interrupted by user...]` row the client writes when the owner stops a turn; `injection-prefixed` is owner text after a leading `system-reminder`,
 `user-prompt-submit-hook` or `local-command-caveat` block; `command` rows open with
 `<command-name>` or `<command-message>`; `queued_prompt` is a message the owner sent MID-TURN,
 recorded as an `attachment` of type `queued_command` rather than a user row (see
@@ -82,10 +84,10 @@ LEADING_INJECTION_RE = re.compile(
     re.I | re.S,
 )
 ENVELOPE_TAGS = ("agent-message", "cross-session-message", "task-notification", "local-command-stdout")
-ENVELOPE_NOTICES = ("cross-session",)
+ENVELOPE_NOTICES = ("cross-session", "request interrupted by user")
 ENVELOPE_RE = re.compile(
     r"^(?:<(" + "|".join(ENVELOPE_TAGS) + r")\b"
-    r"|\[(" + "|".join(ENVELOPE_NOTICES) + r")\s)", re.I)
+    r"|\[(" + "|".join(ENVELOPE_NOTICES) + r")\b)", re.I)
 
 
 def _envelope_name(match):

@@ -48,6 +48,19 @@ def test_the_root_is_read_from_the_path_a_caller_passes(install):
     assert Path(_msys.git_root(str(install / "cmd"))) == install
 
 
+@pytest.mark.parametrize("code, out, err, alive", [
+    (0, "  PID PPID\n  41 1\n", "", True),
+    (1, "  PID PPID\n", "", False),
+    (1, "", "ps: unknown option", None),
+    (0, "", "", None),
+])
+def test_one_msys_pid_reads_alive_gone_or_unanswered(code, out, err, alive):
+    """The bench plugin asks this (`bench_lib._pid_alive`, `daemon_lib.msys_pid_alive`)."""
+    reply = mock.Mock(returncode=code, stdout=out, stderr=err)
+    with mock.patch.object(_msys.subprocess, "run", return_value=reply):
+        assert _msys.ps_pid_alive(41) is alive
+
+
 @windows
 def test_no_git_on_path_falls_back_to_the_first_default_install_present(install, tmp_path):
     with mock.patch.object(_msys.shutil, "which", path_holds({})):

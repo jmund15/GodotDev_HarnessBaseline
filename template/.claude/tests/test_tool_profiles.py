@@ -558,6 +558,9 @@ def _bad_kinds(mutate):
 
 raises("two kinds sharing an agentType with different built-ins are refused", "agentType",
        lambda: _bad_kinds(lambda k: k["judge"].update(builtins=["Read", "Glob", "Grep"])))
+# test_sealed_must_be_a_bool: a truthy string would seal a kind nobody meant to seal
+raises("test_sealed_must_be_a_bool", "sealed",
+       lambda: _bad_kinds(lambda k: k["judge"].update(sealed="false")))
 check("a table whose kinds carry no legacy field loads", True,
       bool(_bad_kinds(lambda k: [row.pop("legacy", None) for row in k.values()])))
 check("no kind row carries a legacy field", [], [n for n, r in _TB["kinds"].items() if "legacy" in r])

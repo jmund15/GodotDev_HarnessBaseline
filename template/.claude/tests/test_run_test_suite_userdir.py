@@ -51,7 +51,7 @@ $overlapArg = @($overlap | ForEach-Object {
     for ($k = 0; $k -lt $els.Count; $k++) { if ($els[$k] -is [System.Management.Automation.Language.CommandParameterAst] -and $els[$k].ParameterName -eq 'GodotLog') { $i = $k + 1 } }
     if ($i) { $els[$i].Extent.Text }
 })
-$pipeEnv = @(Find-Assign '$env:GDUNIT4_PIPE_SUFFIX' | ForEach-Object { $_.Right.Extent.Text })
+$pipeCode = Get-Code '$env:GDUNIT4_PIPE_SUFFIX'
 $safeCode = Get-Code '$safe'
 $rootCode = Get-Code '$runRoot'
 $dirCode  = Get-Code '$runDir'
@@ -68,7 +68,9 @@ $out = foreach ($repo in (ConvertFrom-Json $env:RTS_REPOS)) {
         $safe = $null; $iso = $null; $runRoot = $null; $runDir = $null; $trxPath = $null; $passTrx = $null; $godotLog = $null; $testArgs = $null
         . $safeCode; . $rootCode; . $dirCode; . $trxCode; . $passCode; . $logCode; . $isoCode; . $argsCode
         $own = Get-TestIsolation -Repo $repo
-        [pscustomobject]@{ repo = $repo; mode = $mode; dir = [string]$own.AppData; arg = [string]$own.AppDataArg; suffix = [string]$own.PipeSuffix
+        $runStartedAt = [datetime]::new(2026, 1, 1); . $pipeCode; $pipe = $env:GDUNIT4_PIPE_SUFFIX
+        $runStartedAt = $runStartedAt.AddSeconds(1); . $pipeCode; $nextPipe = $env:GDUNIT4_PIPE_SUFFIX
+        [pscustomobject]@{ pipe = [string]$pipe; nextPipe = [string]$nextPipe; repo = $repo; mode = $mode; dir = [string]$own.AppData; arg = [string]$own.AppDataArg; suffix = [string]$own.PipeSuffix
                            wrapperDir = [string]$(if ($iso) { $iso.AppData }); wrapperSuffix = [string]$(if ($iso) { $iso.PipeSuffix }); wrapperArg = [string]$(if ($iso) { $iso.AppDataArg })
                            args = @(if ($testArgs) { $testArgs | ForEach-Object { [string]$_ } }); id = (Get-WorktreeId $repo); safe = [string]$safe; runDir = [string]$runDir; trx = [string]$trxPath; godotLog = [string]$godotLog
                            tag = [string]$(if (Get-Command Get-RunTag -ErrorAction SilentlyContinue) { Get-RunTag -Label $Label }) }
@@ -80,7 +82,7 @@ try { $null = Get-TestIsolation -Repo $r0 -Tag 'ABCDEFGH'; $capMsg = 'NO THROW' 
 try { $edge = Get-TestIsolation -Repo $r0 -Tag 'ABCDEFG' } catch { }
 if (Get-Command Get-RunTag -ErrorAction SilentlyContinue) { $chars12 = Get-RunTag -Label 'x' -Chars 12; $tagDefault = Get-RunTag -Label 'x' }
 ConvertTo-Json -Compress -Depth 5 @{ found = $found; localCopies = $local; runs = @($out); localAppData = $env:LOCALAPPDATA
-    argUse = $argUse; overlapArg = @($overlapArg); pipeEnv = @($pipeEnv); capMsg = $capMsg; edgeSuffix = [string]$(if ($edge) { $edge.PipeSuffix })
+    argUse = $argUse; overlapArg = @($overlapArg); capMsg = $capMsg; edgeSuffix = [string]$(if ($edge) { $edge.PipeSuffix })
     pipeMax = [int]$(if (Test-Path variable:PipeSuffixMax) { $PipeSuffixMax } else { 0 }); chars12 = $chars12; tagDefault = $tagDefault }
 """
 
@@ -305,7 +307,7 @@ def a8_cases(script):
         ("settle guard: a shared-pipe run still settles 2500 ms", st.get("shared") == 2500 and st.get("sharedRetry") == 2500),
         ("settle guard: a unique-pipe retry reuses its own pipe and still settles", st.get("uniqueRetry") == 2500),
         ("the attempt loop takes its settle from Get-PipeSettleMs and still prints PHASE_MS settle",
-         re.search(r"Get-PipeSettleMs -UniquePipe \(\[bool\]\$ResultsRoot\) -Attempt \$attempt", src) is not None
+         re.search(r"Wait-PipeDrained [^\n]*Get-PipeSettleMs -UniquePipe \$true -Attempt \$attempt", src) is not None
          and "Write-PhaseMs -Name 'settle'" in src),
         ("snapshot cut: a snapshot covering every live candidate is reused, no second snapshot (%s)" % dr,
          dr.get("covered") == [9001] and dr.get("coveredSnaps") == 0),
@@ -579,7 +581,9 @@ def main():
         ("a tagged run's pipe suffix and APPDATA leaf are <worktreeId>-<tag>",
          tag_a["wrapperSuffix"] == a["id"] + "-" + tag and tag_a["wrapperDir"].rstrip("\\/").endswith(a["id"] + "-" + tag)
          and tag_a["wrapperDir"].replace("\\", "/").split("/")[-2] == "test-appdata"),
-        ("the wrapper sets the pipe suffix env from the isolation's suffix", data["pipeEnv"] == ["$iso.PipeSuffix"]),
+        ("a tagged run binds its isolation's own pipe", tag_a["pipe"] == tag_a["nextPipe"] == tag_a["wrapperSuffix"]),
+        ("two untagged runs of one checkout and label bind two pipes, each under the checkout's id and the fork's cap",
+         a["pipe"] != a["nextPipe"] and all(p.startswith(a["id"] + "-") and len(p) <= PIPE_SUFFIX_MAX for p in (a["pipe"], a["nextPipe"]))),
         ("the tagged APPDATA token is <worktreeId>-<tag> with forward slashes",
          tag_a["wrapperArg"] == "RunConfiguration.EnvironmentVariables.APPDATA=" + tag_a["wrapperDir"].replace("\\", "/")
          and tag_a["wrapperArg"] in tokens),

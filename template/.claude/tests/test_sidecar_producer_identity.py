@@ -127,7 +127,10 @@ class ProducerIdentityTests(unittest.TestCase):
             self.assertEqual(['first', 'second'], [j['label'] for j in inventory['jobs']])
             self.assertEqual([r['launchId'] for r in result.values()], [j['launchId'] for j in inventory['jobs']])
             self.assertEqual([c[0] for c in calls], [j['launchId'] for j in inventory['jobs']])
-            for _, snapshots in calls:
+            # A row says `final` once its job is over, so no launch sees it on its own row.
+            self.assertEqual([True, True], [j.pop('final') for j in inventory['jobs']])
+            for n, (_, snapshots) in enumerate(calls):
+                self.assertEqual([None] * (2 - n), [j.pop('final', None) for j in snapshots[0]['jobs']][n:])
                 self.assertEqual([inventory], snapshots)
             for job in inventory['jobs']:
                 self.assertEqual(str(Path(temp) / (job['label'] + '.record.json')), job['recordPath'])

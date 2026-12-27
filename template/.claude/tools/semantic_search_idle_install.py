@@ -264,9 +264,13 @@ def proxy_contract(paths: Paths, plugin_root: Path) -> dict:
     if out.returncode != 0:
         # The shim's own stderr line already names the cause; wrapping and cutting it hid its next step.
         reason = out.stderr.strip().removeprefix("semantic-search-idle-proxy: ")
-        if "result format drift" in reason:
-            raise Drift(f"{reason.split('; review')[0]}. Worktree searches error until the reviewed build's sha256 "
-                        "joins RESULT_MODULE_HASHES in .claude/tools/semantic_search_idle_proxy.mjs and "
+        # A changed format.js also turns the C# hook off, and the shim says that on a line of its own first.
+        drift = next((line for line in reason.splitlines() if "result format drift" in line), None)
+        if drift:
+            raise Drift(f"{drift.removeprefix('semantic-search-idle-proxy: ').split('; review')[0]}. "
+                        "Worktree searches error until the reviewed build's sha256 "
+                        "joins RESULT_MODULE_HASHES in .claude/tools/semantic_search_idle_proxy.mjs (format.js also "
+                        "UPSTREAM in semantic_search_csharp_hook.mjs) and "
                         "`python3 .claude/tools/semantic_search_idle_install.py --install` runs.")
         raise Drift(f"installed shim failed to print its contract: {reason[:400]}")
     return json.loads(out.stdout)
@@ -398,8 +402,9 @@ def check(paths: Paths, plugin_root: Path | None = None) -> list[str]:
         return problems + behind
 
     try:
-        csharp_contract(paths, paths.state_dir / CSHARP_HOOK_NAME, install_path)
+        # The shim first: its format drift names the worktree searches that error, which the hook's line cannot.
         shim = proxy_contract(paths, install_path)
+        csharp_contract(paths, paths.state_dir / CSHARP_HOOK_NAME, install_path)
         live = stock_contract(paths, install_path)
     except Drift as exc:
         return [str(exc)] + behind

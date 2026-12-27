@@ -392,6 +392,39 @@ def model_effort_cells(tagged, *, split_route=False, name_of=None):
     return cells
 
 
+NO_KIND = 'no kind'
+
+
+def kind_cells(rows):
+    """One cell per `kind` as the rows record it, `no kind` last: its rows (`n`) and one column for every row
+    (clean, defects, rework, discarded, unrated, other: they sum to `n`). `rated`, `unmarked` and `unknown` (a row
+    with no `outcome_basis`) split the `clean` count."""
+    groups = {}
+    for row in rows:
+        groups.setdefault(row.get('kind') or NO_KIND, []).append(row)
+    cells = []
+    for kind in sorted(groups, key=lambda k: (k == NO_KIND, str(k))):
+        columns = [_cell_column(row) for row in groups[kind]]
+        cell = {'kind': kind, 'n': len(columns)}
+        cell.update({name: columns.count(name) for name in om.OUTCOMES + ('unrated', 'other')})
+        bases = [row.get('outcome_basis') for row, column in zip(groups[kind], columns) if column == 'clean']
+        cell.update(rated=bases.count('rated'), unmarked=bases.count('unmarked'))
+        cell['unknown'] = cell['clean'] - cell['rated'] - cell['unmarked']
+        cells.append(cell)
+    return cells
+
+
+def report_kinds(cells):
+    w('\n-- Kinds (the launch\'s tool profile; share = clean / jobs, unrated jobs included; '
+      'rated + unmarked + basis? = clean) --')
+    w(f"{'kind':<18} {'jobs':>5} {'clean':>5} {'share':>5} {'rated':>5} {'unmarked':>8} {'basis?':>6} {'defects':>7} {'rework':>6} {'discarded':>9} "
+      f"{'unrated':>7} {'other':>5}")
+    for c in cells:
+        w(f"{c['kind']:<18} {c['n']:>5} {c['clean']:>5} {c['clean'] / c['n']:>5.0%} {c['rated']:>5} "
+          f"{c['unmarked']:>8} {c['unknown']:>6} {c['defects']:>7} "
+          f"{c['rework']:>6} {c['discarded']:>9} {c['unrated']:>7} {c['other']:>5}")
+
+
 def _pays_per_token(row, entry, data):
     """True for a row that spent money on a pay-per-token route: priced above zero on a registry route whose cost
     model is `marginal-usd`. A free route prices at zero, a plan-quota route carries no marginal cost, and a model
@@ -410,7 +443,7 @@ def archive_facts(rows, side, *, month=None, registry=None):
 
     `month` ('YYYY-MM') keeps the rows dated in it; rows with no recoverable date are counted in
     `undated` of the population passed in and belong to no month. `cells` and `route_cells` group every row
-    by served model and requested effort, Workflow and sidecar together; each cost unit stays in its own field,
+    by served model and requested effort, Workflow and sidecar together; `kinds` groups the same rows by `kind`; each cost unit stays in its own field,
     so no blended figure exists. `floor_cells` is family -> model -> effort over rated Workflow rows. Every
     grouping names a model through `model_tier_readout.model_identity`. `paid` is the money spent on pay-per-token
     routes: {usd, n} over the rows priced above zero there. `registry` defaults to the live registry; an unreadable
@@ -456,6 +489,7 @@ def archive_facts(rows, side, *, month=None, registry=None):
         'runs': len({r.get('run', '?') for r in rows}),
         'cells': model_effort_cells(tagged, name_of=lambda r: who(r)[0]),
         'route_cells': model_effort_cells(tagged, split_route=True, name_of=lambda r: who(r)[0]),
+        'kinds': kind_cells(rows + side),
         'floor_cells': floor_cells, 'paid': {'usd': sum(spent), 'n': len(spent)},
         'totals': task_totals(rows + side), 'candidates': compute_candidates(rows),
     }
@@ -1319,6 +1353,7 @@ def report_archive_summary():
     om.report_input_diagnostics(diagnostics)
     facts = archive_facts(rows, side)
     report_model_effort(facts['cells'])
+    report_kinds(facts['kinds'])
     w(f'\n{len(rows)} archived agents across {facts["runs"]} runs.'
       + (f' ({ignored_n} ignored-run sentinel(s) excluded.)' if ignored_n else ''))
     totals = facts['totals']
@@ -1372,7 +1407,7 @@ def report_session(session_arg, sidecar_all):
         for r in rows:
             held = archived.get((r['run'], r['label']))
             if held is None:
-                r['outcome'] = om.unmarked_outcome(r)
+                om.accept_unmarked(r)
             else:
                 r.update({k: v for k, v in held.items() if k in om.RATING_FIELDS})
         keys = {(r['run'], r['label']) for r in rows}

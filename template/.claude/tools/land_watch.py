@@ -120,9 +120,11 @@ def catch_up(path=None):
     """Move the shared checkout onto origin/<default> after a land, when that loses nothing; return a status line.
 
     Behind with no local commits: `merge --ff-only`. Diverged with every local commit already upstream by patch
-    (`git cherry` prints only `-`, and no local merge commit): `reset --keep`. Git refuses either move when an
-    uncommitted file would be overwritten; the refusal is reported, never forced. A checkout with a local commit not
-    upstream, off the default branch, mid-merge/rebase/cherry-pick/revert or holding a staged index stays put."""
+    (`git cherry` prints only `-`, and no local merge commit): `reset --keep`. Any other local commit: a merge of
+    origin/<default>, when it has no conflict, because a checkout that stays put runs an older harness with each land.
+    Git refuses a move when an uncommitted file would be overwritten; the refusal is reported, never forced. A checkout
+    whose merge conflicts, off the default branch, mid-merge/rebase/cherry-pick/revert or holding a staged index stays
+    put."""
     path = path or primary_checkout()
     ref = git(path, 'symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD')[1]
     default = ref.split('/', 1)[1] if ref else 'main'
@@ -139,8 +141,15 @@ def catch_up(path=None):
     if ahead:
         if git(path, 'rev-list', '--merges', '--count', up + '..HEAD')[1] != '0' or \
                 any(l.startswith('+') for l in git(path, 'cherry', up, 'HEAD')[1].splitlines()):
-            return 'CATCH-UP not moved: %s local commit(s) not upstream' % ahead
-        move = git(path, 'reset', '--keep', up)
+            clash = git(path, 'merge-tree', '--write-tree', '--name-only', '--no-messages', 'HEAD', up)
+            if clash[0]:
+                return ('CATCH-UP not moved: %s behind, and its %s local commit(s) conflict with %s in %s. Merge it in '
+                        'a worktree and land that.' % (behind, ahead, up, ', '.join(clash[1].splitlines()[1:]) or clash[2]))
+            move = git(path, 'merge', '-q', '--no-edit', up)
+            if move[0] and not git(path, 'rev-parse', '-q', '--verify', 'MERGE_HEAD')[0]:
+                git(path, 'merge', '--abort')
+        else:
+            move = git(path, 'reset', '--keep', up)
     else:
         move = git(path, 'merge', '--ff-only', up)
     if move[0]:

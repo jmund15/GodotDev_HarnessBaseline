@@ -173,7 +173,7 @@ def band_and_pressure(session_id=None):
         _STATE["band_error"] = err
         return None, None
     parts = out.stdout.strip("\r\n").split("\t")
-    _five_hour.update(_dispatch_checks.five_hour_fields(parts[2:4], parts[5:6]))
+    _five_hour.update(_dispatch_checks.five_hour_fields(parts[2:4], parts[4:5], parts[5:6]))
     if out.returncode != 0:
         return None, None
     return (parts[0] or None), (parts[1] if len(parts) > 1 else None)
@@ -667,6 +667,8 @@ def five_hour_rule(payload, pins, data, seat, plan=None):
         figures = _dispatch_checks.provider_bands.window_figures(
             {"name": "five_hour", "usedPercent": used, "band": band, "resetsAt": reset,
              "windowDurationMins": quota_bands.FIVE_HOUR_SECONDS / 60}, now)
+    if _five_hour.get("unconfirmed"):
+        figures += " (%s)" % _five_hour["unconfirmed"]
     live, note = live_native_jobs(payload)
     if note:
         _STATE["live_error"] = note

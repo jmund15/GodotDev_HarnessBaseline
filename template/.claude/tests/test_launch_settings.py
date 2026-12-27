@@ -114,6 +114,18 @@ class SettingsProof(unittest.TestCase):
             self.assertEqual([g["matcher"] for g in pre_groups(merge(MSYS_NO_PATHCONV="1")[0])],
                              ["Read", "Workflow", "*", "Read"])
 
+    def test_a_plugin_row_sets_its_own_time_limit(self):
+        """The client runs the call of a hook that it cancels. On 2026-12-25 a loaded machine took 12 to 31 s to start
+        a bench arm's floor guard, so the fixed 10 s cancelled it on every one of the arm's 25 calls."""
+        with tempfile.TemporaryDirectory(prefix="sidecar_adaptation_") as tmp:
+            root = self.plant_launcher(tmp)
+            rows = [{"matcher": "A", "command": "true", "timeout": 600}, {"matcher": "B", "command": "true"}]
+            proc, _ = self.merge_proc(root, {"plugins": {"bench": "."}}, {
+                "schema": 1, "core_root": ".", "entry": ".claude/stub_entry.py", "sidecar_hooks": rows})
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual({g["matcher"]: g["hooks"][0]["timeout"] for g in json.loads(proc.stdout)["hooks"]["PreToolUse"]
+                              if g["matcher"] in ("A", "B")}, {"A": 600, "B": 10})
+
     def test_an_unreadable_plugin_refuses_only_the_kinds_it_owns(self):
         """An arm launched without its escape guard is a silent safety loss; a review launch loses nothing."""
         with tempfile.TemporaryDirectory(prefix="sidecar_adaptation_") as tmp:

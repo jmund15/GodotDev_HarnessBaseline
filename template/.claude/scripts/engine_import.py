@@ -12,8 +12,8 @@ A stale checkout with a csproj is built first (an import registers C# classes fr
 imported; --timeout bounds the two together and --wait the wait for another caller's import of the same checkout.
 The stamp in `.godot/imported/` holds a key of what an import reads, in the checkout and its initialized submodules:
 asset files and their `.import` files, `project.godot` without its autoloads, root csproj files and `.uid` files by
-content; a resource or scene by path and header line; a script by the global class it declares. The stamp goes with
-the cache folder.
+content; a resource or scene by path and header line; a script by the global class it declares, or by having no `.uid`
+yet, which the engine writes. The stamp goes with the cache folder.
 
 --code-current is for a caller that starts the engine itself: a C# file newer than the built assembly is built too, or
 the game runs the old code. A test run leaves it out, because `dotnet test` builds.
@@ -133,11 +133,13 @@ def _scan(repo):
                 return resource.readline().strip().decode("utf-8", "replace") or "-"  # the header holds the uid
         if path.endswith(".gd"):
             return b"\n".join(_CLASS_NAME.findall((Path(repo) / path).read_bytes())).decode("utf-8", "replace")
+        # A C# file with no .uid yet: the engine writes one, as with an asset's .import.
+        new = path.endswith(".cs") and path + ".uid" not in names and _scanned(repo, path, folders)
         if path in scripts:
             found = global_classes((Path(repo) / path).read_text(encoding="utf-8-sig", errors="replace"))
             declared.update((name, path) for _, name in found if name == os.path.basename(path)[:-len(".cs")])
-            return "\n".join(declaration for declaration, _ in found)
-        return ""
+            return "\n".join(["new"] * new + [declaration for declaration, _ in found])
+        return "new" if new and os.path.exists(os.path.join(repo, path)) else ""
 
     digest = hashlib.sha1()
     for path in sorted(names):

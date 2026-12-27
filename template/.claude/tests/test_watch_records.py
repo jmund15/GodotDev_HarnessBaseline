@@ -28,6 +28,7 @@ READ = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name"
 WRITE = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Write", "input": {"file_path": "o.md"}}]}}
 CYCLE = [READ, BOUNDARY, READ, BOUNDARY]
 PLAN = "plan-one"
+REAL_ROSTERS = roster_watch.session_rosters
 
 
 class StillWaiting(Exception):
@@ -40,7 +41,11 @@ class Base(unittest.TestCase):
         self.plant.__enter__()
         self.addCleanup(self.plant.__exit__)
         self.rosters = []
-        for stub in (patch(roster_watch, "session_rosters", lambda *_: lambda: self.rosters),
+
+        def poll():
+            return self.rosters
+        poll.failure = None
+        for stub in (patch(roster_watch, "session_rosters", lambda *_: poll),
                      patch(watch, "Lifetime", lambda session: SimpleNamespace(verdict=lambda: None, gone=None)),
                      patch(watch, "_transcript_path", lambda session: None),
                      patch(watch, "job_wake_lines", lambda folder: []),
@@ -149,6 +154,57 @@ class WhatWakes(Base):
                     plant.end("b", sibling)
                 self.plant = plant
                 self.assertEqual(self.news()["a"], wakes)
+
+    def test_a_job_its_fanout_holds_for_a_reset_is_waited_on_and_wakes_only_when_given_up(self):
+        plant = self.plant
+        plant.fanout({"label": "a"})
+        plant.start("a")
+        plant.journal("a", "usage-limit", transport="codex", resetsAt=0)
+        held = "until plan codex resets at 00:10Z"
+        self.assertIsNone(self.session(lambda: plant.end("a", 10, final=False), lambda: plant.row("a", hold=held)),
+                          "the limit itself wakes nobody")
+        with patch(watch, "CHECKIN_SECONDS", 0):
+            text = self.session()
+        self.assertNotIn("NONE", text)
+        self.assertIn("WAITING-QUOTA a: ", text)
+        self.assertIn(held, text)
+        self.assertIn("STILL RUNNING 1", text)
+        text = self.session(lambda: plant.row("a", hold=None, final=True))
+        self.assertEqual(self.heads(text)[0], "DONE a exit=10")
+
+    def test_a_job_started_again_after_a_limit_is_still_seen_to_its_end(self):
+        plant = self.plant
+        plant.fanout({"label": "a"})
+        plant.start("a")
+
+        def restart():
+            plant.next_attempt("a", 2)
+            plant.start("a", attempt=2)
+        text = self.session(lambda: plant.end("a", 10, final=False), restart, lambda: plant.end("a", 3, attempt=2))
+        self.assertEqual(self.heads(text)[0], "DONE a exit=3")
+
+    def test_a_refusal_no_one_will_retry_wakes_while_the_job_that_met_the_limit_is_held(self):
+        plant = self.plant
+        plant.fanout({"label": "a"}, {"label": "b"}, {"label": "c"})
+        plant.end("a", 10, ran=False, limitUntil=int(time.time()) + 3600)
+        plant.start("b")
+        plant.start("c")
+        plant.end("b", 10, final=False)
+        plant.row("b", hold="until the reset")
+        self.assertEqual(self.news(), {"a": True})
+
+    def test_a_queue_read_that_fails_is_said_once_and_is_not_none(self):
+        def broken():
+            raise AttributeError("module '_msys' has no attribute 'gone'")
+        with patch(roster_watch, "session_rosters", REAL_ROSTERS), patch(roster_watch, "_bench", broken), \
+                patch(roster_watch, "RECHECK_S", 0):
+            text = self.session()
+            self.assertEqual(text.count("has no attribute 'gone'"), 1)
+            self.assertNotIn("NONE", text)
+            self.plant.fanout({"label": "a"})
+            self.plant.start("a")
+            text = self.session(lambda: None, lambda: self.plant.end("a", 1))
+            self.assertEqual(text.count("has no attribute 'gone'"), 1)
 
     def test_a_launch_its_caller_waited_for_is_its_callers_news(self):
         self.plant.direct("fore", detached=False)
@@ -275,7 +331,7 @@ class OneWait(Base):
         def moved():
             self.plant.fanout({"label": "a", "attempt": 2}, index=False)
             self.plant.start("a", attempt=2)
-        text = self.folder(lambda: self.plant.end("a", 10, ago=0), moved, lambda: self.plant.end("a", 0, attempt=2))
+        text = self.folder(lambda: self.plant.end("a", 10, final=False), moved, lambda: self.plant.end("a", 0, attempt=2))
         self.assertEqual(self.heads(text), ["DONE a exit=0"])
 
     def test_the_check_in_counts_from_the_sessions_last_turn(self):
@@ -288,8 +344,7 @@ class OneWait(Base):
         self.assertEqual([line.split(" ")[0] for line in self.heads(text)], ["DONE", "CHECKIN"])
         self.assertIn(watch.CHECKIN_RULE, text)
         now = time.time()
-        with patch(watch, "_last_turn", lambda path: now), patch(watch, "CHECKIN_SECONDS", 60), \
-                patch(job_state, "SETTLE_SECONDS", 0):
+        with patch(watch, "_last_turn", lambda path: now), patch(watch, "CHECKIN_SECONDS", 60):
             self.assertIsNone(self.folder())
 
     def test_an_overdue_job_carries_the_rule_that_judges_it(self):

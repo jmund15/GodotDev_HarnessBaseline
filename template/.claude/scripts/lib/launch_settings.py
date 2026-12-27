@@ -63,9 +63,10 @@ def _expand_env(command, env):
 
 
 def merge(base_json, root, shape="", prompt_file="", workdir="", record="", progress="", model="",
-          builtins=""):
+          builtins="", sealed=False):
     """`(settings text, warning lines)`: the merged JSON ("" when nothing to pass) and one line per
-    unreadable plugin that this launch does not need. Raises SettingsError for one it does need."""
+    unreadable plugin that this launch does not need. Raises SettingsError for one it does need. `sealed` adds no
+    amendment hook and no pre_bash.py floor: the child is handed only what its caller gave it."""
     base = json.loads(base_json) if base_json.strip() else {}
     root = Path(root).resolve()
     sys.path.insert(0, (root / "hooks").as_posix())
@@ -111,7 +112,7 @@ def merge(base_json, root, shape="", prompt_file="", workdir="", record="", prog
                 rows_.append({"matcher": matcher, **row} if matcher else row)
         # Every briefed prompt promises amendment delivery (`sc_read_prompt`); the child's own checkout may predate the
         # hook, so the launcher's root supplies it. A checkout that registers it gets no second copy.
-        if not _registers_amend(child_dir):
+        if not sealed and not _registers_amend(child_dir):
             for event, matcher in (("PreToolUse", "*"), ("Stop", None)):
                 row = {"hooks": [_exec_hook(root / "hooks/amend_delivery.py", AMEND_BOUND)]}
                 base.setdefault("hooks", {}).setdefault(event, []).append(
@@ -160,7 +161,7 @@ def merge(base_json, root, shape="", prompt_file="", workdir="", record="", prog
             command = command.replace("{" + key + "}", shlex.quote(value))
         base.setdefault("hooks", {}).setdefault("PreToolUse", []).append({
             "matcher": row["matcher"],
-            "hooks": [{"type": "command", "command": command, "timeout": row["timeout"] if row is builtin else 10}],
+            "hooks": [{"type": "command", "command": command, "timeout": row.get("timeout", 10)}],
         })
     # A child never runs with fewer delegate guards than its dispatcher: the loss floor's one entry (hooks/pre_bash.py, which
     # carries the wait clamp) comes from the launcher's root unless the child's own checkout registers it. The hook finds
@@ -173,7 +174,7 @@ def merge(base_json, root, shape="", prompt_file="", workdir="", record="", prog
             except OSError:
                 pass
         return False
-    if not _registers_floor(child_dir):
+    if not sealed and not _registers_floor(child_dir):
         base.setdefault("hooks", {}).setdefault("PreToolUse", []).append({
             "matcher": "Bash|PowerShell|Monitor|TaskStop",
             "hooks": [_exec_hook(root / "hooks/pre_bash.py", 75)]})

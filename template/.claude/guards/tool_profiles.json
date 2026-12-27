@@ -73,6 +73,7 @@
       "tier": null,
       "writes": true,
       "internal": true,
+      "sealed": true,
       "routes": ["launcher", "fanout"]
     },
     "bench-score": {
@@ -85,6 +86,7 @@
       "tier": null,
       "writes": true,
       "internal": true,
+      "sealed": true,
       "routes": ["launcher"]
     },
     "verify": {
@@ -107,6 +109,7 @@
       "agentType": null,
       "tier": "executor",
       "internal": true,
+      "sealed": true,
       "routes": ["launcher", "fanout"]
     }
   },

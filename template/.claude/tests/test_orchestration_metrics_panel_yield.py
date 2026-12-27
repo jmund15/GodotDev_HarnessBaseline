@@ -187,10 +187,10 @@ def workflow_seat(rid="wf_r1", label="review:grounding", phase="Review"):
     return {"source": "workflow", "run": rid, "label": label, "workflow": "review-fanout", "phase": phase}
 
 
-def sidecar_seat(label="s7-plc", shape="review", session="S1", launch="L1"):
+def sidecar_seat(label="s7-plc", kind="reviewer", session="S1", launch="L1", key="kind"):
     path = os.path.join(tempfile.mkdtemp(prefix="om_join_", dir=SCRATCH), label + ".record.json")
     with open(path, "w", encoding="utf-8") as fh:
-        json.dump({"label": label, "toolProfile": {"shape": shape}}, fh)
+        json.dump({"label": label, "toolProfile": {key: kind}}, fh)
     return {"source": "sidecar", "workflow": "sidecar", "run": "sidecar-" + launch, "label": label,
             "session_id": session, "record_path": path}
 
@@ -236,10 +236,13 @@ def test_an_unreadable_ledger_marks_every_review_seat_unreadable():
 
 
 def test_a_sidecar_review_seat_joins_on_its_session_and_label():
-    rows = [sidecar_seat(), sidecar_seat(label="impl-a", shape="author")]
-    om.attach_review_ledger(rows, [ledger_row("prepared", "s7-plc", "cq.C")])
+    rows = [sidecar_seat(), sidecar_seat(label="impl-a", kind="author"),
+            sidecar_seat(label="old-record", key="shape", kind="review")]
+    om.attach_review_ledger(rows, [ledger_row("prepared", "s7-plc", "cq.C"),
+                                   ledger_row("prepared", "old-record", "cq.C")])
     assert rows[0]["ledger_join"] == "joined" and "ledger_new" not in rows[0], rows[0]
     assert "ledger_join" not in rows[1], rows[1]
+    assert rows[2]["ledger_join"] == "joined", rows[2]
 
 
 def test_a_sidecar_label_another_session_or_launch_shares_is_absent():

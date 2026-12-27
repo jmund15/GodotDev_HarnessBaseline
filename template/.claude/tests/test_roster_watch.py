@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -18,6 +19,7 @@ import _plugin_plant  # noqa: E402
 import roster_watch  # noqa: E402
 
 SID = "rosterpf-0000-0000-0000-000000000000"
+REAL_PS = roster_watch._ps_pids
 
 
 def row(name, state="LIVE", pid=7):
@@ -73,6 +75,9 @@ class Rosters(unittest.TestCase):
         self.plugin(plant=_plugin_plant.plant_unreadable)
         with self.assertRaises(Exception):
             self.live()
+        poll = roster_watch.session_rosters(SID)
+        self.assertEqual(poll(), [])
+        self.assertIsNotNone(poll.failure)
 
     def test_the_watch_keeps_a_roster_to_its_end_and_its_last_reading_through_a_lost_read(self):
         with patch.object(roster_watch, "RECHECK_S", 0):
@@ -85,6 +90,57 @@ class Rosters(unittest.TestCase):
             _write(self.claude, rosters=[row("mine", "HALTED")])
             ended, = poll()
             self.assertEqual((ended.live, ended.cells, ended.state), (False, [], "HALTED"))
+
+    def bench(self, rows=(), units=None):
+        """A plugin that probes as the real one does: with no probe given, its roster read asks its own reader, which
+        is gone."""
+        asked = {}
+
+        def rosters(pid_alive):
+            if pid_alive is None:
+                raise AttributeError("module '_msys' has no attribute 'ps_pid_alive'")
+            asked["rosters"] = [pid_alive(r["pid"]) for r in rows if r["pid"] is not None]
+            return list(rows)
+
+        def detached_units(_session, pid_alive=None):
+            asked["detached"] = pid_alive
+            return dict(units or {})
+        stub = patch.object(roster_watch, "_bench", lambda: SimpleNamespace(
+            has_rosters=lambda: bool(rows), rosters=rosters, detached_units=detached_units, running_cells=lambda _: []))
+        stub.start()
+        self.addCleanup(stub.stop)
+        return asked
+
+    def test_a_wait_and_a_stop_see_the_same_queues_with_no_reader_of_the_plugins_own(self):
+        judge = {"judge-1": {"roster": {"name": "judge-1", "state": "LIVE", "last": "x"}}}
+        asked = self.bench([row("mine")], judge)
+        poll = roster_watch.session_rosters(SID)
+        self.assertEqual(sorted(r.name for r in poll() if r.live), ["judge-1", "mine"])
+        self.assertIsNone(poll.failure)
+        self.assertEqual(asked["rosters"], [True])
+        self.assertEqual(self.live(), ["judge-1", "mine"])
+
+    def test_a_detached_jobs_native_pid_is_not_looked_for_among_the_msys_ones(self):
+        asked = self.bench([row("mine")])
+        self.live()
+        self.assertEqual((asked["detached"](os.getpid()), asked["detached"](99999999)), (True, False))
+
+    def test_a_process_table_that_cannot_be_read_is_a_lost_read_never_every_queue_dead(self):
+        self.bench([row("mine")])
+
+        def no_ps():
+            raise OSError("ps did not answer")
+        with patch.object(roster_watch, "_ps_pids", no_ps):
+            poll = roster_watch.session_rosters(SID)
+            self.assertEqual((poll(), str(poll.failure)), ([], "ps did not answer"))
+            with self.assertRaises(OSError):
+                self.live()
+
+    def test_a_ps_reply_with_no_table_is_no_answer(self):
+        reply = SimpleNamespace(stdout="", returncode=1, stderr="boom")
+        with patch.object(roster_watch.subprocess, "run", lambda *a, **k: reply):
+            with self.assertRaises(OSError):
+                REAL_PS()
 
     def test_a_detached_unit_the_plugin_names_is_the_sessions(self):
         self.plugin(row("theirs", pid=8), units={"judge-1": {"roster": {"name": "judge-1", "state": "OPEN", "last": "x"}}})

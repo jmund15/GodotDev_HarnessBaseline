@@ -124,6 +124,8 @@ def _validate_kinds(kinds):
         deny = row.get("denyTools", [])
         if not (isinstance(deny, list) and all(isinstance(t, str) and re.fullmatch(r"mcp__[\w-]+__[\w-]+", t) for t in deny)):
             raise ValueError("kind %r: denyTools must be a list of mcp__<server>__<tool> names" % name)
+        if not isinstance(row.get("sealed", False), bool):
+            raise ValueError("kind %r: sealed must be a bool or absent" % name)
         if not isinstance(row.get("internal"), bool):
             raise ValueError("kind %r: internal must be a bool" % name)
         routes = row.get("routes")
@@ -798,6 +800,23 @@ def kind_guard(kind, table=None):
     itself (`bench-score` has no row guard). None for an unknown kind."""
     row = (table or load_table())["kinds"].get(kind)
     return None if row is None else (row.get("guard") or kind)
+
+
+# A launch record, ledger row or archived rating written before the kind rename holds `shape` and these names.
+RETIRED_KIND_NAMES = {"survey": "scout", "review": "reviewer"}
+
+
+def current_kind(name):
+    """`name` as the kind it is called now; a current kind or any other value unchanged."""
+    return RETIRED_KIND_NAMES.get(name, name)
+
+
+def record_kind(profile):
+    """The kind a launch record's `toolProfile` holds (`kind`, else a retired `shape`), else None."""
+    if not isinstance(profile, dict):
+        return None
+    name = profile.get("kind") or profile.get("shape")
+    return current_kind(name) if isinstance(name, str) and name else None
 
 
 def engine_job(kind, table=None):

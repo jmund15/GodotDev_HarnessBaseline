@@ -5,7 +5,6 @@ A bench process tree writes no line in any session's index (`SIDECAR_DISPATCH_OW
 its own logs, and a worker belongs to the session whose id its environment carries. This module is the whole of what
 the harness knows about rosters, so it can move beside the plugin that owns them (`adaptation.plugin_entry`).
 """
-import functools
 import os
 import subprocess
 import sys
@@ -56,10 +55,37 @@ def _process_session(pid):
                  if item.startswith(b"CLAUDE_CODE_SESSION_ID=")), None)
 
 
-def session_rosters(session, pid_alive=None, verdicts=None):
-    """A poll function returning this session's rosters. One found live stays listed after it ends, so its end wakes
-    the session. The logs are read at most once per RECHECK_S and a worker's environment once: `verdicts` keeps those
-    answers for a caller that polls once per process."""
+def _ps_pids():
+    """The pids `ps -e` lists: a roster wrote its MSYS pid, which only `ps` lists. Raises when it prints no table, since
+    an empty one would read every roster dead."""
+    done = subprocess.run([_msys.tool("ps"), "-e"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+    lines = done.stdout.splitlines()
+    if done.returncode or not lines:
+        raise OSError("ps -e printed no process table (exit %s): %s" % (done.returncode, done.stderr.strip()[:200]))
+    return {int(line.split()[0]) for line in lines[1:] if line.split() and line.split()[0].isdigit()}
+
+
+def _roster_probe():
+    """Whether a roster's pid is alive, from one `ps -e` taken at the first pid asked."""
+    table = []
+
+    def alive(pid):
+        if not table:
+            table.append(_ps_pids())
+        return pid in table[0]
+    return alive
+
+
+def _native_alive(pid):
+    """Whether a detached bench job's pid is alive: its launcher wrote the OS's own pid, which `ps` does not list."""
+    return job_state.process_started(pid) is not None
+
+
+def session_rosters(session, verdicts=None):
+    """A poll function returning this session's rosters, the one reading the session wait and the Stop hook share. One
+    found live stays listed after it ends, so its end wakes the session. The logs are read at most once per RECHECK_S
+    and a worker's environment once: `verdicts` keeps those answers for a caller that polls once per process. A read
+    that fails keeps the last one and leaves its exception on the function's `failure`."""
     owned, checked, last = set(), {} if verdicts is None else verdicts, [None, []]
 
     def poll():
@@ -71,8 +97,9 @@ def session_rosters(session, pid_alive=None, verdicts=None):
             bench = _bench()
             if bench is None:
                 return last[1]
-            rows, units = bench.rosters(pid_alive), bench.detached_units(session, pid_alive)
-            for row in rows:
+            units = bench.detached_units(session, _native_alive)
+            # The logs are read only where some roster wrote a pid, or one of this session's has since ended.
+            for row in bench.rosters(_roster_probe()) if owned or bench.has_rosters() else ():
                 name, pid = row["name"], row["pid"]
                 key = "%s:%s" % (name, pid)
                 if name not in owned and row["state"] == "LIVE" and pid is not None:
@@ -85,9 +112,11 @@ def session_rosters(session, pid_alive=None, verdicts=None):
                     units[name] = {"roster": row, "cells": bench.running_cells(name)
                                    if row["state"] in LIVE_STATES else []}
             last[1] = [Roster(unit) for unit in units.values()]
-        except Exception:
-            pass  # an unreadable plugin keeps the last reading: a watch never ends on it
+            poll.failure = None
+        except Exception as exc:  # a watch never ends on an unreadable plugin, and its caller says the read was lost
+            poll.failure = exc
         return last[1]
+    poll.failure = None
     return poll
 
 
@@ -108,32 +137,16 @@ def news(rosters):
     return out
 
 
-@functools.lru_cache(maxsize=1)
-def _ps_pids():
-    """The pids `ps -e` lists, None when it cannot run. A roster wrote its MSYS pid, which only `ps` lists. One
-    snapshot per process: each Stop is a fresh one."""
-    try:
-        out = subprocess.run([_msys.tool("ps"), "-e"], capture_output=True, text=True, timeout=10,
-                             stdin=subprocess.DEVNULL).stdout
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return {int(line.split()[0]) for line in out.splitlines()[1:] if line.split() and line.split()[0].isdigit()}
-
-
 def live_names(session, state):
-    """The live rosters this session started, for the Stop hook. Nothing is probed where no roster ever wrote a pid.
-    Raises when the plugin cannot be read, so the hook can say the check was lost."""
-    bench = _bench()
-    if bench is None or not bench.has_rosters():
-        return []
-    pids = _ps_pids()
-    alive = None if pids is None else (lambda pid: pid in pids)
-    if not any(row["state"] == "LIVE" for row in bench.rosters(alive)):
-        return []
+    """The live rosters this session started, for the Stop hook. Raises what lost the read, so the hook can say the
+    check did not run."""
     verdicts = dict(state.get(OWNER_KEY) or {})
     known = dict(verdicts)
-    found = sorted(roster.name for roster in session_rosters(session, alive, verdicts)() if roster.state == "LIVE")
+    poll = session_rosters(session, verdicts)
+    found = sorted(roster.name for roster in poll() if roster.live)
     if verdicts != known:
         _hook_state.update_json_locked(_hook_state.state_path(session),
                                        lambda st: st.setdefault(OWNER_KEY, {}).update(verdicts))
+    if poll.failure:
+        raise poll.failure
     return found

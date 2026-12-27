@@ -6,6 +6,10 @@ proof-model                      low     wf:3           3     1       0      1  
 proof-model                      medium  wf:3           3     1       1      0         0       1     0        1.0k    2
 proof-model                      high    wf:3           3     1       0      0         0       0     2        4.0k    3
 
+-- Kinds (the launch's tool profile; share = clean / jobs, unrated jobs included; rated + unmarked + basis? = clean) --
+kind                jobs clean share rated unmarked basis? defects rework discarded unrated other
+no kind               12     5   42%     0        0      5       2      1         0       2     2
+
 9 archived agents across 7 runs. (1 ignored-run sentinel(s) excluded.)
 
 -- Task totals (tools/task_record.py joins; quota cost and USD are separate columns) --

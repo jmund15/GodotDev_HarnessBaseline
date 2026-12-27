@@ -17,7 +17,7 @@ imports, derives standing reach. The other fields are judged.
 | Reach | local · shared · standing · external | shared: an in-repo contract, serialized data whose schema or consumers change, cross-system behaviour, or guard, hook and permission config. A data-file value change whose schema and consumers the diff does not change is local. standing: always-loaded text and its imports, derived rather than declared. external: a submodule or another repo, or a published artifact |
 | Change kind | decision · mechanical | decision when the change adds or changes what a model, a tool or the game does; mechanical when it does not. Mechanical edits include a rename or move, a typo fix, removing a mention of something deleted, making docs match code, and applying a verified review finding's exact replacement text (an old/new pair or literal edit) unchanged. Implementing a described fix by writing code is decision. Absent kind reads decision |
 | Reversibility | clean · residue · none | The classes are in §Reversibility |
-| Design | settled · open | settled: an approved design doc or plan (the owner's approval of a concrete design in the conversation counts), a known root cause, or one pattern the codebase already uses for this. Design stays open while any owner fork on it is open |
+| Design | settled · open | settled: an approved design doc or plan (the owner's approval of a concrete design in the conversation counts), a known root cause, or one pattern the codebase already uses for this. An approval settles a design because the owner judged it against a goal, and only while that judgment still fits the work. When it no longer does, as when the request asks to judge or improve the approved design itself or evidence since the approval shows it failing its goal, the design is open and the approved one is its first candidate. Design stays open while any owner fork on it is open |
 | Grounding | verified · assumed | assumed: a load-bearing fact the plan relies on was not verified first-party this session. A rich brief carries a fact only after it is verified |
 | Oracle | gate · new-test · runtime · owner | runtime: only an engine boot, live launch, client run or integration run can show it. owner: feel, taste or look |
 | Size | one-context · milestones · parts | Decides decomposition, the plan file and, outside a drive, the record. It bounds the fast path and never sets depth by itself. parts: some milestone cannot be planned concretely until earlier work lands, because its plan needs an outcome (a playtest, a measurement, a landed contract), or the whole cannot be planned and reviewed as one plan. Otherwise milestones, or one-context when one sitting carries it. Decide size after grounding, or from the design's hand-off after the simpler-path answer (`design_contract.md` clause 9); a later stage changes it through §Re-triage, as `drive_spine.md` H2's promotion does |
@@ -135,12 +135,12 @@ inside the chosen route (the Owner design decision row), never a reason to chang
 
 | Fields | Entry |
 |---|---|
-| an approved plan file exists | `/part_execute`, which enters at execute |
+| an approved plan file exists and design = settled | `/part_execute`, which enters at execute |
 | the work is a roadmap Part | `/part_drive`; `--plan-only` presents the plan for approval before execution |
 | the work is logged worklog items | `/worklog drive` |
 | design = open, and no candidate approaches exist yet, except work a person sees where the project's UI skill supplies the candidates (the size rows below then route it) | `/idea_brainstorm` |
 | the owner asks to design in dialogue | `architecture_brainstorm`, optionally `--red_team` |
-| size = parts with an approved design doc | the Decomposition row, then `/part_drive` per Part |
+| size = parts and design = settled by an approved design doc | the Decomposition row, then `/part_drive` per Part |
 | size = parts | `/design_drive`: one design doc, its design challenge and roadmap, then a plan and plan check per Part |
 | size below parts | `/feature_drive`: the stages at the depths its sizing states (`drive_spine.md` §Sizing) |
 

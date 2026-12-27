@@ -88,7 +88,6 @@ $script:CheckoutLockPrefix = 'Global\gdunit4-runlock-'
 $script:RuntimeSlotRecordRoot = ''     # '' = <Get-HarnessTempRoot>\harness-activity\runtime-slots
 $script:RuntimeSlotOverrideFile = ''   # '' = <git-common-dir>\runtime-slots
 $script:OverlapSignatureKinds = @('testhost-native-crash', 'executor-connect', 'run-aborted', 'cache-file-error')
-$script:RecompileSnapshotReads = 0
 # How long Add-RuntimeSlotTrigger waits, per wait, before it drops a diagnostics line so it never holds a gate.
 # A proof raises it so a starved host cannot lose a line; production keeps the default.
 $script:RuntimeSlotTriggerWaitMs = 2000
@@ -412,186 +411,16 @@ function New-SlotRecord {
     }
 }
 
-function Read-RecompileSnapshotCache {
-    param([string] $Path)
-    Set-StrictMode -Version Latest
-    $files = @{}
-    try {
-        if (-not (Test-Path -LiteralPath $Path)) { return $files }
-        $cache = [IO.File]::ReadAllText($Path) | ConvertFrom-Json
-        if ($cache.schema -ne 1) { return @{} }
-        foreach ($property in $cache.files.PSObject.Properties) {
-            $value = $property.Value
-            if ($value.entry -isnot [string] -or $null -eq $value.length -or $null -eq $value.ticks) { return @{} }
-            $files[$property.Name] = @{ length = [long] $value.length; ticks = [long] $value.ticks; entry = $value.entry }
-        }
-    } catch { return @{} }
-    $files
-}
-
-function Write-RecompileSnapshotCache {
-    param([string] $Path, [hashtable] $Files)
-    Set-StrictMode -Version Latest
-    $temp = "$Path.$([guid]::NewGuid().ToString('N')).tmp"
-    try {
-        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path)) | Out-Null
-        [IO.File]::WriteAllText($temp, ([ordered] @{ schema = 1; files = $Files } | ConvertTo-Json -Depth 5 -Compress))
-        Move-FileIntoPlace -TempPath $temp -Path $Path
-    } catch {
-        Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
-    }
-}
-
-# The persistent editor-pass stamp is separate from the live gate record, which is removed at release.
-function Get-RecompileSnapshot {
-    param([Parameter(Mandatory)] [string] $Repo)
-    Set-StrictMode -Version Latest
-    $root = [IO.Path]::GetFullPath($Repo).TrimEnd('\', '/')
-    $cachePath = Join-Path $root '.godot/recompile_snapshot_cache.json'
-    $paths = [Collections.Generic.List[IO.FileInfo]]::new()
-    $pending = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
-    $pending.Push([IO.DirectoryInfo]::new($root))
-    while ($pending.Count -gt 0) {
-        $dir = $pending.Pop()
-        foreach ($child in $dir.EnumerateFileSystemInfos()) {
-            if ($child -is [IO.DirectoryInfo]) {
-                if ($child.Name -in @('.git', '.godot', '.claude', 'bin', 'obj', 'TestResults')) { continue }
-                if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "recompile snapshot cannot follow linked directory $($child.FullName)" }
-                $pending.Push($child)
-            } elseif ($child.Extension.ToLowerInvariant() -in @('.cs', '.gd', '.tscn', '.tres', '.import')) {
-                $paths.Add($child)
-            }
-        }
-    }
-    $cs = [Collections.Generic.List[string]]::new()
-    $globals = [Collections.Generic.List[string]]::new()
-    $names = [Collections.Generic.List[string]]::new()
-    $resources = [Collections.Generic.List[string]]::new()
-    $hash = { param([string] $text) [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))) }
-    $cache = Read-RecompileSnapshotCache -Path $cachePath
-    $fresh = @{}
-    $dirty = $false
-    foreach ($info in @($paths | Sort-Object { $_.FullName })) {
-        $file = $info.FullName
-        $relative = [IO.Path]::GetRelativePath($root, $file) -replace '\\', '/'
-        $ext = $info.Extension.ToLowerInvariant()
-        if ($ext -eq '.cs') { $cs.Add($relative) }
-        # Length and write time come from the directory listing, taken before the read: an edit during the read leaves a stale key, which the next call recomputes.
-        $length = $info.Length
-        $ticks = $info.LastWriteTimeUtc.Ticks
-        if ($cache.ContainsKey($relative) -and $cache[$relative].length -eq $length -and $cache[$relative].ticks -eq $ticks) {
-            $entry = $cache[$relative].entry
-        } else {
-            $dirty = $true
-            $script:RecompileSnapshotReads++
-            $entry = 'none'
-            if ($ext -eq '.cs') {
-                $code = Remove-CSharpLiterals -Text ([IO.File]::ReadAllText($file))
-                $declarations = @([regex]::Matches($code, '(?s)(?:\[[^\]]*\]\s*)+(?:(?:public|internal|private|protected|abstract|sealed|partial|static|new|file)\s+)*class\s+[^\{;]+') |
-                    Where-Object { $_.Value -match '\b(?:Godot\s*\.\s*)?GlobalClass(?:Attribute)?\b' } | ForEach-Object { $_.Value -replace '\s+', ' ' })
-                if ($declarations.Count -gt 0) {
-                    $namespaces = @([regex]::Matches($code, '\bnamespace\s+[\w.]+') | ForEach-Object { $_.Value -replace '\s+', ' ' })
-                    $entry = "$relative=$(& $hash (($namespaces + $declarations) -join "`n"))"
-                } elseif ($code -match '\bGlobalClass(?:Attribute)?\b') {
-                    # Unrecognized declaration syntax cannot safely be reduced to a class header.
-                    $entry = "$relative=$(& $hash $code)"
-                }
-            } elseif ($ext -eq '.gd') {
-                $declarations = @([regex]::Matches([IO.File]::ReadAllText($file), '(?m)^\s*class_name\s+[^\r\n#]+') | ForEach-Object { ($_.Value -replace '\s+', ' ').Trim() })
-                if ($declarations.Count -gt 0) { $entry = "$relative=$(& $hash ($declarations -join "`n"))" }
-            } else {
-                $entry = "$relative=$([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($file))))"
-            }
-        }
-        $fresh[$relative] = @{ length = $length; ticks = $ticks; entry = $entry }
-        if ($entry -eq 'none') { continue }
-        if ($ext -eq '.cs') { $globals.Add($entry) } elseif ($ext -eq '.gd') { $names.Add($entry) } else { $resources.Add($entry) }
-    }
-    if ($dirty -or $cache.Count -ne $fresh.Count) { Write-RecompileSnapshotCache -Path $cachePath -Files $fresh }
-    [pscustomobject] @{ CsPaths = @($cs.ToArray()); GlobalClasses = @($globals.ToArray()); ClassNames = @($names.ToArray()); Resources = @($resources.ToArray()) }
-}
-
-function Get-RecompileDecision {
-    param([Parameter(Mandatory)] [string] $Repo, [switch] $Force)
-    Set-StrictMode -Version Latest
-    $decision = [pscustomobject] @{ Skip = $false; Reason = 'stamp-unreadable'; Snapshot = $null }
-    try { $decision.Snapshot = Get-RecompileSnapshot -Repo $Repo }
-    catch { $decision.Reason = 'inputs-unreadable'; return $decision }
-    if ($Force) { $decision.Reason = 'forced'; return $decision }
-    if (-not (Test-GdUnitRecompileSkipSupport -Repo $Repo)) {
-        $decision.Reason = 'pin-without-skip-support'; return $decision
-    }
-    $path = Join-Path $Repo '.godot/gdunit4-recompiled.json'
-    try {
-        if (-not (Test-Path -LiteralPath $path)) { $decision.Reason = 'stamp-missing'; return $decision }
-        $stamp = [IO.File]::ReadAllText($path) | ConvertFrom-Json
-        if ($stamp.schema -ne 1 -or -not (ConvertTo-SlotUtc $stamp.completedUtc)) { return $decision }
-        $root = [IO.Path]::GetFullPath($Repo).TrimEnd('\', '/')
-        if ($stamp.checkout -ne $root) { $decision.Reason = 'stamp-foreign'; return $decision }
-        foreach ($field in @('CsPaths', 'GlobalClasses', 'ClassNames', 'Resources')) {
-            if (-not $stamp.snapshot.PSObject.Properties[$field] -or $null -eq $stamp.snapshot.$field -or
-                $stamp.snapshot.$field -isnot [array] -or @($stamp.snapshot.$field | Where-Object { $_ -isnot [string] }).Count -gt 0) { return $decision }
-        }
-        $reasons = @{ CsPaths = 'cs-paths-changed'; GlobalClasses = 'globalclass-declarations-changed'; ClassNames = 'class-name-declarations-changed'; Resources = 'resources-changed' }
-        foreach ($field in @('CsPaths', 'GlobalClasses', 'ClassNames', 'Resources')) {
-            if (($stamp.snapshot.$field | ConvertTo-Json -Compress) -cne ($decision.Snapshot.$field | ConvertTo-Json -Compress)) {
-                $decision.Reason = $reasons[$field]; return $decision
-            }
-        }
-        $decision.Skip = $true; $decision.Reason = 'unchanged'
-    } catch { $decision.Reason = 'stamp-unreadable' }
-    $decision
-}
-
-function Set-RecompileStamp {
-    param([Parameter(Mandatory)] [string] $Repo, $Snapshot, [string] $Trx)
-    Set-StrictMode -Version Latest
-    try {
-        if ($null -eq $Snapshot -or -not $Trx -or -not (Test-Path -LiteralPath $Trx)) { return }
-        [xml] $xml = [IO.File]::ReadAllText($Trx)
-        $summary = $xml.SelectSingleNode("/*[local-name()='TestRun']/*[local-name()='ResultSummary']")
-        $stdout = $summary.SelectSingleNode("./*[local-name()='Output']/*[local-name()='StdOut']")
-        $counters = $summary.SelectSingleNode("./*[local-name()='Counters']")
-        if (-not $stdout -or -not $counters -or [int] $counters.executed -lt 1 -or
-            $stdout.InnerText -notmatch 'Rebuilding Godot Project ends with exit code:\s*0\b' -or
-            $stdout.InnerText -match 'Skipping Godot project recompile|Rebuilding Godot Project fails|Godot compilation TIMEOUT') { return }
-        $current = Get-RecompileSnapshot -Repo $Repo
-        if (($Snapshot | ConvertTo-Json -Compress) -cne ($current | ConvertTo-Json -Compress)) { return }
-        Write-SlotRecord -RecordDir (Join-Path $Repo '.godot') -Name 'gdunit4-recompiled' -Record ([ordered] @{
-            schema = 1
-            checkout = [IO.Path]::GetFullPath($Repo).TrimEnd('\', '/')
-            completedUtc = (Get-Date).ToUniversalTime().ToString('o')
-            snapshot = $Snapshot
-        })
-    } catch { }
-}
-
-# The wrapper's recompile decision: Skip, the RECOMPILE= line it prints, and the Decision whose Snapshot a completed
-# pass stamps. A held child never reads the stamp; it keeps the holder's record (-HeldRecompiled) unless forced.
+# Whether this run skips GdUnit4's editor pass, and the RECOMPILE= line it prints. The pass only refreshes the engine's
+# class and uid caches, which engine_import.py owns, and a standalone run has just come through that import. A held child
+# follows its holder's record (-HeldRecompiled); the gate's Sanity (-RecompilePass) runs the pass.
 function Resolve-RunRecompile {
     param([Parameter(Mandatory)] [string] $Repo, [switch] $Held, [switch] $HeldRecompiled, [switch] $Force, [switch] $RecompilePass)
     Set-StrictMode -Version Latest
-    $decision = $null
-    if (-not $Held) {
-        $decision = Get-RecompileDecision -Repo $Repo -Force:$Force
-        $skip = [bool] $decision.Skip
-        $reason = $decision.Reason
-    } else {
-        $skip = [bool] $HeldRecompiled -and -not $Force
-        if (-not $skip) {
-            try { $decision = [pscustomobject] @{ Snapshot = Get-RecompileSnapshot -Repo $Repo } } catch { }
-        }
-        $reason = if ($RecompilePass) { 'gate-sanity' } elseif ($Force) { 'forced' } else { 'held-recompiled' }
-    }
-    [pscustomobject] @{ Skip = $skip; Decision = $decision; Line = "RECOMPILE=$(if ($skip) { 'SKIP' } else { 'RUN' }) reason=$reason" }
-}
-
-function Save-RecompilePassStamp {
-    param([Parameter(Mandatory)] [string] $Repo, $Decision, [switch] $SkipRecompile, [switch] $SilentSkip, [string] $Trx)
-    Set-StrictMode -Version Latest
-    if ($Decision -and -not $SkipRecompile -and -not $SilentSkip) {
-        Set-RecompileStamp -Repo $Repo -Snapshot $Decision.Snapshot -Trx $Trx
-    }
+    $reason = if ($RecompilePass) { 'gate-sanity' } elseif ($Force) { 'forced' } elseif ($Held) { 'held-recompiled' }
+              elseif (Test-GdUnitRecompileSkipSupport -Repo $Repo) { 'imported' } else { 'pin-without-skip-support' }
+    $skip = -not $Force -and $(if ($Held) { [bool] $HeldRecompiled } else { $reason -eq 'imported' })
+    [pscustomobject] @{ Skip = $skip; Line = "RECOMPILE=$(if ($skip) { 'SKIP' } else { 'RUN' }) reason=$reason" }
 }
 
 # ------------------------------------------------------------------ held checkout

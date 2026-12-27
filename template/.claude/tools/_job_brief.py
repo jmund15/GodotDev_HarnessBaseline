@@ -32,8 +32,9 @@ def restore_brief(brief, before="", after=""):
         revision = hashlib.sha256(text.encode("utf-8")).hexdigest() if text is not None else "unreadable"
         sources.append((name, source.as_posix(), text, revision))
 
-    head = ("----- EFFECTIVE BRIEF -----\n"
-            "The current amendment overrides the original brief where they differ. Your report names what you applied.\n")
+    head = "----- EFFECTIVE BRIEF -----\n"
+    if len(sources) > 1:
+        head += "The current amendment overrides the original brief where they differ. Your report names what you applied.\n"
     tail = ("----- END EFFECTIVE BRIEF -----\n"
             "Resume from on-disk progress: Read every output file the effective brief names before redoing work. "
             "Finish and return what the effective brief requires, to the same paths.\n")

@@ -11,10 +11,9 @@ LADDER_COLUMNS = ('model', 'strengths', 'evidence', 'intel', 'deleg', 'speed', '
 def fact_lines(root, model, effort=None, profile=None, tier=None, brief=None):
     root = Path(root)
     sys.path[:0] = [str(root / 'tools'), str(root / 'hooks')]
-    import dispatch_size, model_registry, orchestration_metrics, tool_profiles, _dispatch_checks
+    import dispatch_size, model_registry, orchestration_metrics, _dispatch_checks
     effort = effort or 'unspecified'
     profile = profile or 'unspecified'
-    kind_row = tool_profiles.load_table()['kinds'].get(profile) or {}
     yield f'requested pin: {model}·{effort}'
     if brief:
         try:
@@ -48,8 +47,7 @@ def fact_lines(root, model, effort=None, profile=None, tier=None, brief=None):
                 yield f"ladder row: {row['model']} ({row['strengths']}); rung: {row['effort']}"
             if not matched:
                 yield 'ladder row: none for this tier and requested model'
-        rating = orchestration_metrics.latest_shape_rating(
-            tool_profiles.kind_guard(profile) if kind_row else profile, model, data)
+        rating = orchestration_metrics.latest_shape_rating(profile, model, data)
         yield (f"shape rating: {rating['shape']}; note: {rating.get('note') or 'not recorded'}" if rating
                else 'shape rating: none exists')
     except (OSError, ValueError, model_registry.RegistryError) as exc:

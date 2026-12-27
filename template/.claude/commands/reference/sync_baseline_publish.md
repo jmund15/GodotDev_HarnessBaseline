@@ -35,5 +35,6 @@ Every publication is one `publish` transaction: identity scan, manifest check, `
    - An identity hit (project name, abbreviation, home path, topology token or content noun) stops the scrub step with a hit id. Fix the source or accept the hit as [Verdicts](#verdicts) describes.
    - A red required check stops before the merge, leaves the PR open and records `ci_run_url`. Fix the source, commit and run a fresh `publish`: a new source commit starts a new journal. Close the red PR with `gh pr close <number>`.
 4. After a `--from-worktree` publication, `pull` the rows step 8 names. `publish --abandon <id>` ends a journal you will not resume; `publish --sweep` clears leaked worktrees.
+5. Pull the release into every other project on this machine that holds a `.claude/baseline.lock.json`, once per line of work and after the merged main run ends green (`/sync_baseline full` in that project). A publish reaches no project by itself, so a fix left there keeps failing in the others. Where another session holds that project's harness files, tell the owner which project waits and how many commits it is behind.
 
-Done when every journal step is green and `check --strict` exits 0.
+Done when every journal step is green, `check --strict` exits 0, and each other project is pulled or named as waiting.

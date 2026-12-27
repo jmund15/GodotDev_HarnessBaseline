@@ -24,6 +24,21 @@ FORBIDDEN = ("codex", "warming", "UNIDENTIFIED", "another plan", "spend: lean av
              "lane", "room ")
 
 
+def planted_probe(tmp_path, registry):
+    """A copy of `registry` whose host probe marks `probed` and fails, so no case reaches the real usage endpoint.
+    An absent registry stays absent."""
+    if not os.path.exists(registry):
+        return registry
+    with open(registry, encoding="utf-8") as fh:
+        data = json.load(fh)
+    mark = "import sys; open(sys.argv[1], 'w').close(); sys.exit(1)"
+    data["transports"]["anthropic"]["capacityProbe"] = {
+        "command": "python3", "args": ["-c", mark, str(tmp_path / "probed")], "kind": "quota", "timeoutSeconds": 20}
+    copy = tmp_path / "registry.json"
+    copy.write_text(json.dumps(data), encoding="utf-8")
+    return copy
+
+
 def run_hook(tmp_path, used, registry, cache=None):
     tmp = tmp_path / "tmp"
     state = tmp_path / "state"
@@ -37,7 +52,7 @@ def run_hook(tmp_path, used, registry, cache=None):
     env = dict(os.environ, HARNESS_HOOK_STATE_DIR=str(state), CLAUDE_PROJECT_DIR=str(tmp_path), TMP=str(tmp),
                TEMP=str(tmp), TMPDIR=str(tmp), PYTHONIOENCODING="utf-8",
                PROVIDER_CAPACITY_CACHE=str(cache or (tmp / "pc.json")), HARNESS_USAGE_SAMPLES=str(tmp / "s.jsonl"),
-               HARNESS_MODEL_REGISTRY=str(registry))
+               HARNESS_MODEL_REGISTRY=str(planted_probe(tmp_path, registry)))
     for key in ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_TRANSPORT", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR"):
         env.pop(key, None)
     done = subprocess.run([sys.executable, HOOK], input=json.dumps({"session_id": "bps00001", "prompt": "next"}),
@@ -49,7 +64,8 @@ def run_hook(tmp_path, used, registry, cache=None):
 @pytest.mark.parametrize("used, band", [(40, "Surplus"), (100, "Exhausted")])
 def test_every_machine_gets_the_host_plan_pace_line_alone(tmp_path, used, band):
     out = run_hook(tmp_path, used, SHIPPED_REGISTRY)
-    assert out.startswith("[budget-posture] anthropic (this session): ")
+    assert (tmp_path / "probed").exists() == (used == 100), "a spent capture's live read runs the planted probe"
+    assert out.startswith("[budget-posture] anthropic (this session")
     assert "7d %s: %d%% used" % (band, used) in out and "5h %s: %d%% used" % (band, used) in out
     for provider_text in FORBIDDEN:
         assert provider_text not in out, out

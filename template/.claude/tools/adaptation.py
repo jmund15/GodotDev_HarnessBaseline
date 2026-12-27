@@ -55,8 +55,10 @@ for the name, or a missing root that `workstation_profile.py record` found not i
 `ready`; `plugin_entry()` loads a ready plugin's entry module by path, after naming the running checkout in
 `HARNESS_CORE_ROOT`. `ENTRY_CALLS` is each plugin's declared entry calls ({plugin: {call: [parameter names]}}), the
 one list the core's consumers, their proofs and the plugin's own contract proof read. The registration's
-`sidecar_hooks` are the launcher's hook rows for that plugin's kinds, `measurement_workflows` the workflow names
-`orchestration_metrics.py` skips, and `usage_markers` the folder-name fragments `usage_report.py` credits to `bench`.
+`sidecar_hooks` are the launcher's hook rows for that plugin's kinds (a row's `timeout` in seconds, default 10: a floor
+guard sets a long one, because the client runs the call of a hook that it cancels), `measurement_workflows` the workflow names
+`orchestration_metrics.py` skips, `core_source` and `core_commit` the checkout and commit the plugin's `core_root` was
+built from, and `usage_markers` the folder-name fragments `usage_report.py` credits to `bench`.
 `adaptation.py plugin <name>` prints the state, root and error.
 `vault_project_dir` is where the project's agent-facing vault folder (worklog, `TODO/Overnight`, documentation) sits under the
 lock's `VAULT_ROOT`: a relative path whose `{project}` word becomes the lock's `PROJECT_NAME`. Every reader of that
@@ -549,7 +551,7 @@ ENTRY_CALLS = {
 }
 REGISTRATION_SCHEMA = 1
 _REGISTRATION_REQUIRED = {"core_root": str, "entry": str, "sidecar_hooks": list}
-_REGISTRATION_OPTIONAL = {"measurement_workflows": list, "usage_markers": list}
+_REGISTRATION_OPTIONAL = {"measurement_workflows": list, "usage_markers": list, "core_source": str, "core_commit": str}
 _ENTRIES: dict = {}
 
 

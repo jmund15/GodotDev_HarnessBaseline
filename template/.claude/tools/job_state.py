@@ -15,7 +15,9 @@ Two files hold the facts, and the program that starts a job writes them as it st
 `<record>.journal.jsonl` is one job's own account (`job_runner.Files.journal`). A job's state is its journal's last
 word. One case needs a check: a journal with no end, whose process is gone, died.
 
-A fan-out's inventory names its jobs, the attempt each is on and the group each wakes with. A Workflow run is read
+A fan-out's inventory names its jobs, the attempt each is on and the group each wakes with, what it holds a job for
+(`hold`) and the jobs it is done with (`final`, `refused`). A live fan-out may start any other again, so that job is not
+over, however long ago its attempt ended. A Workflow run is read
 from the files the client keeps for it. Nothing here reads a command line, and nothing here starts a process.
 """
 import glob
@@ -41,9 +43,7 @@ HANDOFF_SECONDS = 600
 # Seconds a live pid may read as created after its stamp before it counts as another process. The stamp is whole
 # seconds, and Linux derives a start from a whole-second boot time that moves when the clock slews.
 START_SLACK_S = 1 if os.name == "nt" else 3
-# A fan-out reads a job's end within its poll (0.5 s), then moves a refused job to its next plan or writes its report.
-# Until then the end is not the job's last word, so a job whose fan-out still runs keeps running this long past it.
-SETTLE_SECONDS = 3
+USAGE_LIMIT_CODE = "10"  # the exit a fan-out answers by starting the job again (`sidecar_fanout.USAGE_LIMIT_EXIT`)
 ALONE = "alone"  # a job's `wakeWith` that makes it a group of one
 WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 
@@ -336,8 +336,10 @@ def waiting_text(record):
 class Job:
     """One job a launcher runs: what was asked, and what it is doing now.
 
-    `state`: `queued` (its fan-out has not started it), `waiting`, `running`, `ended` (with `code`), `died`,
-    `unstarted` (its fan-out refused it, with `reason`, or is gone and never started it) or `lost` (its files were deleted)."""
+    `state`: `queued` (its fan-out has not started it), `waiting` (for room, or for what its fan-out holds it for),
+    `running` (also an attempt that ended while its fan-out may still start the job again: `ended` is set), `ended`
+    (with `code`), `died`, `unstarted` (its fan-out refused it, with `reason`, or will not or cannot start it) or `lost`
+    (its files were deleted)."""
     kind = "process"
     limit_until = None  # set on a launch its plan's usage limit refused: when that limit lifts
     traffic = None  # the folder its proxy captures traffic under, one subfolder per session
@@ -361,15 +363,20 @@ class Job:
         self.waiting, self.stalled, self.usage = run.waiting, run.stalled, run.usage
         self.limit_until, self.traffic = run.limit_until, run.traffic
         driver_gone = line_gone(driver) if driver else None
+        may_start = driver_gone is False and not row.get("final") and not row.get("refused")
+        hold = row.get("hold") if may_start else None
         self.began = run.began or line.get("at")
         if self.state is None and row.get("refused"):  # its fan-out decided it will not run
             self.state, self.reason, self.ran = "unstarted", row["refused"], False
         elif self.state is None:
             overdue = not driver and time.time() - (self.began or 0) > HANDOFF_SECONDS
             self.state = ("lost" if overdue or not os.path.isdir(self.folder) else
-                          "unstarted" if driver_gone else "queued")
-        elif self.state == "ended" and driver_gone is False and time.time() - self.ended < SETTLE_SECONDS:
-            self.state = "running"
+                          "unstarted" if driver_gone or row.get("final") else "queued")
+        if hold and self.state in ("queued", "ended"):
+            self.state, self.stalled = "waiting", None
+            self.waiting = {"event": "waiting-quota", "message": hold}
+        elif may_start and self.state == "ended":  # a launcher that died is never started again
+            self.state, self.stalled = "running", None
         # A fan-out that runs a stage after its seats (a review's check and fold) still holds their ends.
         self.held = bool(after_seats and driver_gone is False)
 
@@ -565,9 +572,9 @@ def launches(session):
 
 def heard(session, record):
     """The session read this record's end itself (it took the work, waited on the file, or its launch call printed the
-    refusal), so nothing tells it again."""
+    refusal), so nothing tells it again. A usage-limit end its fan-out may still answer is not yet the job's."""
     keys = [end_key(job) for job in jobs(session) if job.kind == "process" and norm(job.record) == norm(record)
-            and (not job.live or ended_code(record) is not None)]
+            and (not job.live or ended_code(record) not in (None, USAGE_LIMIT_CODE))]
     if keys:
         tell(session, keys)
 
