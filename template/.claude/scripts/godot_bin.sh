@@ -61,7 +61,7 @@ if [ -n "$WINDOWLESS$OWN_IMPORT" ] || [ "${ENGINE_OWNER_USERDATA:-}" = "1" ]; th
 echo 'DISPLAY=hidden and muted; ENGINE_OWNER_USERDATA=1 opens it on screen, with sound, for the owner' >&2
 # The engine reads its own arguments up to `--`.
 if [ -z "$SOUND" ]; then set -- "${@:1:ENGINE_ARGS}" --audio-driver Dummy "${@:ENGINE_ARGS+1}"; fi
-case "$ENGINE" in
-  *.exe) exec python3 "$SCRIPT_DIR/hidden_display.py" "$(cygpath -w "$ENGINE")" "$@" ;;
+case "$OSTYPE" in
+  msys*|cygwin*) exec python3 "$SCRIPT_DIR/hidden_display.py" "$(cygpath -w "$ENGINE")" "$@" ;;
 esac
 exec "$ENGINE" "$@"
