@@ -19,6 +19,9 @@
     "test_frozen_blob_ids.py": [".claude/hooks", ".claude/tools", ".claude/scripts", ".claude/workflows"]
   },
   "proof_bindings": {
+    ".claude/scripts/godot_bin.sh": ["test_engine_run.py"],
+    ".claude/scripts/hidden_display.py": ["test_engine_run.py"],
+    ".claude/scripts/engine_import.py": ["test_engine_run.py"],
     ".claude/hooks/_gate_code.py": ["test_module_closure.py"],
     ".claude/cloud-setup.sh": ["test_setup_surface_parity.py"],
     ".claude/tools/workstation_profile_godot.py": ["test_setup_surface_parity.py"],
