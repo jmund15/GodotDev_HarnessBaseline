@@ -184,6 +184,7 @@ public static class RunnerHeartbeat {
         [Console]::Out.WriteLine("USERDIR=$($iso.UserDir)")
         $env:GDUNIT4_PIPE_SUFFIX = $iso.PipeSuffix
         $env:TEST_APPDATA_ARG = $iso.AppDataArg
+        if ($IsWindows) { $argv = [System.Collections.Generic.List[string]]::new([string[]] (@('python3', (Join-Path $PSScriptRoot 'hidden_display.py')) + $argv)) }
         $psi = [System.Diagnostics.ProcessStartInfo]::new($argv[0])
         foreach ($a in ($argv | Select-Object -Skip 1)) { $psi.ArgumentList.Add($a) }
         $psi.UseShellExecute = $false

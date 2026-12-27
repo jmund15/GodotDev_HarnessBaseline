@@ -7,6 +7,8 @@
 # Args pass through as discrete argv elements — no shell re-parse.
 # Agent runs isolate APPDATA under LOCALAPPDATA/{{PROJECT_NAME}}/agent-appdata/<checkout>-<path hash>, by the checkout
 # the engine opens, so runs on two checkouts never share a log or a save.
+# A windowed run is muted and drawn on a hidden display (hidden_display.py), because its window and its sounds would land
+# on whatever the owner is doing. An editor and a run on the owner's own data are for the owner, so they show and sound.
 # ENGINE_OWNER_USERDATA=1 explicitly opts into inherited owner data. USERDIR on stderr
 # names the actual user:// folder (including Godot/app_userdata/{{PROJECT_NAME}}), once per run.
 # It imports nothing, because it holds no checkout lock: it refuses a project changed since its last import
@@ -31,12 +33,18 @@ PROJECT="$SCRIPT_DIR/../.."
 PREV=""
 # An editor start, an import and a solution build import by themselves; a version or help query opens no project.
 OWN_IMPORT=""
+WINDOWLESS=""
+SOUND=""
+ENGINE_ARGS=0
 for ARG in "$@"; do
   if [ "$ARG" = "--" ]; then break; fi
+  ENGINE_ARGS=$((ENGINE_ARGS + 1))
   if [ "$PREV" = "--path" ]; then PROJECT="$ARG"; fi
   case "$ARG" in
     --path=*) PROJECT="${ARG#--path=}" ;;
     --import|--editor|-e|--build-solutions|--version|--help) OWN_IMPORT=1 ;;
+    --headless) WINDOWLESS=1 ;;
+    --audio-driver) SOUND=1 ;;
   esac
   PREV="$ARG"
 done
@@ -49,4 +57,11 @@ if [ -z "$IMPORTED$OWN_IMPORT" ] && [ -f "$PROJECT/project.godot" ]; then
     exit 1
   fi
 fi
+if [ -n "$WINDOWLESS$OWN_IMPORT" ] || [ "${ENGINE_OWNER_USERDATA:-}" = "1" ]; then exec "$ENGINE" "$@"; fi
+echo 'DISPLAY=hidden and muted; ENGINE_OWNER_USERDATA=1 opens it on screen, with sound, for the owner' >&2
+# The engine reads its own arguments up to `--`.
+if [ -z "$SOUND" ]; then set -- "${@:1:ENGINE_ARGS}" --audio-driver Dummy "${@:ENGINE_ARGS+1}"; fi
+case "$ENGINE" in
+  *.exe) exec python3 "$SCRIPT_DIR/hidden_display.py" "$(cygpath -w "$ENGINE")" "$@" ;;
+esac
 exec "$ENGINE" "$@"
