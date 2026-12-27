@@ -84,8 +84,29 @@ class JobPlant:
         with unittest.mock.patch.object(job_runner, "utc_now", lambda: stamp(ago)):
             self.files(label, attempt).started(os.getpid() if alive else GONE_PID)
 
-    def end(self, label, code=0, ago=10, attempt=1, **fields):
+    def end(self, label, code=0, ago=10, attempt=1, final=True, **fields):
+        """The runner's end; `final` adds what its fan-out writes next when it will not start the job again."""
         self.journal(label, "ended", ago=ago, attempt=attempt, code=code, **{"ran": True, **fields})
+        if final:
+            self.row(label, final=True)
+
+    def row(self, label, **fields):
+        """Change `label`'s row in the planted inventory as its fan-out does; a None value drops the key."""
+        doc = job_state.load_inventory(self.inventory) if self.inventory else None
+        rows = [row for row in (doc or {}).get("jobs", ()) if row["label"] == label]
+        if not rows:
+            return
+        for row in rows:
+            row.update(fields)
+            for name in [name for name, value in fields.items() if value is None]:
+                del row[name]
+        kept = os.stat(self.inventory).st_mtime
+        sidecar_fanout.save_fanout_inventory(self.inventory, doc)
+        os.utime(self.inventory, (kept, kept))
+
+    def next_attempt(self, label, attempt):
+        """The fan-out moves `label` onto a new record, as a continuation does."""
+        self.row(label, recordPath=self.record(label, attempt), hold=None)
 
     def direct(self, label, detached=True, ago=60, **facts):
         """The index line of a launch from the session itself. `ago` dates it."""

@@ -209,9 +209,11 @@ async function slice4b() {
       + source.match(/\/\/ CLOSE-CHECK-BEGIN([\s\S]*?)\/\/ CLOSE-CHECK-END/)[1]
       + '\nreturn closeCheck("claims", {items: [{id:"x"}], keyOf: c => c.id, out:"report.json"})')
     const logs = []
-    let options, pinBeforeDispatch
+    let options, pinBeforeDispatch, profileBeforeDispatch
     const result = await unit(base, async (_, opts) => {
       options = opts
+      profileBeforeDispatch = logs.filter(line => line.startsWith('TOOL-PROFILES '))
+        .map(line => JSON.parse(line.slice('TOOL-PROFILES '.length))[opts.label]).find(Boolean)
       pinBeforeDispatch = logs.some(line => line.startsWith('PINS ') && JSON.parse(line.slice(5))[opts.label] === 'test-verifier/low/lane-verify tier:fanout')
       return {status:'pass', counts:{VERIFIED:0, UNVERIFIED:0, UNCHECKED:1}, verdicts:{x:'UNCHECKED'}, report:'report-' + opts.label + '.json'}
     }, undefined, undefined, line => logs.push(line))
@@ -220,6 +222,10 @@ async function slice4b() {
       assert.equal(result.verification.status, 'unavailable', name + ': pass with UNCHECKED accepted')
       assert.ok(pinBeforeDispatch, name + ': verifier PINS must precede dispatch')
       console.log('PASS ' + name + ' verifier PINS and UNCHECKED consistency')
+    } catch (e) { failures.push(e.message) }
+    try {
+      assert.equal((profileBeforeDispatch || {}).kind, 'verify', name + ': the verifier TOOL-PROFILES kind must precede dispatch')
+      console.log('PASS ' + name + ' verifier logs its kind')
     } catch (e) { failures.push(e.message) }
   }
   for (const declaration of [

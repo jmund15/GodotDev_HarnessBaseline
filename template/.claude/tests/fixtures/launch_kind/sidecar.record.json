@@ -1,0 +1,50 @@
+{
+ "launchId": "00000000-0000-4000-8000-000000000001",
+ "parentSessionId": "00000000-0000-4000-8000-00000000c0de",
+ "sessionId": "00000000-0000-4000-8000-000000000002",
+ "label": "job-sidecar",
+ "transport": "anthropic-secondary",
+ "costModel": "plan-quota",
+ "servedModel": "claude-sonnet-5-6",
+ "requestedModel": "claude-sonnet-5-6",
+ "effort": "high",
+ "pinBasis": "cell,judged",
+ "disclosureTier": "full",
+ "inputTokens": 94,
+ "cacheReadTokens": 12101444,
+ "cacheWriteTokens": 414220,
+ "outputTokens": 87398,
+ "costUSD": 3.119862,
+ "costBasis": "list-price (plan-quota; not spend)",
+ "costTierBasis": "per-request",
+ "priceMultiplier": 1.0,
+ "numTurns": 87,
+ "durationMs": 704302,
+ "apiDurationMs": 564396,
+ "stopReason": "end_turn",
+ "exitCode": 0,
+ "timestamp": "2026-12-24T14:14:39Z",
+ "toolProfile": {
+  "kind": "author",
+  "builtins": [
+   "Read",
+   "Glob",
+   "Grep",
+   "Edit",
+   "Write",
+   "Bash",
+   "ToolSearch"
+  ],
+  "mcpServers": [
+   "semantic-search"
+  ],
+  "add": [],
+  "remove": [],
+  "overrideMode": "shape-default",
+  "enforcement": "strict",
+  "agentType": "lane-author",
+  "tier": "architect",
+  "disclosure": "full",
+  "guard": "author"
+ }
+}

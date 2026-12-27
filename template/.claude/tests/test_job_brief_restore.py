@@ -64,6 +64,16 @@ class RestoreTests(unittest.TestCase):
         self.assertIn("continue", output)
         return [path.read_text(encoding="utf-8") for path in paths]
 
+    def test_a_job_with_no_amendment_is_told_of_none(self):
+        for left in ("missing", "empty"):
+            with self.subTest(left):
+                self.amend.unlink(missing_ok=True)
+                if left == "empty":
+                    self.amend.write_text(" \n", encoding="utf-8")
+                for output in (self.compact(), self.continuation()):
+                    self.assertIn(self.original, self.effective(output))
+                    self.assertNotIn("amendment", self.effective(output).lower())
+
     def test_long_brief_is_whole(self):
         self.original = "".join(f"Line {i}: preserve résumé 🧭 and every requirement.\n" for i in range(6000))
         self.correction = "".join(f"Correction {i}: preserve this amendment.\n" for i in range(400))

@@ -1185,12 +1185,16 @@ def five_hour_cases():
     def band_run(cmd, *_a, **_k):
         out.append(("the band read asks for the 5h used percent", "--used" in cmd, repr(cmd)[:200]))
         return subprocess.CompletedProcess(
-            cmd, 0, "On pace\t1.00\t%.2f\t%d\t\t%.1f\n" % (HOT_5H, int(reset), HOT_5H * 60), "")
+            cmd, 0, "On pace\t1.00\t%.2f\t%d\t%.1f\tcaptured 5m ago, not confirmed live\n"
+            % (HOT_5H, int(reset), HOT_5H * 60), "")
     hook, raw = _crash_safe(lambda: run_channel(
         with_transcript(arch, one_live),
         patches=[(wpg, "band_and_pressure", REAL_BAND), (subprocess, "run", band_run)]))
     out.append(("the real band read carries the 5h window: a hot reading from budget_posture denies",
                 hook.get("permissionDecision") == "deny" and "5h Hot: 86% used" in hook.get("permissionDecisionReason", ""),
+                (hook.get("crash") or raw)[:400]))
+    out.append(("a deny from an unconfirmed capture says when it was captured",
+                "captured 5m ago, not confirmed live" in hook.get("permissionDecisionReason", ""),
                 (hook.get("crash") or raw)[:400]))
     return out
 

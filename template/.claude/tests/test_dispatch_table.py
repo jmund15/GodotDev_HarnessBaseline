@@ -16,6 +16,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _job_plant import SID as PLANT_SID, JobPlant  # noqa: E402
 from _transport_fixture import hook_env  # noqa: E402
+import _hook_state  # noqa: E402
 import job_state  # noqa: E402
 import model_registry  # noqa: E402
 import watch_records  # noqa: E402
@@ -706,6 +707,26 @@ def test_a_running_job_line_names_what_was_asked_and_nothing_else():
         assert text.splitlines()[1:] == ["  %s · high · anthropic · a · 2h05m" % OPUS, "  model-one · ? · anthropic · q · queued",
                                          "  %s · high · anthropic · chain · 3m" % OPUS], text
         assert text.startswith("⏳ still running · 3") and not reason, (text, reason)
+
+
+def test_a_stop_while_the_fan_out_holds_a_job_keeps_it_in_sight():
+    """A usage limit ends an attempt; the fan-out starts the job again at the plan's reset, any number of times."""
+    with JobPlant() as plant:
+        plant.fanout({"label": "a"})
+        plant.start("a", ago=7200)
+        plant.wait_line(labels=["a"])
+        for attempt in (1, 2):
+            plant.end("a", 10, ago=3600, attempt=attempt, final=False)
+            plant.row("a", hold="until the reset")
+            text, reason = stop(plant)
+            assert "still running · 1" in text and not reason, (attempt, text, reason)
+            plant.next_attempt("a", attempt + 1)
+            plant.start("a", attempt=attempt + 1)
+            assert [job.state for job in plant.jobs()] == ["running"], (attempt, plant.jobs())
+        plant.end("a", 0, attempt=3)
+        _hook_state.update_json_locked(_hook_state.state_path(PLANT_SID), lambda state: state.pop("sidecar_watchers"))
+        _, reason = stop(plant)
+        assert "DONE a exit=0" in reason and plant.jobs() == [], (reason, "over once nothing will start it")
 
 
 def after_a_call(plant):

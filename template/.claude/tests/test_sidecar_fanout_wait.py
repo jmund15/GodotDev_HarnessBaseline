@@ -53,14 +53,14 @@ SESSION = "waitproof-0000-0000-0000-000000000000"
 
 
 def plant(out, jobs, *, alive=True, name="fanout-t.inventory.json"):
-    """The driver's inventory for `jobs` ({label: exit code, or None while it runs})."""
+    """The driver's inventory for `jobs` ({label: exit code, or None while it runs}); it marks each ended job final."""
     out.mkdir(parents=True, exist_ok=True)
     rows = []
     for label, code in jobs.items():
         record = out / (label + ".record.json")
         if code is not None:
             Path(str(record) + ".journal.jsonl").write_text('{"event": "ended", "code": %s}\n' % code, encoding="utf-8")
-        rows.append({"label": label, "recordPath": str(record), "wakeWith": "call"})
+        rows.append({"label": label, "recordPath": str(record), "wakeWith": "call", "final": code is not None})
     process = job_state.process_line() if alive else "2026-01-01T00:00:00Z pid=999999"
     path = out / name
     path.write_text(json.dumps({"schemaVersion": 1, "fanoutId": name, "fanoutProcess": process,

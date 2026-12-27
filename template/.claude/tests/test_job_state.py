@@ -89,13 +89,56 @@ class AJobsState(Base):
         self.plant.direct("old", ago=job_state.HANDOFF_SECONDS + 5)
         self.assertEqual([job.state for job in self.plant.jobs()], ["queued", "lost"])
 
-    def test_a_live_fanout_may_still_move_a_job_that_just_ended(self):
-        for ago, alive, state in ((0, True, "running"), (0, False, "ended"), (job_state.SETTLE_SECONDS + 2, True, "ended")):
-            with self.subTest(ago=ago, alive=alive), JobPlant() as plant:
+    def test_an_end_is_over_only_once_nothing_will_start_the_job_again(self):
+        """However long ago it ended: a fan-out holds a limited job for hours."""
+        hold = "until plan p resets"
+        for name, alive, final, held, state in (
+                ("its fan-out has not said", True, False, None, "running"),
+                ("its fan-out holds it", True, False, hold, "waiting"),
+                ("its fan-out is done with it", True, True, None, "ended"),
+                ("its fan-out is gone", False, False, hold, "ended")):
+            with self.subTest(name), JobPlant() as plant:
                 plant.fanout({"label": "a"}, alive=alive)
+                plant.start("a", ago=40000)
+                plant.end("a", 10, ago=36000, final=final)
+                plant.row("a", hold=held)
+                job = plant.job("a")
+                self.assertEqual((job.state, job.live), (state, state != "ended"))
+                if state == "waiting":
+                    self.assertIn(hold, job.waiting["message"])
+
+    def test_a_held_job_stays_in_sight_through_every_limit(self):
+        plant = self.plant
+        plant.fanout({"label": "a"})
+        plant.start("a")
+        for attempt in (1, 2, 3):
+            with self.subTest(attempt=attempt):
+                plant.end("a", 10, attempt=attempt, final=False)
+                plant.row("a", hold="until the reset")
+                self.assertEqual(plant.job("a").state, "waiting")
+                plant.next_attempt("a", attempt + 1)
+                self.assertEqual(plant.job("a").state, "queued")
+                plant.start("a", attempt=attempt + 1)
+                self.assertEqual(plant.job("a").state, "running")
+        plant.end("a", 10, attempt=4)
+        self.assertEqual((plant.job("a").state, plant.job("a").id), ("ended", "L-a#4"))
+
+    def test_a_job_held_before_it_ever_started_waits_and_one_given_up_unrun_is_unstarted(self):
+        plant = self.plant
+        plant.fanout({"label": "a"}, {"label": "b"})
+        plant.row("a", hold="until plan p resets")
+        plant.row("b", final=True)
+        self.assertEqual([job.state for job in plant.jobs()], ["waiting", "unstarted"])
+
+    def test_a_record_read_while_its_job_may_start_again_is_not_the_jobs_end(self):
+        """`heard` marks an end told; told early, the fan-out giving up would wake nobody."""
+        for code, told in ((10, False), (0, True), (1, True)):
+            with self.subTest(code=code), JobPlant() as plant:
+                plant.fanout({"label": "a"})
                 plant.start("a")
-                plant.end("a", 10, ago=ago)
-                self.assertEqual(plant.job("a").state, state)
+                plant.end("a", code, final=False)
+                job_state.heard(SID, plant.record("a"))
+                self.assertEqual(bool(job_state.book(SID).told), told)
 
     def test_a_stage_after_the_seats_holds_their_ends_while_the_fanout_lives(self):
         for alive in (True, False):
@@ -206,9 +249,9 @@ class TheIndex(Base):
         self.assertEqual(job_state.book(SID).told, {job_state.end_key(self.plant.job("a"))})
 
     def test_a_refusal_its_launch_call_printed_is_known_at_once(self):
-        """The call prints it while the fan-out still lives, inside the time an end waits for a move to another plan."""
+        """The call prints it while the fan-out still lives and has not yet said it is done with the job."""
         self.plant.fanout({"label": "a"})
-        self.plant.end("a", 15, ago=0, ran=False)
+        self.plant.end("a", 15, ago=0, ran=False, final=False)
         self.assertTrue(self.plant.job("a").live)
         job_state.heard(SID, self.plant.record("a"))
         self.assertIn(job_state.end_key(self.plant.job("a")), job_state.book(SID).told)

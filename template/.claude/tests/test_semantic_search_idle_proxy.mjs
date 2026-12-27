@@ -485,13 +485,16 @@ test('S1.8 an invalid SEMANTIC_SEARCH_IDLE_MINUTES fails loudly at startup', asy
 // Query prefixes steer one call: `quick` answers at once, `big` answers with a 1 MB text. FAKE_ECHO
 // appends the backend's cwd and the searchDir it received. Like the stock server, the fake keeps
 // running after its stdin closes until its in-flight calls are answered, then exits after
-// FAKE_EXIT_DELAY_MS; `exit pid=` in FAKE_LOG marks the moment.
+// FAKE_EXIT_DELAY_MS; `exit pid=` in FAKE_LOG marks the moment. A delay past the SDK close's grace means it is
+// killed instead. A backend that boots while an earlier one still runs logs `boot-saw-alive`.
+// FAKE_HOLD names a file: a slow call answers once it exists, in place of FAKE_DELAY_MS.
 const FAKE_SERVER = String.raw`
 import readline from 'node:readline'
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 const DELAY = Number(process.env.FAKE_DELAY_MS || 0)
 const EXIT_DELAY = Number(process.env.FAKE_EXIT_DELAY_MS || 0)
 const ECHO = !!process.env.FAKE_ECHO
+const HOLD = process.env.FAKE_HOLD
 const LOG = process.env.FAKE_LOG
 const rl = readline.createInterface({ input: process.stdin })
 const inFlight = new Map()
@@ -504,6 +507,10 @@ const maybeExit = () => {
 }
 rl.on('close', () => { stdinClosed = true; maybeExit() })
 log('booted pid=' + process.pid)
+for (const [, pid] of LOG ? readFileSync(LOG, 'utf8').matchAll(/^booted pid=(\d+)$/gm) : []) {
+  if (Number(pid) === process.pid) continue
+  try { process.kill(Number(pid), 0); log('boot-saw-alive pid=' + pid) } catch {}
+}
 rl.on('line', (line) => {
   let msg
   try { msg = JSON.parse(line) } catch { return }
@@ -526,7 +533,8 @@ rl.on('line', (line) => {
     send({ jsonrpc: '2.0', method: 'notifications/message',
            params: { level: 'info', logger: 'semantic-search', data: 'searching' } })
     const quick = typeof q === 'string' && (q.startsWith('quick') || q.startsWith('big'))
-    const timer = setTimeout(() => {
+    const answer = () => {
+      clearInterval(timer)
       inFlight.delete(id)
       log('answered id=' + id + ' q=' + q)
       let text = 'fake:' + q + ':pid=' + process.pid
@@ -535,7 +543,9 @@ rl.on('line', (line) => {
       const result = process.env.FAKE_RESULT ? JSON.parse(readFileSync(process.env.FAKE_RESULT, 'utf8')) : { content: [{ type: 'text', text }] }
       send({ jsonrpc: '2.0', id, result })
       maybeExit()
-    }, quick ? 0 : DELAY)
+    }
+    const held = HOLD && !quick
+    const timer = held ? setInterval(() => { if (existsSync(HOLD)) answer() }, 50) : setTimeout(answer, quick ? 0 : DELAY)
     inFlight.set(id, timer)
   } else if (msg.method === 'notifications/cancelled') {
     const id = msg.params && msg.params.requestId
@@ -1325,7 +1335,11 @@ test('S3.4 a hard-killed host fails the guest call it dispatched, without resend
 })
 
 test('S3.5 a host whose stdin closes finishes the dispatched guest call and keeps the root until its backend exits', async () => {
-	const c = fakeCase('s3-5', { FAKE_DELAY_MS: '1500', FAKE_EXIT_DELAY_MS: '1500' })
+	// Nothing here rests on a delay: the guest call is held until the root has answered `closing`, and the old
+	// backend outlives the SDK close's grace, so only the host's own wait for it orders the two backends.
+	const release = path.join(SCRATCH, 's3-5-release')
+	rmSync(release, { force: true })
+	const c = fakeCase('s3-5', { FAKE_HOLD: release, FAKE_EXIT_DELAY_MS: '600000' })
 	const a = startRawFrontend({ cwd: c.root, pluginRoot: c.pluginRoot, env: c.baseEnv })
 	const b = await c.start()
 	const d = await c.start()
@@ -1335,10 +1349,12 @@ test('S3.5 a host whose stdin closes finishes the dispatched guest call and keep
 		const [oldPid] = a.pids()
 		OWNED_PIDS.add(oldPid)
 		const pendingB = callSearch(b, { query: 'slow-b', searchDir: '.' }, 60000)
-		await waitFor(() => /received id=\d+ q=slow-b/.test(fakeLog(c.log)), 15000, 'the guest call to reach the backend')
+		await waitFor(() => /received id=\d+ q=slow-b/.test(fakeLog(c.log)), 60000, 'the guest call to reach the backend')
 		a.endStdin()
-		await waitFor(() => /host-release/.test(a.text()), 10000, 'the host to begin its release')
+		await waitFor(() => /host-release/.test(a.text()), 60000, 'the host to begin its release')
 		const pendingD = callSearch(d, { query: 'quick-d', searchDir: '.' }, 60000)
+		await waitFor(() => /election-wait reason=closing/.test(d.text()), 60000, 'the second guest to be told the host is closing')
+		writeFileSync(release, '')
 		const rb = await pendingB
 		assert.match(resultText(rb), /^fake:slow-b:/, `the dispatched call completes during release: ${resultText(rb)}`)
 		// A connected pipe instance keeps the name alive on its own; drop B's so that only the
@@ -1347,26 +1363,26 @@ test('S3.5 a host whose stdin closes finishes the dispatched guest call and keep
 		const rd = await pendingD
 		own(d)
 		assert.match(resultText(rd), /^fake:quick-d:/)
-		assert.match(d.text(), /closing/, 'a call made during release is told the host is closing')
-		const log = fakeLog(c.log)
-		const exitAt = log.indexOf('exit pid=' + oldPid)
-		assert.ok(exitAt >= 0 && exitAt < log.lastIndexOf('booted pid='), `the new backend must boot after the old one exits:\n${log}`)
 		assert.equal(c.booted(), 2)
+		assert.doesNotMatch(fakeLog(c.log), /boot-saw-alive/, `the new backend must boot after the old one exits:\n${fakeLog(c.log)}`)
 		await a.exited
+		const exited = a.text().indexOf('backend-exit pid=' + oldPid + ' exited=true')
+		assert.ok(exited >= 0 && exited < a.text().indexOf('host-released'), `the host keeps the root until its backend exits:\n${a.text()}`)
 	} finally {
 		a.kill()
 		await d.close()
 		await b.close()
 	}
 
-	const c2 = fakeCase('s3-5b', { FAKE_DELAY_MS: '8000' })
+	// The call is never answered, so only the SDK close can end it.
+	const c2 = fakeCase('s3-5b', { FAKE_HOLD: path.join(SCRATCH, 's3-5b-never') })
 	const a2 = await c2.start()
 	const b2 = await c2.start()
 	try {
 		await callSearch(a2, { query: 'quick-a', searchDir: '.' })
 		own(a2)
 		const pending = callSearch(b2, { query: 'slow-b', searchDir: '.' }, 60000)
-		await waitFor(() => /received id=\d+ q=slow-b/.test(fakeLog(c2.log)), 15000, 'the guest call to reach the backend')
+		await waitFor(() => /received id=\d+ q=slow-b/.test(fakeLog(c2.log)), 60000, 'the guest call to reach the backend')
 		await a2.close()
 		const res = await pending
 		assert.equal(res.isError, true, 'an SDK close cuts off a call longer than its grace')
@@ -1377,23 +1393,21 @@ test('S3.5 a host whose stdin closes finishes the dispatched guest call and keep
 })
 
 test('S3.6 an idle host answers closing until its backend exits, then a guest re-elects', async () => {
-	// Under the SDK close's 2 s grace, so the fake logs its own exit instead of being killed.
-	const c = fakeCase('s3-6', { ...IDLE_ENV, FAKE_EXIT_DELAY_MS: '1500' })
+	// Past the SDK close's grace: the backend lingers until the host's kill, however busy the machine is.
+	const c = fakeCase('s3-6', { ...IDLE_ENV, FAKE_EXIT_DELAY_MS: '600000' })
 	const a = await c.start()
 	const b = await c.start()
 	try {
 		await callSearch(a, { query: 'quick-a', searchDir: '.' })
 		await callSearch(b, { query: 'quick-b', searchDir: '.' })
-		const [oldPid] = a.pids()
 		own(a)
 		await waitFor(() => /host-release/.test(a.text()), IDLE_MS + 15000, 'the idle release')
 		const r = await callSearch(b, { query: 'quick-again', searchDir: '.' }, 60000)
 		own(b)
 		assert.match(resultText(r), /^fake:quick-again:/)
 		assert.match(b.text(), /closing/, 'the guest met the release window')
-		const log = fakeLog(c.log)
-		const exitAt = log.indexOf('exit pid=' + oldPid)
-		assert.ok(exitAt >= 0 && exitAt < log.lastIndexOf('booted pid='), `the new backend must boot after the old one exits:\n${log}`)
+		assert.equal(c.booted(), 2)
+		assert.doesNotMatch(fakeLog(c.log), /boot-saw-alive/, `the new backend must boot after the old one exits:\n${fakeLog(c.log)}`)
 	} finally {
 		await b.close()
 		await a.close()

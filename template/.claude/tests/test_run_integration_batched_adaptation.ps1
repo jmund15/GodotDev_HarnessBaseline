@@ -744,16 +744,6 @@ exit $failed
         New-Item -ItemType Directory -Force -Path (Join-Path $d 'plan'), (Join-Path $d 'tmp') | Out-Null
         $d
     }
-    # A stamp the real writer's own snapshot matches.
-    function Set-Stamp {
-        param([string] $Sandbox)
-        $repo = Join-Path $Sandbox 'repo'
-        $scripts = Join-Path $repo '.claude\scripts'
-        New-Item -ItemType Directory -Force -Path (Join-Path $repo '.godot') | Out-Null
-        $cmd = ". '$scripts\GodotProcess.ps1'; . '$scripts\RuntimeSlots.ps1'; `$s = Get-RecompileSnapshot -Repo '$repo'; " +
-            "Write-SlotRecord -RecordDir '$repo\.godot' -Name 'gdunit4-recompiled' -Record ([ordered]@{ schema = 1; checkout = [IO.Path]::GetFullPath('$repo').TrimEnd('\','/'); completedUtc = (Get-Date).ToUniversalTime().ToString('o'); snapshot = `$s })"
-        $null = & pwsh -NoProfile -Command $cmd 2>&1
-    }
     # Starts the sandbox's batcher over a fresh plant: $Modes is label -> behaviour, $Flags are plan files that only need to
     # exist. Receive-Batcher returns what it did.
     function Start-Batcher {
@@ -785,23 +775,19 @@ exit $failed
         [pscustomobject]@{ out = $out; code = $Run.proc.ExitCode; builds = @(& $read 'builds.log'); imports = @(& $read 'imports.log')
                            calls = @(Get-ChildItem -LiteralPath $plan -Filter 'call_*' | Sort-Object Name | ForEach-Object { (Get-Content -LiteralPath $_.FullName -Raw).Trim() })
                            state = Test-Path (Join-Path $Run.sandbox 'repo\.claude\scratch\test_runs\integration_batches.json')
-                           stamp = Test-Path (Join-Path $Run.sandbox 'repo\.godot\gdunit4-recompiled.json')
                            tail = ((($out.TrimEnd() -split "`n") | Select-Object -Last 8) -join ' / ') }
     }
     $logic = @('-LogicFilter', 'FullyQualifiedName~Tests.Logic.Alpha', '-LogicLabel', 'verify-logic')
 
-    # name -> how its first run is planted. 'stamped' plants a current recompile stamp first.
+    # name -> how its first run is planted.
     $scenarios = [ordered]@{
         pool     = @{ Modes = @{ Integration_B1 = 'meet:Integration_B2'; Integration_B2 = 'meet:Integration_B1' }; Flags = @('sidecar'); BatcherArgs = $logic }
-        hang     = @{ stamped = $true; Modes = @{ 'verify-logic' = 'hang'; 'verify-logic_retry' = 'hang' }; BatcherArgs = $logic }
-        locked   = @{ stamped = $true; Modes = @{ 'verify-logic' = 'locked' }; BatcherArgs = $logic }
-        kept     = @{ stamped = $true }
-        moved    = @{ stamped = $true }
-        edit     = @{ stamped = $true; Modes = @{ Integration_B1 = 'edit' } }
-        nomatch  = @{ stamped = $true; BatcherArgs = @('-Only', 'Nothing') + $logic }
-        silent   = @{ Modes = @{ Sanity = 'silent' } }
-        zero     = @{ Modes = @{ Sanity = 'zero' } }
-        red      = @{ Modes = @{ Sanity = 'red' } }
+        hang     = @{ Modes = @{ 'verify-logic' = 'hang'; 'verify-logic_retry' = 'hang' }; BatcherArgs = $logic }
+        locked   = @{ Modes = @{ 'verify-logic' = 'locked' }; BatcherArgs = $logic }
+        kept     = @{}
+        moved    = @{}
+        edit     = @{ Modes = @{ Integration_B1 = 'edit' } }
+        nomatch  = @{ BatcherArgs = @('-Only', 'Nothing') + $logic }
         nobuild  = @{ Flags = @('build_fails') }
         noimport = @{ Flags = @('import_fails') }
         sole     = @{ BatcherArgs = @('-NoIntegration') + $logic }
@@ -815,7 +801,6 @@ exit $failed
         while (@($live | Where-Object { -not $_.run.proc.HasExited }).Count -ge $jobs) { Start-Sleep -Milliseconds 200 }
         $s = $scenarios[$name]
         $sandboxes[$name] = New-Sandbox $name
-        if ($s['stamped']) { Set-Stamp $sandboxes[$name] }
         $plant = @{ Sandbox = $sandboxes[$name] }
         foreach ($k in 'Modes', 'Flags', 'BatcherArgs') { if ($s[$k]) { $plant[$k] = $s[$k] } }
         $live.Add([pscustomobject]@{ name = $name; run = (Start-Batcher @plant) })
@@ -834,16 +819,13 @@ exit $failed
     $h = $got.pool
     $cases += @{ label = "held: one build and one import for the whole run, the import's own new sidecar allowed (exit=$($h.code); $($h.tail))"
                  ok = ($h.code -eq 0 -and $h.builds.Count -eq 1 -and $h.imports.Count -eq 1 -and $h.imports[0] -match '--no-build' -and $h.imports[0] -match '--require-import') }
-    $rest = @($h.calls | Select-Object -Skip 1)
-    $cases += @{ label = "held: Sanity runs alone first as the recompile pass; every later unit is a held child and none is a second pass ($($h.calls -join ' '))"
-                 ok = ($h.calls.Count -eq 4 -and $h.calls[0] -eq 'Sanity|held=1|pass=1' -and @($rest | Where-Object { $_ -notmatch '\|held=1\|pass=0$' }).Count -eq 0 -and
-                       @($rest | Where-Object { $_ -like 'verify-logic|*' }).Count -eq 1) }
+    $cases += @{ label = "held: the import is the only editor pass, so every unit is a held child and none runs another ($($h.calls -join ' '))"
+                 ok = ($h.calls.Count -eq 3 -and @($h.calls | Where-Object { $_ -notmatch '\|held=1\|pass=0$' }).Count -eq 0 -and
+                       @($h.calls | Where-Object { $_ -like 'verify-logic|*' }).Count -eq 1) }
     $cases += @{ label = 'held: two units run at once (each waits for the other to be up), and the Logic result has its own line'
                  ok = ($h.out -match '(?m)^BATCH 1/2 label=Integration_B1 status=GREEN' -and $h.out -match '(?m)^BATCH 2/2 label=Integration_B2 status=GREEN' -and
                        $h.out -match '(?m)^LOGIC status=GREEN passed=3 failed=0' -and $h.out -match '(?m)^STATUS=DONE') }
     $h = $got.hang
-    $cases += @{ label = "held: a current recompile stamp runs no Sanity and no pass ($($h.calls -join ' '))"
-                 ok = ($h.calls.Count -ge 3 -and @($h.calls | Where-Object { $_ -notmatch '\|held=1\|pass=0$' -or $_ -like 'Sanity*' }).Count -eq 0) }
     $cases += @{ label = "held: a Logic HANG retries once in a held pool and exits 124 over green batches (exit=$($h.code); $($h.tail))"
                  ok = ($h.code -eq 124 -and @($h.calls | Where-Object { $_ -eq 'verify-logic_retry|held=1|pass=0' }).Count -eq 1 -and $h.out -match '(?m)^LOGIC status=HANG' -and $h.out -match '(?m)^STATUS=HANG') }
     $h = $got.locked
@@ -860,14 +842,6 @@ exit $failed
     $h = $got.nomatch
     $cases += @{ label = "held: -Only that matches no segment still runs the Logic unit, then exits 4 (exit=$($h.code); $($h.calls -join ' '))"
                  ok = ($h.code -eq 4 -and @($h.calls | Where-Object { $_ -like 'verify-logic|*' }).Count -eq 1 -and @($h.calls | Where-Object { $_ -like 'Integration*' }).Count -eq 0) }
-    foreach ($bad in 'silent', 'zero') {
-        $h = $got[$bad]
-        $cases += @{ label = "held: a recompile pass that is $bad stamps nothing and launches no further unit (exit=$($h.code); $($h.calls -join ' '))"
-                     ok = ($h.code -eq 1 -and $h.out -match '(?m)^STATUS=FAIL reason=no-recompile-evidence' -and $h.calls.Count -eq 1 -and -not $h.stamp) }
-    }
-    $h = $got.red
-    $cases += @{ label = "held: a red Sanity ends the run and names the failure (exit=$($h.code))"
-                 ok = ($h.code -eq 1 -and $h.out -match '(?m)^STATUS=FAIL reason=sanity-red' -and $h.out -match '(?m)^FAILED_TEST=Planted\.Red' -and $h.calls.Count -eq 1) }
     $h = $got.nobuild
     $cases += @{ label = "held: a failed build names its error and launches nothing (exit=$($h.code))"
                  ok = ($h.code -eq 1 -and $h.out -match '(?m)^STATUS=FAIL reason=build' -and $h.out -match 'error CS0103' -and $h.calls.Count -eq 0 -and $h.imports.Count -eq 0) }
@@ -875,8 +849,8 @@ exit $failed
     $cases += @{ label = "held: a failed import launches nothing (exit=$($h.code))"
                  ok = ($h.code -eq 1 -and $h.out -match '(?m)^STATUS=FAIL reason=import' -and $h.calls.Count -eq 0) }
     $h = $got.sole
-    $cases += @{ label = "held: the only unit is the recompile pass itself and runs once (exit=$($h.code); $($h.calls -join ' '))"
-                 ok = ($h.code -eq 0 -and ($h.calls -join ',') -eq 'verify-logic|held=1|pass=1' -and $h.out -match '(?m)^LOGIC status=GREEN') }
+    $cases += @{ label = "held: a sole unit runs once, as a held child (exit=$($h.code); $($h.calls -join ' '))"
+                 ok = ($h.code -eq 0 -and ($h.calls -join ',') -eq 'verify-logic|held=1|pass=0' -and $h.out -match '(?m)^LOGIC status=GREEN') }
     $h = $got.oldpin
     $cases += @{ label = "held: a target whose pin cannot skip the recompile is refused naming the pin (exit=$($h.code))"
                  ok = ($h.code -eq 4 -and $h.out -match 'STATUS=BLOCKED .*the proof pin' -and $h.calls.Count -eq 0 -and $h.builds.Count -eq 0) }

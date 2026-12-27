@@ -83,6 +83,7 @@ NEEDS = {"mode_explore": "explore", "mode_plan_check": "plan_check", "mode_pr_re
          "over_window_refusal": "redteam", "sidecar_target": "redteam", "stale_kfm_snapshot": "plan_check",
          "task_text_not_backticked": "explore", "task_default_checks": "explore",
          "plan_check_default_carry": "plan_check",
+         "plan_check_with_no_fold_names_the_reviewed_files": "plan_check",
          "mixed_roster_code_seat_keeps_its_files": "session_audit",
          "a_packet_seat_keeps_the_files_its_spec_names": "session_audit",
          "a_merged_seat_reads_the_subject_its_code_lens_covers": "session_audit",
@@ -1019,6 +1020,22 @@ def spec_refused_before_any_write():
           seat.returncode != 0 and "agentType" in seat.stderr and "kind" in seat.stderr, seat.stderr[-400:])
 
 
+def plan_check_with_no_fold_names_the_reviewed_files():
+    """A review with a ledger and no fold still hands over the blob each file was read at: `review_panel.py` refuses a
+    ledger with neither, and the seats would have run for a row nothing records."""
+    f = Fixture()
+    proc = f.prepare(mode="plan-check", roster=plan_check_roster(), pins={"panel": PANEL}, efforts={"panel": EFFORT},
+                     ledger={"stage": "plan-check", "subject": "plan:" + str(f.plan), "files": [str(f.plan)]},
+                     subjectPlans=["code:" + str(f.plan)], spillDir=str(f.scratch("run", "spill")))
+    good, detail = ok(proc)
+    call = f.launch(proc)
+    named = call.ledger_blobs if call is not None else None
+    blobs = json.loads(Path(named).read_text(encoding="utf-8")) if named and Path(named).is_file() else {}
+    sha = subprocess.run(["git", "hash-object", str(f.plan)], cwd=str(f.root), capture_output=True, text=True).stdout.strip()
+    check("plan-check: a spec with no fold hands over the reviewed file's blob",
+          good and list(blobs.values()) == [sha], detail or (named, blobs, sha))
+
+
 def default_panels_run_through_the_fanout():
     """A spec naming no `target` prepares the fan-out's jobs file and prints the fan-out call, never a Workflow call:
     the fan-out places each seat by the ladder's selection line. the engine path `target: "native"` is retired."""
@@ -1243,7 +1260,8 @@ def launch_refused():
 
 def main():
     check("test_lens_briefs_prepare.py finds the tool it proves", (TOOLS / "lens_briefs.py").is_file())
-    for case in (mode_explore, explore_merged_seat, explore_manual_seat, mode_plan_check, owner_pick_survives_the_ledger_plan, mode_pr_review, mode_design_redteam, mode_pr_ready,
+    for case in (mode_explore, explore_merged_seat, explore_manual_seat, mode_plan_check,
+                 plan_check_with_no_fold_names_the_reviewed_files, owner_pick_survives_the_ledger_plan, mode_pr_review, mode_design_redteam, mode_pr_ready,
                  mode_session_audit, over_window_refusal, refusals_state_their_shape, sidecar_target, stale_kfm_snapshot,
                  task_text_not_backticked, task_default_checks, plan_check_default_carry,
                  base_sizes_past_a_command_line,

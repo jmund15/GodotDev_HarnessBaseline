@@ -40,6 +40,15 @@ def _force_remove(func, path, _exc):
     func(path)
 
 
+def link(at, target):
+    """A folder link as each system's own tools make it without extra rights: a junction on Windows, else a symlink."""
+    if os.name == 'nt':
+        import _winapi
+        _winapi.CreateJunction(str(target), str(at))
+    else:
+        os.symlink(target, at, target_is_directory=True)
+
+
 def age(path, days):
     stamp = time.time() - days * 86400
     path = Path(path)
@@ -194,6 +203,17 @@ class ScratchPruneTests(unittest.TestCase):
         self.assertEqual(1, len(row['gitWork']))
         self.assertIn('1 commit', row['gitWork'][0])
         self.assertIn('inner', row['gitWork'][0])
+
+    def test_repo_git_cannot_open_is_keep_git_and_never_judged_by_the_checkout_around_it(self):
+        for name, damage in (('badhead', lambda git: self.write(git / 'HEAD', 'not a ref\n')),
+                             ('norefs', lambda git: shutil.rmtree(git / 'refs'))):
+            with self.subTest(name=name):
+                self.real_repo(self.scratch / name / 'inner')
+                damage(self.scratch / name / 'inner' / '.git')
+                age(self.scratch / name, OLD)
+                row = self.rows(self.inventory())[name]
+                self.assertEqual('KEEP-GIT', row['bucket'])
+                self.assertIn('unreadable repository', row['gitWork'][0])
 
     def test_repo_with_a_modified_tracked_file_is_keep_git(self):
         self.real_repo(self.scratch / 'dirty')
@@ -647,15 +667,26 @@ class ScratchPruneTests(unittest.TestCase):
         self.assertIn('kept=1', run.stdout)
 
     def test_new_git_work_since_the_inventory_skips_the_row(self):
-        self.real_repo(self.scratch / 'work')
+        self.real_repo(Path(self.temp) / 'origin_store')
+        work = self.scratch / 'work'
+        subprocess.run(['git', 'clone', '-q', str(Path(self.temp) / 'origin_store'), str(work)], check=True,
+                       capture_output=True)
+        age(work, OLD)
         inv = self.inventory()
-        self.write(self.scratch / 'work/g.txt', 'new')
-        _git(self.scratch / 'work', 'add', '-A')
-        _git(self.scratch / 'work', 'commit', '-q', '-m', 'later')
-        age(self.scratch / 'work', OLD)
-        run = self.apply(inv, {'work': {'verdict': 'DELETE', 'reason': 'x'}})
-        self.assertTrue((self.scratch / 'work').exists())
+        self.assertEqual([], self.rows(inv)['work']['gitWork'])
+        self.write(work / 'g.txt', 'new')
+        _git(work, 'add', '-A')
+        _git(work, 'commit', '-q', '-m', 'later')
+        run = self.apply(self.stamped(inv, 'work'), {'work': {'verdict': 'DELETE', 'reason': 'x'}})
+        self.assertTrue(work.exists())
         self.assertIn('skipped=1', run.stdout)
+        self.assertIn('holds git work', run.stdout)
+
+    def stamped(self, inv, name):
+        """The inventory with the row's newest mtime set to the entry's own now, so only its git work can stop it."""
+        row = next(r for r in inv['rows'] if r['name'] == name)
+        row['newestMtime'] = self.rows(self.inventory())[name]['newestMtime']
+        return inv
 
     def test_a_code_referrer_added_since_the_inventory_skips_the_row(self):
         root = self.entry('read')
@@ -718,6 +749,49 @@ class ScratchPruneTests(unittest.TestCase):
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
         self.assertFalse(root.exists())
         self.assertEqual(1, self.worktree_count())
+
+    def test_removing_a_link_leaves_what_it_points_at(self):
+        outside = self.repo / 'lanes'
+        wt = outside / 'peer'
+        _git(self.repo, 'worktree', 'add', '-q', str(wt))
+        self.write(wt / 'unsaved.txt', 'held nowhere else')
+        link(self.scratch / 'to_lanes', outside)
+        link(self.entry('holder', {'x.txt': 'x'}) / 'inner', outside)
+        inv = self.inventory()
+        self.assertIsNone(self.rows(inv)['to_lanes']['git'], 'the worktree is not in the link')
+        run = self.apply(inv, {name: {'verdict': 'DELETE', 'reason': 'done'} for name in ('to_lanes', 'holder')})
+        self.assertEqual(0, run.returncode, run.stdout + run.stderr)
+        self.assertEqual('held nowhere else', (wt / 'unsaved.txt').read_text(encoding='utf-8'))
+        self.assertEqual(2, self.worktree_count())
+        for name in ('to_lanes', 'holder'):
+            self.assertFalse(os.path.lexists(self.scratch / name), run.stdout)
+
+    def test_a_worktree_with_an_uncommitted_edit_is_never_removed(self):
+        self.track('kept.txt', 'as committed\n')
+        _git_fixture.commit_all(self.repo, 'kept')
+        for name, inside in (('wt', '.'), ('holder', 'inner')):
+            wt = self.scratch / name / inside
+            _git(self.repo, 'worktree', 'add', '-q', str(wt))
+            self.write(wt / 'kept.txt', 'edited here only\n')
+            inv = self.inventory()
+            self.assertEqual('KEEP-WORKTREE', self.rows(inv)[name]['bucket'])
+            for verdict in ('DELETE', 'ARCHIVE'):
+                run = self.apply(inv, {name: {'verdict': verdict, 'reason': 'done'}})
+                self.assertEqual('edited here only\n', (wt / 'kept.txt').read_text(encoding='utf-8'), run.stdout)
+                self.assertIn('skipped=1', run.stdout)
+                self.assertIn('holds git work', run.stdout)
+
+    def test_a_worktree_whose_commit_no_ref_holds_is_never_removed(self):
+        wt = self.scratch / 'wt'
+        _git(self.repo, 'worktree', 'add', '-q', '--detach', str(wt))
+        self.write(wt / 'new.txt', 'x')
+        _git_fixture.commit_all(wt, 'on no branch')
+        run = self.apply(self.inventory(), {'wt': {'verdict': 'DELETE', 'reason': 'done'}})
+        self.assertTrue(wt.exists(), run.stdout)
+        self.assertIn('holds git work', run.stdout)
+        _git(wt, 'branch', 'held')
+        run = self.apply(self.inventory(), {'wt': {'verdict': 'DELETE', 'reason': 'done'}})
+        self.assertFalse(wt.exists(), run.stdout)
 
     def worktree_count(self):
         listing = subprocess.run(['git', '-C', str(self.repo), 'worktree', 'list', '--porcelain'],

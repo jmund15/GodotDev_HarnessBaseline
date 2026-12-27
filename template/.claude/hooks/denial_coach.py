@@ -45,7 +45,7 @@ GENERIC = ("if the owner's goal needs this action, get their yes for it as CLAUD
            "the owner says; otherwise drop it (CLAUDE.core.md §Shell Discipline, Processes and permissions).")
 OVERNIGHT = ("/overnight is armed, so no one can answer: follow commands/overnight.md §Step 2 "
              "to decide or park with the actual blocker and default; the classifier denial still "
-             "stands. Record the exact denied command in the Q row evidence; do not ask or bypass it.")
+             "stands. Record the exact denied command in the evidence of that D or Q row; do not ask or bypass it.")
 
 
 def _record(payload):

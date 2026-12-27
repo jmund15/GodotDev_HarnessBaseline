@@ -73,6 +73,17 @@ def require_bash():
                        "user's HOME. Set CLAUDE_CODE_GIT_BASH_PATH to Git Bash.")
 
 
+def ps_pid_alive(pid, timeout=10):
+    """True or False for an MSYS pid through Git's `ps -p`, None when ps answered nothing (it complained, or printed
+    no header line). Raises OSError or SubprocessError when ps cannot run, so a caller picks its own fallback.
+    The bench plugin, outside this repository, calls it."""
+    r = subprocess.run([tool("ps"), "-p", str(pid)], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    lines = r.stdout.splitlines()
+    if (r.returncode != 0 and r.stderr.strip()) or not lines:
+        return None
+    return any(ln.split()[:1] == [str(pid)] for ln in lines[1:])
+
+
 _CMD_META = set('"&|<>^%!\r\n')
 
 

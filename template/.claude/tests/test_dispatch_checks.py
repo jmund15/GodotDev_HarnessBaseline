@@ -395,6 +395,20 @@ def main():
         live, note = dc.live_jobs(root)
         case("live_jobs reads a started agent with no terminal line from a session dir",
              [j["agentId"] for j in live] == ["a1"] and note is None, repr((live, note)))
+        asked, real_run = [], dc.subprocess.run
+
+        def record(cmd, *_a, **kw):
+            asked.append(float(cmd[cmd.index("--wait") + 1]) if "--wait" in cmd else None)
+            return dc.subprocess.CompletedProcess(cmd, 0, "", "")
+
+        dc.subprocess.run = record
+        try:
+            for budget in (10.0, 3.0):
+                dc.band_run("sid", budget)
+        finally:
+            dc.subprocess.run = real_run
+        case("band_run bounds the band's live read inside its own budget",
+             None not in asked and 0 < asked[0] < 10.0 and asked[1] == 0, repr(asked))
         dc.five_hour_read = lambda session_id=None, budget=10.0: ({"pressure": 1.5, "resets_at": 9e9, "used": 80.0}, None)
         got = dc.native_width("sid", root)
         case("native_width joins the window read and the live count into the room",

@@ -203,9 +203,6 @@ $godotLog = if ($runRoot) { Join-Path $runDir 'godot_test.log' } else { Join-Pat
 if (-not $PSBoundParameters.ContainsKey('TimeoutMs')) {
     $TimeoutMs = Get-SuiteDefaultCeilingMs -Repo $repo
 }
-if (-not $PSBoundParameters.ContainsKey('TimeoutMs') -and -not $HeldCheckout -and -not $ReapReport -and -not (Get-RecompileDecision -Repo $repo).Skip) {
-    $TimeoutMs += $script:SuiteColdRecompileExtraMs
-}
 if (-not $ReapReport) { Write-Output "CAP_MS=$TimeoutMs" }
 
 # --- Activity registry (machine-global, advisory) -----------------------------------------
@@ -493,9 +490,9 @@ function Get-DrainWaitSet {
     })
 }
 
-# The settle lets the OS release a salted named pipe before the next run binds it. A unique-pipe run (-ResultsRoot:
-# its suffix carries the run tag) binds a name no sibling holds, so its first attempt needs none; its retry rebinds its
-# own pipe right after the failed attempt, and a shared-pipe run shares one name per checkout, so both still settle.
+# The settle lets the OS release a salted named pipe before the next run binds it. Every run's suffix carries its own
+# tag, so its first attempt binds a name nothing holds and needs none; its retry rebinds that name right after the failed
+# attempt, and a caller on a shared name (-UniquePipe $false) follows another run on it, so both settle.
 function Get-PipeSettleMs {
     param([bool] $UniquePipe, [int] $Attempt)
     if ($UniquePipe -and $Attempt -le 1) { 0 } else { 2500 }
@@ -597,8 +594,15 @@ try {
             --require-import --timeout 360 --wait 360 @editorOk 2>&1
         $importCode = $LASTEXITCODE
         $env:GODOT_BIN = $callerEngine
-        # A failed build goes on to `dotnet test`, which names each compile error.
-        if ($importCode -ne 0 -and "$import" -notlike 'IMPORT=BUILD_FAILED*') {
+        # A failed build is a red run: its log names each compile error, and a test run would only build it again.
+        if ("$import" -like 'IMPORT=BUILD_FAILED*') {
+            $buildLog = Join-Path $logDir 'import.log'
+            Get-Content -LiteralPath $buildLog | Where-Object { $_ -match 'error [A-Z]+\d+' } | ForEach-Object { $_.Trim() } |
+                Select-Object -Unique -First 20 | ForEach-Object { Write-Output $_ }
+            Write-Output "STATUS=BUILD_FAILED  label=$Label  log=$buildLog"
+            exit 1
+        }
+        if ($importCode -ne 0) {
             Write-Output "STATUS=IMPORT_FAILED  label=$Label  $import  log=$(Join-Path $logDir 'import.log')"
             exit 126
         }
@@ -606,7 +610,6 @@ try {
     }
 
     $run = Resolve-RunRecompile -Repo $repo -Held:$HeldCheckout.IsPresent -HeldRecompiled:$skipRecompile -Force:$ForceRecompile.IsPresent -RecompilePass:$RecompilePass.IsPresent
-    $recompileDecision = $run.Decision
     $skipRecompile = $run.Skip
     Write-Output $run.Line
 
@@ -614,7 +617,9 @@ try {
     #     to the pipe name so worktrees stop sharing one pipe) + ensure the --log-file
     #     target dir exists before Godot spawns (Godot does not create missing dirs). ----
     $iso = if ($ResultsRoot) { Get-TestIsolation -Repo $repo -Tag (Get-RunTag -Label $Label) } else { Get-TestIsolation -Repo $repo }
-    $env:GDUNIT4_PIPE_SUFFIX = $iso.PipeSuffix
+    # A standalone run keeps the checkout's user dir but takes a pipe name of its own, as a -ResultsRoot run does, so no
+    # earlier run's pipe has to close first and its first attempt needs no settle.
+    $env:GDUNIT4_PIPE_SUFFIX = if ($ResultsRoot) { $iso.PipeSuffix } else { (Get-TestIsolation -Repo $repo -Tag (Get-RunTag -Label "$Label|$PID|$($runStartedAt.Ticks)")).PipeSuffix }
     $env:GDUNIT4_SKIP_RECOMPILE = if ($skipRecompile) { '1' } else { $null }
     New-Item -ItemType Directory -Force -Path $iso.AppData | Out-Null
     Add-DataCheckout -DataDir $iso.AppData -Repo $repo
@@ -645,7 +650,7 @@ try {
             Write-PhaseMs -Name 'settle' -Ms $settleMs
         }
         if (-not $NoGodotRuntime -and -not $HeldCheckout) {
-            Wait-PipeDrained -Repo $repo -SettleMs (Get-PipeSettleMs -UniquePipe ([bool]$ResultsRoot) -Attempt $attempt) -Map $script:ReapMap
+            Wait-PipeDrained -Repo $repo -SettleMs (Get-PipeSettleMs -UniquePipe $true -Attempt $attempt) -Map $script:ReapMap
         }
         Remove-Item -LiteralPath $passTrx -Force -ErrorAction SilentlyContinue
 
@@ -726,7 +731,6 @@ try {
         }
 
         if ($skipRecompile) { Assert-RecompileSkipped -Trx $passTrx -Label $Label }
-        Save-RecompilePassStamp -Repo $repo -Decision $recompileDecision -SkipRecompile:$skipRecompile -SilentSkip:$skip -Trx $passTrx
 
         # Surface the GdUnit4 result line(s) + any persisting silent-skip / abort signature.
         $summary = Select-String -Path $log -Pattern 'Passed!|Failed!|Passed:\s*\d+|Total:\s*\d+|Aborted' -ErrorAction SilentlyContinue |

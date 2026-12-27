@@ -44,6 +44,7 @@ import model_registry  # noqa: E402
 import provider_capacity  # noqa: E402
 import reap  # noqa: E402
 import text_only_shim  # noqa: E402
+import tool_profiles  # noqa: E402
 
 ROOT = HERE.parents[1]
 needs_bench = unittest.skipUnless(adaptation.plugin_roots(ROOT / ".claude").get("bench", ROOT / "absent").is_dir(),
@@ -1130,6 +1131,156 @@ class Google(Planted):
         self.assertEqual((code, Child.started), (10, []), err)
 
 
+class Sealed(Planted):
+    """A sealed kind is handed only what its caller gives it; every other kind ignores the caller's four inputs."""
+
+    google = Google.google
+    INPUTS = ("SC_SETTINGS_JSON", "SC_SETTING_SOURCES", "SC_STANDING_TEXT", "SC_TOOL_FRAME")
+
+    def inputs(self):
+        standing = self.dir / "standing.md"
+        standing.write_text("planted standing", encoding="utf-8")
+        context = self.dir / "context.md"
+        context.write_text("planted context", encoding="utf-8")
+        return dict(zip(self.INPUTS, ('{"autoMemoryDirectory": "planted-memory"}', "project", str(standing),
+                                      "planted-frame"))), context
+
+    def kinds(self, sealed):
+        rows = tool_profiles.load_table()["kinds"]
+        return [name for name, row in rows.items() if "launcher" in row["routes"] and bool(row.get("sealed")) == sealed]
+
+    def fresh_record(self):
+        for suffix in ("", ".stream", ".pid", ".exit", ".out", ".err", ".journal.jsonl", ".claims.json"):
+            Path(str(self.record) + suffix).unlink(missing_ok=True)
+        (self.home / ".claude" / "sidecar_ledger.jsonl").unlink(missing_ok=True)  # or the re-pay check refuses
+
+    def started(self, kind, env, context):
+        """The one child of a launch in a folder whose checkout registers no hook."""
+        self.fresh_record()
+        flags = ["-d", str(self.dir), "-C", str(context)]
+        flags += ["-D", "full", "-t", "Read"] if kind == "arm" else []
+        flags += ["-t", NO_MCP] if kind == "author" else []
+        flags += ["-S", str(context)] if kind == "reviewer" else []
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            model = job_call.default_model(BASE)
+        code, _, err = self.run_main([BASE, "-m", model, "-Y", "owner,judged", "-G", kind, "-l", "job", "-f",
+                                      str(self.brief), "-R", str(self.record), *flags], env=env)
+        self.assertEqual((code, len(Child.started)), (0, 1), err)
+        return Child.started[0]
+
+    @needs_bench
+    def test_a_sealed_kind_is_handed_only_the_callers_text_and_settings(self):
+        with self.subTest(row="the three sealed rows"):
+            self.assertEqual({"arm", "bench-score", "bench-review"} - set(self.kinds(True)), set())
+        for kind in ("arm", "bench-score", "bench-review"):
+            self.plant()
+            self.env["BASH_DEFAULT_TIMEOUT_MS"] = "270000"  # a launch from inside a job inherits the runner's own
+            env, context = self.inputs()
+            child = self.started(kind, env, context)
+            argv = child.argv
+            settings = argv[argv.index("--settings") + 1] if "--settings" in argv else "{}"
+            sources = argv[argv.index("--setting-sources") + 1] if "--setting-sources" in argv else None
+            with self.subTest(kind=kind, row="amendment line"):
+                self.assertEqual(child.brief, "Do the planted work.\n")
+            with self.subTest(kind=kind, row="amendment and pre_bash hooks"):
+                self.assertEqual([h for h in ("amend_delivery.py", "pre_bash.py") if h in settings], [])
+            with self.subTest(kind=kind, row="BASH_DEFAULT_TIMEOUT_MS"):
+                self.assertNotIn("BASH_DEFAULT_TIMEOUT_MS", child.env)
+            with self.subTest(kind=kind, row="SC_SETTINGS_JSON"):
+                self.assertEqual(json.loads(settings).get("autoMemoryDirectory"), "planted-memory")
+            with self.subTest(kind=kind, row="SC_SETTING_SOURCES"):
+                self.assertEqual((sources, child.env.get("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD")),
+                                 ("project", "1"))
+            with self.subTest(kind=kind, row="SC_STANDING_TEXT"):
+                self.assertEqual(child.appended, "planted standing\nplanted context")
+            with self.subTest(kind=kind, row="SC_TOOL_FRAME"):
+                self.assertEqual(json.loads(self.record.read_text(encoding="utf-8")).get("toolFrame"), "planted-frame")
+        with self.subTest(row="CLAUDE chain of an agy child"):
+            self.plant()
+            env, context = self.inputs()
+            code, _, err = self.google("-C", str(context), "-D", "full", "-t", "Read", kind="arm", env=env)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(Child.started[0].brief, agy_seat.stdin_text(
+                str(self.dir), "planted standing\nplanted context", [], "", "Do the planted work."))
+
+    @needs_bench
+    def test_every_other_kinds_launch_is_unchanged(self):
+        for kind in self.kinds(False):
+            with self.subTest(kind):
+                self.plant()
+                env, context = self.inputs()
+                self.assertEqual(self.whole(kind, {}, context), self.whole(kind, env, context))
+
+    def whole(self, kind, env, context):
+        child = self.started(kind, env, context)
+        argv = list(child.argv)
+        argv[argv.index("--append-system-prompt-file") + 1] = "<appended>"
+        per_launch = ("SIDECAR_LAUNCH_ID", "SIDECAR_SEAT_LAUNCH_ID", "HARNESS_SLOT_WAIT_TAG", "REAP_JOB_ID",
+                      *self.INPUTS)
+        call = (child.brief, argv, child.appended, {k: v for k, v in child.env.items() if k not in per_launch},
+                str(child.cwd), sorted(json.loads(self.record.read_text(encoding="utf-8"))))
+        return re.sub(r"job-[A-Za-z0-9_]{8}", "job-<tmp>", json.dumps(call, sort_keys=True))
+
+    @needs_bench
+    def test_a_sealed_kind_with_no_callers_input_keeps_the_harness_text(self):
+        """A caller that passes an arm only `-C` files needs the harness's text around them."""
+        _, context = self.inputs()
+        child = self.started("arm", {}, context)
+        self.assertTrue(child.appended.startswith(job_call.UNATTENDED.read_text(encoding="utf-8")))
+        self.assertNotIn("--setting-sources", child.argv)
+        self.assertNotIn("toolFrame", json.loads(self.record.read_text(encoding="utf-8")))
+
+    @needs_bench
+    def test_a_sealed_launch_with_an_unreadable_input_starts_nothing(self):
+        for name, value in (("SC_STANDING_TEXT", "absent.md"), ("SC_SETTINGS_JSON", "{not json"),
+                            ("SC_SETTINGS_JSON", "[1]")):
+            with self.subTest(name=name, value=value):
+                self.plant()
+                code, _, err = self.launch(BASE, "-D", "full", "-t", "Read", kind="arm", env={name: value})
+                self.assertEqual((code, Child.started), (2, []), err)
+
+    def test_check_deep_starts_without_a_kind(self):
+        for name, run in (("claude", lambda: self.run_main([BASE, "--check", "--deep"])),
+                          ("agy", lambda: self.google_check("--check", "--deep")),
+                          ("claude, no --deep", lambda: self.run_main([BASE, "--check"])),
+                          ("agy, no --deep", lambda: self.google_check("--check"))):
+            with self.subTest(name):
+                self.plant()
+                code, out, err = run()
+                # the antigravity seat serves no --deep turn: it says so (exit 2) and starts nothing
+                self.assertEqual(code, 2 if name == "agy" else 0, out + err)
+
+    def google_check(self, *flags):
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            row = model_registry.resolve("helium")
+        answer = subprocess.CompletedProcess([], 0, stdout=(row.get("upstreamId") or row["id"]).encode())
+        with mock.patch.object(agy_seat.subprocess, "run", return_value=answer):
+            return self.run_main([GOOGLE, *flags, "-m", "helium"], script=[(agy_stream("base.jsonl"), 0)],
+                                 env={"AGY_BIN": sys.executable})
+
+    @needs_bench
+    def test_a_sealed_agy_child_gets_no_chain_its_root_lacks(self):
+        env, context = self.inputs()
+        own = self.dir / "root"
+        own.mkdir()
+        (own / "CLAUDE.md").write_bytes(b"planted root chain\n")
+        for name, root, want in (("a root without one", self.dir, []),
+                                 ("a root with one", own, ["planted root chain\n"])):
+            with self.subTest(name):
+                self.fresh_record()
+                code, _, err = self.google("-C", str(context), "-D", "full", "-t", "Read", "-d", str(root), kind="arm",
+                                           env=dict(env))
+                self.assertEqual(code, 0, err)
+                self.assertEqual(Child.started[0].brief, agy_seat.stdin_text(
+                    str(root), "planted standing\nplanted context", want, "", "Do the planted work."))
+        with self.subTest("an unsealed kind keeps the harness's own, whatever the caller plants"):
+            self.fresh_record()
+            code, _, err = self.google(env=dict(env))  # a scout, in the root without a chain
+            self.assertEqual(code, 0, err)
+            self.assertIn((agy_seat.HARNESS / "CLAUDE.md").read_bytes().decode("utf-8"), Child.started[0].brief)
+            self.assertNotIn("planted standing", Child.started[0].brief)
+
+
 class Reads(Planted):
     """The small readers a launch is built from."""
 
@@ -1184,7 +1335,7 @@ class Prompted(Planted):
 
     def prompt(self, record="spill/j.record.json", label="job", kind="author"):
         job = SimpleNamespace(prompt_file="brief.md", argv_prompt="", record=record, label=label,
-                              profile={}, resume="", kind=kind)
+                              profile={}, resume="", kind=kind, sealed=False)
         here = os.getcwd()
         os.chdir(self.dir)
         try:

@@ -38,20 +38,21 @@ $script:SuiteTag = [regex]::new('\bTestSuite(?:Attribute)?\b', 'Compiled')
 # Every test class under Tests/ as { fqn; tagged }: a class carrying [TestSuite] or [RequiresRenderer], its namespace from the
 # file's first `namespace` declaration (file-scoped or block). Comments and string literals are blanked first, so an
 # attribute named there counts for nothing.
+# -TaggedOnly parses only the files that name the renderer tag, a few out of thousands, and returns the tagged classes.
 function Get-TestClassCatalog {
-    param([Parameter(Mandatory)] [string] $Repo)
+    param([Parameter(Mandatory)] [string] $Repo, [switch] $TaggedOnly)
     $dir = Join-Path $Repo 'Tests'
     $byFqn = [ordered]@{}
     if (-not (Test-Path -LiteralPath $dir)) { return @() }
     foreach ($path in [System.IO.Directory]::EnumerateFiles($dir, '*.cs', [System.IO.SearchOption]::AllDirectories)) {
         $text = [System.IO.File]::ReadAllText($path)
-        if (-not $text.Contains('TestSuite') -and -not $text.Contains('RequiresRenderer')) { continue }
+        if (-not $text.Contains('RequiresRenderer') -and ($TaggedOnly -or -not $text.Contains('TestSuite'))) { continue }
         $clean = Remove-CSharpLiterals -Text $text
         $ns = $script:CsNamespace.Match($clean)
         foreach ($m in $script:CsClass.Matches($clean)) {
             $attrs = $m.Groups[1].Value
             $tagged = $script:RenderTag.IsMatch($attrs)
-            if (-not $tagged -and -not $script:SuiteTag.IsMatch($attrs)) { continue }
+            if (-not $tagged -and ($TaggedOnly -or -not $script:SuiteTag.IsMatch($attrs))) { continue }
             $fqn = $(if ($ns.Success) { $ns.Groups[1].Value + '.' } else { '' }) + $m.Groups[2].Value
             $byFqn[$fqn] = [bool] ($tagged -or ($byFqn.Contains($fqn) -and $byFqn[$fqn]))
         }
@@ -61,7 +62,7 @@ function Get-TestClassCatalog {
 
 function Get-RendererTaggedClasses {
     param([Parameter(Mandatory)] [string] $Repo)
-    @(Get-TestClassCatalog -Repo $Repo | Where-Object { $_.tagged } | ForEach-Object { $_.fqn } | Sort-Object)
+    @(Get-TestClassCatalog -Repo $Repo -TaggedOnly | ForEach-Object { $_.fqn } | Sort-Object)
 }
 
 # The `&FullyQualifiedName!~<fqn>.` clauses that keep tagged classes out of a headless unit (the trailing dot pins the class).
@@ -180,7 +181,9 @@ function Resolve-RunMode {
     $mode, $skipped = 'headless', [string[]]@()
     if ($Windowed -or $Declared -eq 'windowed') { $mode = 'windowed' }
     elseif (-not $Declared) {
-        $selected = Get-FilterSelectedClasses -Filter $Filter -Catalog (Get-TestClassCatalog -Repo $Repo)
+        # A filter that selects no tagged class is headless whatever else it selects, so only one that does reads them all.
+        $selected = Get-FilterSelectedClasses -Filter $Filter -Catalog (Get-TestClassCatalog -Repo $Repo -TaggedOnly)
+        if ($selected) { $selected = Get-FilterSelectedClasses -Filter $Filter -Catalog (Get-TestClassCatalog -Repo $Repo) }
         if ($null -ne $selected) {
             $tagged = @($selected | Where-Object { $_.tagged })
             if ($selected.Count -gt 0 -and $tagged.Count -eq $selected.Count) { $mode = 'windowed' }

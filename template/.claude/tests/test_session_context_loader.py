@@ -195,6 +195,16 @@ def main():
         cloud_patches = dict(patches, is_cloud=lambda: True)
         cloud_out = run_main(main_root, cloud_patches, source="compact")
         check("cloud session gets the memory index", "MEMORY-MARKER" in cloud_out)
+        for who, sidecar in (("session", False), ("delegate", True)):
+            bare = run_main(main_root, patches, source="startup", sidecar=sidecar)
+            check("a local %s in a checkout that pins no memory folder gets the index once" % who,
+                  bare.count("MEMORY-MARKER") == 1, bare[-300:])
+        local_settings = main_root / ".claude" / "settings.local.json"
+        local_settings.write_text('{"autoMemoryDirectory": "C:/any/.claude/auto-memory"}', encoding="utf-8")
+        for who, sidecar in (("session", False), ("delegate", True)):
+            check("a local %s whose checkout pins its folder does not get it twice" % who,
+                  "MEMORY-MARKER" not in run_main(main_root, patches, source="startup", sidecar=sidecar))
+        local_settings.unlink()
         (main_root / ".claude" / "auto-memory" / "MEMORY.md").write_text(
             "# Memory Index\n" + "".join("- MEMORY-ROW-%04d %s\n" % (i, "y" * 60) for i in range(300)),
             encoding="utf-8")

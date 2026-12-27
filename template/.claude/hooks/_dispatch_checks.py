@@ -240,9 +240,11 @@ def session_dir(transcript, session_id=None):
 
 def band_run(session_id=None, budget=10.0):
     """(CompletedProcess, None) of `budget_posture.py --band --pressure --five-hour --used`, or (None, why) when
-    it timed out or could not start. `session_id` makes it read this session's capture, not all of TEMP."""
+    it timed out or could not start. `session_id` makes it read this session's capture, not all of TEMP. The
+    live read of a blocking capture gets what `budget` leaves after 6 s for the process, 4 s at most."""
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budget_posture.py")
-    cmd = [sys.executable, script, "--band", "--pressure", "--five-hour", "--used"]
+    cmd = [sys.executable, script, "--band", "--pressure", "--five-hour", "--used",
+           "--wait", "%.1f" % max(0.0, min(4.0, budget - 6.0))]
     if session_id:
         cmd += ["--session", str(session_id)]
     try:
@@ -251,9 +253,10 @@ def band_run(session_id=None, budget=10.0):
         return None, "%s: %s" % (type(exc).__name__, str(exc)[:200])
 
 
-def five_hour_fields(fields, used_field=()):
-    """{"pressure", "resets_at", "used"} from the band read's 5h fields, or {} when they are absent or empty.
-    `used` is the capture's 5h used percent from 0 to 100, None when the read did not carry it."""
+def five_hour_fields(fields, used_field=(), note_field=()):
+    """{"pressure", "resets_at", "used", "unconfirmed"} from the band read's 5h fields, or {} when they are absent or empty.
+    `used` is the 5h used percent from 0 to 100, None when the read did not carry it. `unconfirmed` says when the
+    figures were captured if no live read confirmed them, else None."""
     try:
         window = {"pressure": float(fields[0]), "resets_at": float(fields[1])}
     except (IndexError, ValueError):
@@ -262,6 +265,7 @@ def five_hour_fields(fields, used_field=()):
         window["used"] = float(used_field[0])
     except (IndexError, ValueError):
         window["used"] = None
+    window["unconfirmed"] = note_field[0] if note_field else None
     return window
 
 
@@ -271,7 +275,7 @@ def five_hour_read(session_id=None, budget=10.0):
     if out is None:
         return {}, err
     parts = out.stdout.strip("\r\n").split("\t")
-    window = five_hour_fields(parts[2:4], parts[4:5])
+    window = five_hour_fields(parts[2:4], parts[4:5], parts[5:6])
     return window, None if window else "the band read carried no 5h window"
 
 

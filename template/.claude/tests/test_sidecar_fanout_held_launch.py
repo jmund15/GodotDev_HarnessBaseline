@@ -27,9 +27,11 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import job_runner
 import review_panel
 import sidecar_fanout as sf
 
@@ -47,6 +49,7 @@ DATA = {
 }
 NOW = time.time()
 FIT, FLOOR = 'anthropic', 'anthropic-secondary'
+SID = '00000000-0000-4000-8000-00000000d21f'
 
 
 def reading(plan, used, resets_in=3 * 3600, long_used=None, long_left=None, floor=None):
@@ -193,6 +196,73 @@ class LaunchCancelled(unittest.TestCase):
                 sf.run_jobs([('fb', argv, str(out / 'fb.out.json'))], 1, out, waves=Waiting())
             time.sleep(2.5)  # the unfixed worker would wake at its own reset and fire here
         self.assertFalse(marker.exists(), "an interrupted driver must not fire its held launch")
+
+
+class TheRowSaysWhatTheDriverWillStillDo(unittest.TestCase):
+    """The real driver writes it and the real reader reads it, at each point a job is between two launches."""
+
+    def test_a_job_held_twice_for_a_reset_stays_live_until_the_driver_is_done_with_it(self):
+        out = Path(tempfile.mkdtemp(prefix='row_', dir=TMP))
+        record = out / 'a.record.json'
+        argv = [sys.executable, 'launcher.sh', '-l', 'a', '-f', str(PROMPT), '-R', str(record), '-P', str(out / 'a.stream')]
+        seen, launches = [], []
+
+        def look(point):
+            doc = sf.job_state.load_inventory(str(next(out.glob('fanout-*.inventory.json'))))
+            row = doc['jobs'][0]
+            job = sf.job_state.inventory_jobs(str(next(out.glob('fanout-*.inventory.json'))), doc)[0]
+            seen.append((point, job.state, bool(row.get('hold')), bool(row.get('final'))))
+
+        class Held:
+            """A plan that is closed once before the job starts and once after each usage limit."""
+            def __init__(self):
+                self.closed = 1
+
+            def round(self):
+                pass
+
+            def decide(self, _label):
+                if self.closed:
+                    self.closed -= 1
+                    return sf.Verdict('wait', until=time.time() + 0.01)
+                if seen or launches:
+                    look('held')
+                return sf.LAUNCH
+
+            def plan_of(self, _label):
+                return 'plan-one'
+
+            def row_of(self, _label):
+                return None
+
+            def ended(self, _label, _result):
+                look('ended')
+
+            def requeue(self, _label):
+                self.closed = 1
+
+        def call(a, **_kw):
+            path = a[a.index('-R') + 1]
+            code = 10 if len(launches) < 2 else 0
+            launches.append(path)
+            job = SimpleNamespace(record=path, label='a', launch_id='L', parent_session=SID, detach=False,
+                                  claimed=True)
+            job_runner.Files(job).journal('ended', code=code, ran=True)
+            return code
+
+        with patch.dict(os.environ, {'HARNESS_HOOK_STATE_DIR': str(out / 'state'), 'CLAUDE_CODE_SESSION_ID': SID}), \
+                patch.object(sf.subprocess, 'call', side_effect=call), \
+                patch.object(sf, 'freeze_fingerprint', return_value=None), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            sf.run_jobs([('a', argv, str(out / 'a.out.json'))], 1, out, waves=Held())
+            doc = sf.job_state.load_inventory(str(next(out.glob('fanout-*.inventory.json'))))
+        self.assertEqual(len(launches), 3)
+        row = doc['jobs'][0]
+        self.assertEqual((row.get('final'), row.get('hold')), (True, None))
+        held = [(state, hold, final) for point, state, hold, final in seen if point == 'held']
+        self.assertEqual(held[-2:], [('waiting', True, False)] * 2, "while the reset is waited for")
+        self.assertEqual({(state, final) for point, state, _, final in seen if point == 'ended'}, {('running', False)},
+                         "between a job's end and the driver's next word on it")
 
 
 class HoldReported(unittest.TestCase):

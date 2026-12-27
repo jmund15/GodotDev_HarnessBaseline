@@ -19,8 +19,7 @@
   The gate submits the same units (IntegrationBatches.ps1) to the same pool.
 
 .HELD RUN
-  Under the checkout lock: build, import, then the recompile pass unless the checkout's stamp says
-  it is current (one child alone: the only unit, else a Sanity unit), then the pool, then one retry
+  Under the checkout lock: build, import (the run's only editor pass), then the pool, then one retry
   pool. The tree is compared with the run's digest after each pool; a change saves no green.
   Without a `*.pin.ps1` beside the scripts no gdUnit4 build can skip the recompile, so each unit
   runs alone as an ordinary lock-taking child.
@@ -52,7 +51,7 @@
   LOCKWAIT_TOTAL_MS=<ms>     (checkout-lock + runtime-slot wait this invocation)
   COMPLETENESS=OK|SHORTFALL|SILENT_SKIP|INCOMPLETE|TARGETED   (emitted on every exit path)
   STATUS=DONE|FAIL|HANG|LOCKED  exit codes: 0|1|124|5 (3 = shortfall)
-  STATUS=FAIL reason=build|import|tree-changed|sanity-red|no-recompile-evidence|held-refused|editor-appeared
+  STATUS=FAIL reason=build|import|tree-changed|held-refused|editor-appeared
                                (a held run that stopped; editor-appeared exits 126)
   STATUS=BLOCKED               (exit 4: no segment matched, or the target's gdUnit4 pin cannot skip the recompile)
   STATUS=WRONG_ENGINE|NO_RUNSETTINGS|MIXED_RENDER_FILTER  (exit 126)
@@ -269,9 +268,9 @@ function Stop-HeldRun {
 # One held pool, its result in $script:HeldPool; then Assert-HeldPool checks what every pool owes: no editor, every
 # child admitted, and an unchanged tree.
 function Invoke-Held {
-    param([object[]] $Units, [switch] $RecompilePass)
+    param([object[]] $Units)
     $editor = { -not $IgnoreEditor -and @(Get-LiveEditor -Checkout $repo).Count -gt 0 }
-    $script:HeldPool = Invoke-HeldPool -Units $Units -ResultsRoot $runsRoot -EditorAppeared $editor -RecompilePass:$RecompilePass -Verbosity $Verbosity
+    $script:HeldPool = Invoke-HeldPool -Units $Units -ResultsRoot $runsRoot -EditorAppeared $editor -Verbosity $Verbosity
 }
 function Assert-HeldPool {
     if ($script:HeldPool.EditorAppeared) { Stop-HeldRun -Reason 'editor-appeared' -Code 126 }
@@ -373,29 +372,8 @@ try {
     if ($held) {
         $first = @()
         $pending = @(@(if ($logicUnit) { $logicUnit }) + $intUnits)
-        $decision = Get-RecompileDecision -Repo $repo
-        if ($decision.Skip) { Set-CheckoutStamp -Repo $repo -Name recompiled }
-        elseif ($pending.Count -gt 0) {
-            # The recompile pass runs alone. A Logic unit never is the pass when others follow: it may start no Godot
-            # runner.
-            $pass = if ($pending.Count -eq 1) { $pending[0] } else {
-                @{ label = 'Sanity'; filter = "FullyQualifiedName~Tests.Sanity$(Format-RenderExclusions -Classes $allRenderClasses)"; timeoutMs = $ceilingMs; expectSec = 0; windowed = $false }
-            }
-            Invoke-Held -Units @($pass) -RecompilePass
-            Assert-HeldPool
-            $r = @($script:HeldPool.Results)[0]
-            $evidence = Test-RecompileEvidence ([pscustomobject]@{ silentSkip = $r.status -eq 'SILENT_SKIP'; passed = $r.passed; failed = $r.failed })
-            # A sole unit's red is its own result; a Sanity's red ends the run.
-            if (-not $evidence -or ($pending.Count -gt 1 -and $r.status -ne 'GREEN')) {
-                Write-Output "UNIT label=$($r.label) status=$($r.status) passed=$($r.passed) failed=$($r.failed)"
-                Write-PassThrough $r $logicPattern
-                $code = Get-UnitExit $r
-                if ($code -in 5, 124) { Stop-HeldRun -Reason "recompile-pass-$($r.status)" -Code $code }
-                Stop-HeldRun -Reason $(if ($evidence) { 'sanity-red' } else { 'no-recompile-evidence' })
-            }
-            Set-CheckoutStamp -Repo $repo -Name recompiled
-            if ($pending.Count -eq 1) { $first = @($r); $pending = @() }
-        }
+        # The import above refreshed the caches GdUnit4's editor pass would, so no unit runs that pass.
+        Set-CheckoutStamp -Repo $repo -Name recompiled
         if ($pending.Count -gt 0) {
             Invoke-Held -Units $pending
             Assert-HeldPool

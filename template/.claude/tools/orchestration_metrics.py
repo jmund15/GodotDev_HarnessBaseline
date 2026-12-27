@@ -31,12 +31,15 @@ no Claude Code session id, so only explicit `--sidecar-all` reports it and that 
 never archives. Dedup reuses the run ledger via the synthetic run id
 `sidecar-<timestamp>-<label>`.
 
+A row of a job with a tool profile holds that profile's `kind`, read from the launch's own record (`_kind_of`);
+a row from a job without one has no `kind` key.
+
 Each review seat row joins the review ledger before it archives (`attach_review_ledger`): it gains
 `author_model`, `domain` (`triage.domain_keys`), `review_stage` and `ledger_join`
 (`joined`, `absent` or `unreadable`), and the report prints one line with the three counts.
 
 `--archive` appends the session's dispatches. A completed job nobody rated is `clean` (accepted, no remark);
-one that did not complete is `unrated`. Re-appending an already-archived run is a no-op (duplicates would
+one that did not complete is `unrated`. `outcome_basis` tells a `rated` row from an `unmarked` one. Re-appending an already-archived run is a no-op (duplicates would
 silently skew the archive summary), and an unresolved '?' pin is refused rather than persisted -- such a record
 cannot feed Effort Calibration. Reports (`metrics_report.py`) import this module and never append.
 
@@ -72,6 +75,7 @@ import adaptation  # noqa: E402
 import model_registry  # noqa: E402
 import model_tier_readout  # noqa: E402
 import spend_ledger  # noqa: E402
+import tool_profiles  # noqa: E402
 import transcript_usage  # noqa: E402
 import job_state  # noqa: E402
 import cli_usage  # noqa: E402
@@ -179,7 +183,8 @@ ARCHIVE_LOCK_TIMEOUT_SECONDS = 10.0
 OUTCOMES = ('clean', 'defects', 'rework', 'discarded')
 SHAPES = ('right', 'over', 'under')
 EFFORT_FITS = ('under', 'over')  # read from older rows and verdict entries; no flag writes it
-RATING_FIELDS = ('outcome', 'note', 'mandates', 'shape', 'shape_profile', 'shape_model', 'shape_rated_at',
+# `outcome_basis`: `rated` (a rating wrote the outcome) or `unmarked` (nobody did); absent on older rows.
+RATING_FIELDS = ('outcome', 'outcome_basis', 'note', 'mandates', 'shape', 'shape_profile', 'shape_model', 'shape_rated_at',
                  'effort_fit', 'effort_fit_note')
 LEGACY_VERDICTS = {'right-sized': 'clean', 'overshoot': 'clean',
                    'undershoot': 'rework', 'wasted': 'discarded',
@@ -482,11 +487,11 @@ def latest_shape_rating(profile, model, data=None):
         except (model_registry.RegistryError, TypeError):
             return bare_model(token) if isinstance(token, str) else None
 
-    wanted = identity(model)
+    wanted, profile = identity(model), tool_profiles.current_kind(profile)
     candidates = []
     for row in _archive_records():
         if (not isinstance(row, dict) or row.get('shape') not in SHAPES
-                or row.get('shape_profile') != profile or identity(row.get('shape_model')) != wanted):
+                or tool_profiles.current_kind(row.get('shape_profile')) != profile or identity(row.get('shape_model')) != wanted):
             continue
         try:
             stamp = datetime.fromisoformat(row['shape_rated_at'].replace('Z', '+00:00')).timestamp()
@@ -641,10 +646,9 @@ def load_review_ledger():
     return None if problem and path.exists() else rows
 
 
-def _sidecar_shape(row):
+def _sidecar_kind(row):
     record = _read_json_object(row.get('record_path'), None, 'sidecar-record') if row.get('record_path') else None
-    profile = (record or {}).get('toolProfile')
-    return profile.get('shape') if isinstance(profile, dict) else None
+    return tool_profiles.record_kind((record or {}).get('toolProfile'))
 
 
 def _ledger_run(row_id, seat):
@@ -660,7 +664,7 @@ def _review_seats(rows):
     for r in rows:
         label = str(r.get('label') or '')
         if r.get('source') == 'sidecar':
-            if _sidecar_shape(r) == 'review':
+            if _sidecar_kind(r) == 'reviewer':
                 seats.append((r, 'sidecar', label))
         elif _is_review_seat(r) and label.startswith('review:'):
             seats.append((r, 'workflow', label[len('review:'):]))
@@ -872,10 +876,17 @@ def progress_agents(run):
             if e.get('agentId') or e.get('state') not in ('error', 'failed') or e.get('label') not in started]
 
 
+def _kind_of(source):
+    """{'kind': ...} from what a launch itself recorded (a `TOOL-PROFILES` entry, a record's or ledger row's
+    `toolProfile`, an index line), else {}. No kind is derived from a label, an agent type or a workflow name."""
+    kind = tool_profiles.record_kind(source)
+    return {'kind': kind} if kind else {}
+
+
 def _agent_base(rid, run, e, efforts, pins=None):
     """The identity fields every per-agent row shares: rating candidates and archived rows group on
-    these, so both are built here. The launch's own facts ride on the row where the PINS line carried
-    them (`tier`, `pick`, `spec`); one it did not record stays absent, which is not the same as a value."""
+    these, so both are built here. The launch's own facts ride on the row where the run's log carried
+    them (`tier`, `pick`, `spec`, `kind`); one it did not record stays absent, which is not the same as a value."""
     label = e.get('label') or '(unlabeled)'
     model = bare_model(e.get('model'))
     base = dict(run=rid, workflow=run.get('workflowName') or '?', label=label,
@@ -886,7 +897,7 @@ def _agent_base(rid, run, e, efforts, pins=None):
     elif isinstance(args, dict) and isinstance(args.get('measurement'), str) and args['measurement']:
         base['measurement'] = True
     recorded = (pins or {}).get(label) or {}
-    for key in ('tier', 'pick', 'spec'):
+    for key in ('tier', 'pick', 'spec', 'kind'):
         if recorded.get(key):
             base[key] = recorded[key]
     base.update(_effort_fields(recorded))
@@ -956,10 +967,11 @@ def _priced_row(session_dir, row):
     return _ensure_effort_evidence(dict(row, **priced) if same else dict(row))
 
 
-def unmarked_outcome(row):
-    """What a row nobody rated reads as: `clean` (accepted, no remark) for a job that completed, else `unrated`
+def accept_unmarked(row):
+    """Give a row nobody rated its outcome: `clean` (accepted, no remark) for a job that completed, else `unrated`
     (unknown: it produced nothing to accept)."""
-    return 'clean' if _run_status(row.get('state')) == 'completed' else 'unrated'
+    row['outcome'] = 'clean' if _run_status(row.get('state')) == 'completed' else 'unrated'
+    row['outcome_basis'] = 'unmarked'
 
 
 def _stamp(rows):
@@ -1190,10 +1202,11 @@ def _rate_row(session_dir, rows, archived, spec, ledger_rows=None):
                                ('measurement', spec['measurement'])) if v}
     if spec['shape'] is not None:
         extra.update(shape=spec['shape'], shape_model=row.get('model'),
-                     shape_profile=_sidecar_shape(row) if row.get('source') == 'sidecar' else row.get('profile'),
+                     shape_profile=row.get('kind') or (_sidecar_kind(row) if row.get('source') == 'sidecar' else None),
                      shape_rated_at=datetime.now(timezone.utc).isoformat())
     norm, precision = spec['norm'], spec['precision']
     apply_verdict(row, dict(extra, outcome=norm))
+    row['outcome_basis'] = 'rated'
     attach_review_ledger([row], load_review_ledger())
     attach_seat_overlap([row], session_seat_overlaps(session_dir))
     _stamp([row])
@@ -1329,8 +1342,9 @@ def _role_tier(token):
 
 
 def pin_tokens(run):
-    """label -> {'tier', 'pick', 'spec'}: the launch facts a PINS value carries as `tier:`, `pick:` and
-    `spec:` suffixes, merged over every PINS log line (an engine may log one per phase). One parser:
+    """label -> {'tier', 'pick', 'spec', 'kind'}: the launch facts a PINS value carries as `tier:`, `pick:` and
+    `spec:` suffixes, and the `kind` of the label's `TOOL-PROFILES` entry, merged over every such log line (an
+    engine may log one per phase). An entry may hold only some of them. One parser:
     `tiers_for` is its tier-only view, and the row builders take pick and spec from the same read. A role
     tier is stored canonical; the engine's `-` (no tier) and a missing suffix store nothing, and any other
     token is kept as written so the readout counts it as unparseable rather than guessing."""
@@ -1345,6 +1359,14 @@ def pin_tokens(run):
             for label, text in (raw.items() if isinstance(raw, dict) else ()):
                 if isinstance(text, str) and text:
                     tokens.setdefault(label, {})['justification'] = text
+            continue
+        if s.startswith('TOOL-PROFILES '):
+            try:
+                raw = json.loads(s[len('TOOL-PROFILES '):])
+            except ValueError:
+                continue
+            for label, profile in (raw.items() if isinstance(raw, dict) else ()):
+                tokens.setdefault(label, {}).update(_kind_of(profile))
             continue
         if not s.startswith('PINS '):
             continue
@@ -1665,7 +1687,7 @@ def collect_sidecar(ledger=SIDECAR_LEDGER, include_unlabeled=False, diagnostics=
             cr=_optional_number(rec.get('cacheReadTokens')), recs=None,
             turns=_optional_number(rec.get('numTurns')),
             tools=_optional_number(rec.get('toolCalls')),
-            secs=duration / 1000.0 if duration is not None else None))
+            secs=duration / 1000.0 if duration is not None else None, **_kind_of(rec.get('toolProfile'))))
     return rows
 
 
@@ -1702,6 +1724,7 @@ def _sidecar_record_row(path, record=None, diagnostics=None, claims=None, priced
         ('tier', profile.get('tier') if isinstance(profile, dict) else None),
         ('session_id', rec.get('parentSessionId'))) if value}
     recorded.update(_pin_basis(rec.get('pinBasis')))
+    recorded.update(_kind_of(profile))
     exit_code = rec.get('exitCode')
     timestamp = rec.get('timestamp') or '?'
     launch_id = rec.get('launchId')
@@ -1786,7 +1809,7 @@ def _bodyless_sidecar_row(path, line, parent, claims, index):
         observed_effort=None, state='no-record', transport=None, currency=None,
         record_path=os.path.abspath(path), cost=None, tier_basis='untiered', price_multiplier=1.0,
         cost_usd=None, list_usd=None, cost_basis='', inp=None, out=None, cw=None, cr=None, recs=None,
-        turns=None, tools=None, secs=None, session_id=parent), _inventory_entry(index, os.path.dirname(path), parent, path)[0])
+        turns=None, tools=None, secs=None, session_id=parent, **_kind_of(line)), _inventory_entry(index, os.path.dirname(path), parent, path)[0])
 
 
 def _line_time(line):
@@ -2148,7 +2171,7 @@ def main():
         return 1
 
     for r in rows:
-        r['outcome'] = unmarked_outcome(r)
+        accept_unmarked(r)
     _stamp(rows)
     fresh, skipped, conflicts = _archive_rows_atomic(rows)
     if conflicts:

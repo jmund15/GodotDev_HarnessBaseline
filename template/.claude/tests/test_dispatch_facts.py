@@ -86,6 +86,15 @@ class DispatchFacts(unittest.TestCase):
         live.unlink()
         self.assertIn('shape rating: under; note: older archive', self.facts())
 
+    def test_a_shape_rating_is_found_under_a_kind_and_its_retired_shape_name(self):
+        data = self.work / '.claude'
+        data.mkdir(exist_ok=True)
+        live = data / 'orchestration_metrics.jsonl'
+        for stored in ('reviewer', 'review'):
+            live.write_text(json.dumps({'shape': 'over', 'shape_model': 'fixture-model', 'shape_profile': stored,
+                                        'shape_rated_at': '2026-01-01T00:00:00Z'}) + '\n', encoding='utf-8')
+            self.assertIn('shape rating: over', self.facts('reviewer'), stored)
+
     def test_check_no_shape_rating_and_unreadable_brief(self):
         self.assertIn('shape rating: none exists', self.facts())
         self.brief.unlink()

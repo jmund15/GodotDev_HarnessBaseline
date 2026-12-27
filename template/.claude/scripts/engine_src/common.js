@@ -207,6 +207,7 @@ const closeCheck = async (mode, { items, keyOf, out, root = A.root, spillDir, ex
     const printer = 'import json, sys; r = json.load(open(sys.argv[1], encoding="utf-8")); print(json.dumps({"status": r["status"], "counts": r["counts"], "verdicts": {k: v["verdict"] for k, v in r["verdicts"].items()}}))'
     command = cdRootPrefix(A) + command + ' ; python3 -c ' + quoteArg(printer) + ' ' + quoteArg(out)
     log('PINS ' + JSON.stringify({[label]: model + '/' + effort + '/' + profile.agentType + ' tier:fanout'}))
+    log('TOOL-PROFILES ' + JSON.stringify({[label]: Object.assign({ kind: 'verify' }, profile, { enforcement: 'agent-type' })}))
     verification = await verifierAgent('Run each seats-file write below with Bash first, one call per line, in order:\n' + writes.join('\n')
       + '\nRun exactly this command with Bash: ' + command
       + '\nIts last output line is one JSON object holding status, counts and verdicts, read from the --out file; it prints even when the check exits 1.'

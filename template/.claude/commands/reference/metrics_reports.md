@@ -11,7 +11,7 @@ Read when a report is the work: a cost question, a ladder or pin proposal, a pan
 | (no flag), `--session <id\|dir>` | This session's dispatches, as the archive holds them or `--archive` would write them |
 | `--sidecar-all` | The global sidecar ledger, unlabeled legacy rows included; a spend report |
 | `--all-time` | Every session's Workflow runs in this project plus the global sidecar ledger, delegation only, never the account's usage page |
-| `--archive-summary` | The archive rolled up across sessions: the model x effort table, the model x role tier readout, task totals, the panel-yield line and the over-pin candidates |
+| `--archive-summary` | The archive rolled up across sessions: the model x effort table, jobs and clean share per job kind, the model x role tier readout, task totals, the panel-yield line and the over-pin candidates |
 | `--run <runId>` | One Workflow run's per-seat cache write, cache read, output and input-equivalent, with the consolidator on its own row |
 | `--rollup [--json PATH]` | The whole session priced: orchestrator `O`, every dispatch attempt `D<n>`, proofs `P`, totals `T`, waste `X` |
 | `--job-time <jsonl>...` | Each job stream's or transcript's wall time split into model turns versus each tool category |

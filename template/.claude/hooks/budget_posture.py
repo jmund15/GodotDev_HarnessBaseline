@@ -8,6 +8,15 @@ resets in 2h 30m`. The window wording and its own pace band come from `provider_
 and `quota_bands.py`, the shared formatter and risk reduction; this hook supplies only the
 capture's windows.
 
+A capture is the past: an owner's usage reset since it was taken leaves a spent window reading spent. So a capture
+with an Exhausted window is read live (`live_capacity`, the session's own plan, at most once per prompt) and the
+live reading is what prints. With no live answer the capture's figures print behind their age, as not confirmed.
+A capture with no Exhausted window reads nothing live. `--band` does the same for the figures a gate acts on: a
+spent week, or a 5h pace above `quota_bands.FIVE_HOUR_NARROW_PRESSURE`.
+
+A session with no capture of its own reads the newest of any session, so the line speaks before this session's
+first capture. That capture may be another plan's: it prints as another session's, with its age, and is not sampled.
+
 A provider seat (`CLAUDE_CODE_TRANSPORT` naming another transport) emits no Anthropic pace line.
 Provider rows, warm, routing advice and the lean offer live at the point of
 dispatch (`model_registry.py for-role`, the launcher's preflight), not here.
@@ -40,6 +49,7 @@ import math
 import os
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -58,6 +68,10 @@ sys.stdout.reconfigure(encoding="utf-8")
 SEVEN_DAY_SECONDS = 7 * 24 * 3600
 FIVE_HOUR_SECONDS = quota_bands.FIVE_HOUR_SECONDS
 PRESSURE_DELTA = 0.15         # within-band re-emit threshold
+# Under the prompt dispatcher's budget for this member, which drops a late member's whole output.
+LIVE_WAIT_SECONDS = 8.0
+# `--band` runs inside a tool-call hook (`_dispatch_checks.band_run` lowers this to fit its budget).
+BAND_WAIT_SECONDS = 4.0
 TOOLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
 
 
@@ -96,11 +110,16 @@ def telemetry_gap_reason():
     return None
 
 
+def capture_path(session_id):
+    safe = "".join(c for c in str(session_id) if c.isalnum() or c in "-_")[:64]
+    return os.path.join(tempfile.gettempdir(), f"cc-cachestat-{safe}.json")
+
+
 def find_state(session_id):
+    """The session's own capture, else the newest capture of any session, or None."""
     tmp = tempfile.gettempdir()
     if session_id:
-        safe = "".join(c for c in str(session_id) if c.isalnum() or c in "-_")[:64]
-        own = os.path.join(tmp, f"cc-cachestat-{safe}.json")
+        own = capture_path(session_id)
         if os.path.exists(own):
             return own
     candidates = by_mtime(glob.glob(os.path.join(tmp, "cc-cachestat-*.json")))
@@ -202,6 +221,83 @@ def capture_capacity(rl, now):
     return {"quota": {"windows": windows, "routingWindow": "seven_day"}}
 
 
+def live_capacity(plan, newer_than, wait=LIVE_WAIT_SECONDS, read=None):
+    """`plan`'s reading observed at or after `newer_than` or confirmed live, or None when nothing answered in `wait`
+    seconds, the read failed or it carries no quota. `read(plan, newer_than=...)` defaults to
+    `provider_capacity.reading`."""
+    got = []
+
+    def run():
+        try:
+            reader = read
+            if reader is None:
+                import provider_capacity
+                reader = provider_capacity.reading
+            got.append(reader(plan, newer_than=newer_than))
+        except Exception:
+            pass  # an unread plan confirms nothing
+
+    # A thread, because the read's own budget outlasts this hook's: a late one is abandoned at exit.
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(wait)
+    live = got[0] if got else None
+    if not isinstance(live, dict) or live.get("status") not in ("available", "exhausted", "dispatch-floor"):
+        return None
+    # A `liveFailure` marks a stored reading served because the probe failed.
+    return live if live.get("quota") and not live.get("liveFailure") else None
+
+
+def capture_time(rl):
+    taken = rl.get("captured_at")
+    return taken if isinstance(taken, (int, float)) else None
+
+
+def taken_text(taken, now):
+    """`captured 5m ago`, for a capture's `captured_at`."""
+    if taken is None:
+        return "captured at an unknown time"
+    import provider_bands
+    return "captured %s ago" % provider_bands.resets_in_text(now + max(0.0, now - taken), now)
+
+
+def confirm_band(rl, own, five, now, wait):
+    """(rl, note) for the figures a gate acts on. When the capture's week is spent, or (with `five`) its 5h pace
+    narrows native width, the session's plan is read live and each window it carries replaces the capture's. `note`
+    says when the capture was taken and whose it is while a blocking window stays unconfirmed, else None."""
+    blocking = []
+    seven = rl.get("seven_day")
+    if isinstance(seven, dict) and quota_bands.is_exhausted(seven.get("used_percentage")) \
+            and pressure_for(seven, SEVEN_DAY_SECONDS, now) is not None:
+        blocking.append("seven_day")
+    if five:
+        pace = pressure_for(rl.get("five_hour"), FIVE_HOUR_SECONDS, now)
+        if pace is not None and pace > quota_bands.FIVE_HOUR_NARROW_PRESSURE:
+            blocking.append("five_hour")
+    if not blocking:
+        return rl, None
+    taken = capture_time(rl)
+    seen = set()
+    # A provider seat's plan and an unidentified one read no meter: their quota says nothing about this capture.
+    plan = seat_plan()
+    if plan != _session_transport.UNKNOWN and seat_transport() in (
+            _session_transport.HOST_TRANSPORT, _session_transport.UNKNOWN):
+        live = live_capacity(plan, now if taken is None else taken, wait)
+        if live:
+            import provider_capacity
+            rl = dict(rl)
+            for window in live["quota"].get("windows") or []:
+                name = window.get("name")
+                if name in USAGE_WINDOWS:
+                    rl[name] = {"used_percentage": window.get("usedPercent"),
+                                "resets_at": provider_capacity._epoch(window.get("resetsAt"))}
+                    seen.add(name)
+    if seen.issuperset(blocking):
+        return rl, None
+    source = "" if own else " by another session"
+    return rl, taken_text(taken, now) + source + ", not confirmed live"
+
+
 def band_cli():
     """`--band`: print the current ANTHROPIC 7d band name for a caller with no session id.
 
@@ -234,6 +330,9 @@ def band_cli():
     empty; an unreadable 7d window prints `unknown` with an empty pressure and still
     exits 3, with the 5h fields filled when they are readable. A 100%-used week
     prints `Exhausted` rather than the pace band its burn rate alone would grade.
+
+    A spent week or a narrowing 5h pace is confirmed live first (`confirm_band`), waiting at most `--wait` seconds.
+    Unconfirmed, the capture's figures print, and `--five-hour --used` adds a sixth field saying when they were taken.
     """
     argv = sys.argv[1:]
     session = argv[argv.index("--session") + 1] if "--session" in argv[:-1] else None
@@ -249,6 +348,14 @@ def band_cli():
             rl = (json.load(fh) or {}).get("rate_limits")
     except Exception:
         rl = None
+    note = None
+    if isinstance(rl, dict):
+        try:
+            wait = float(argv[argv.index("--wait") + 1]) if "--wait" in argv[:-1] else BAND_WAIT_SECONDS
+            own = bool(session) and state_file == capture_path(session)
+            rl, note = confirm_band(rl, own, five, now, wait)
+        except Exception:
+            note = "not confirmed live"  # the capture still grades, so the gate keeps binding
     seven = rl.get("seven_day") if isinstance(rl, dict) else None
     seven = seven if isinstance(seven, dict) else {}
     try:
@@ -272,6 +379,7 @@ def band_cli():
         if "--used" in argv:
             used = float(window["used_percentage"]) if p5 is not None else None
             tail += f"\t{used:.1f}" if used is not None else "\t"
+            tail += f"\t{note}" if note else ""
     if p7 is None:
         print("unknown\t" + tail if five else "unknown")
         return 3
@@ -377,10 +485,31 @@ def main():
     windows = provider_bands.display_windows(own_capacity, now)
     if not windows:
         return
+    plan = seat_plan()
+    host_plan = plan if plan != _session_transport.UNKNOWN else "anthropic"
+    own = state_file == capture_path(session_id)
+    taken = capture_time(rl)
+    # A capture records no plan, so another session's is never named as this session's plan.
+    named = host_plan if own else "anthropic"
+    label = "this session" if own else "another session's capture, plan not recorded; " + taken_text(taken, now)
+    # Read ahead of the dedupe, so a reset between two prompts over one capture re-emits the line.
+    if any(w["band"] == quota_bands.EXHAUSTED_BAND for w in windows):
+        # An unidentified plan reads no meter: another login's quota says nothing about this capture.
+        live = None
+        if plan != _session_transport.UNKNOWN:
+            live = live_capacity(plan, now if taken is None else taken)
+        live_windows = provider_bands.display_windows(live, now) if live else []
+        if live_windows:
+            own_capacity, windows = live, live_windows
+            named, label = host_plan, "this session"
+        else:
+            label += ("; " + taken_text(taken, now) if own else "") + ", not confirmed live"
 
     bands = {w["name"]: w["band"] for w in windows}
-    p7 = pressure_for(rl.get("seven_day"), SEVEN_DAY_SECONDS, now)
-    p5 = pressure_for(rl.get("five_hour"), FIVE_HOUR_SECONDS, now)
+    pressures = {w["name"]: pressure_for(
+        {"used_percentage": w["usedPercent"], "resets_at": provider_bands.provider_capacity._epoch(w.get("resetsAt"))},
+        w["windowDurationMins"] * 60, now) for w in windows}
+    p7, p5 = pressures.get("seven_day"), pressures.get("five_hour")
     # Emit when the posture is NEW to the model: first time this session, again after a
     # compaction dropped it, and whenever a window's band changes or its pressure moves by
     # PRESSURE_DELTA. A turn-count heartbeat re-sent text the model still had.
@@ -392,9 +521,7 @@ def main():
         if current is not None and isinstance(last, (int, float)) and abs(current - last) >= PRESSURE_DELTA:
             should_emit = True
     if should_emit:
-        plan = seat_plan()
-        host_plan = plan if plan != _session_transport.UNKNOWN else "anthropic"
-        print("[budget-posture] " + provider_bands.plan_entry(host_plan, own_capacity, now, "this session"))
+        print("[budget-posture] " + provider_bands.plan_entry(named, own_capacity, now, label))
         wish = provider_bands.plan_first(now)
         if wish and wish[0] != host_plan:
             print("[budget-posture] the owner wants jobs on %s first until %s: the fan-out does so for each job that lists "
@@ -407,10 +534,12 @@ def main():
     except Exception:
         pass
 
-    try:
-        sample_usage(rl, now, seat_plan())
-    except Exception:
-        pass
+    # Another session samples its own capture, under its own plan.
+    if own:
+        try:
+            sample_usage(rl, now, plan)
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

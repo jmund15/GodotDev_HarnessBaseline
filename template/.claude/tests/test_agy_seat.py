@@ -92,10 +92,10 @@ def parse(seat, stream, builtins=SCOUT, rc=0, roots=(ROOT,), schema=None, model=
     return seat.parse(stream, model, rc, seat.allowed(builtins), list(roots), schema, cell)
 
 
-def shaped(seat, resolved="Read,Glob,Bash,WebFetch", disallowed="WebFetch"):
+def shaped(seat, resolved="Read,Glob,Bash,WebFetch", disallowed="WebFetch", sealed=False):
     """The job `Agy.shape` leaves for the call and the parse."""
     job = SimpleNamespace(profile=dict(PROFILE, builtins=resolved.split(",")), disallowed=disallowed,
-                          workdir=ROOT, facts={})
+                          workdir=ROOT, facts={}, sealed=sealed)
     seat.Agy().shape(job)
     return job
 
@@ -116,7 +116,7 @@ def the_shaped_job_carries_the_kinds_settings_servers_and_what_the_seat_dropped(
     seat = load()
     job = shaped(seat)
     builtins = seat.granted(["Read", "Glob", "Bash", "WebFetch"], ["WebFetch"])
-    servers = seat.granted_servers(PROFILE["mcpServers"])
+    servers = seat.granted_servers(PROFILE["mcpServers"], builtins)
     return (job.agy_builtins == builtins and job.agy_servers == servers
             and job.agy_settings == seat.settings(builtins, servers)
             and job.profile["kind"] == "scout" and job.profile["mcpServers"] == []
@@ -256,6 +256,24 @@ def a_kind_gets_only_the_read_only_servers_its_profile_lists():
 
 
 @case
+def a_kind_with_a_shell_may_call_the_read_only_git_server_the_workspace_shows_it():
+    seat = load()
+    shell = seat.granted_servers(["semantic-search"], ["Read", "Write", "Bash"])
+    none = seat.granted_servers([], ["Read"])
+    line = json.dumps({"event": "step_update", "step_update": {"state": "ACTIVE", "step_type": "tool",
+                       "tool_name": "call_mcp_tool",
+                       "tool_info": {"parameters": {"ServerName": "git", "ToolName": "git_show"}}}})
+    return (shell == ["semantic-search", "git"] and seat.ungoverned_start(line, shell) is None
+            and none == [] and seat.ungoverned_start(line, none) == "call_mcp_tool git"), f"{shell} {none}"
+
+
+@case
+def a_sealed_kind_is_granted_no_server_its_profile_does_not_list():
+    job = shaped(load(), sealed=True)
+    return job.agy_servers == ["semantic-search"] and "Bash" in job.agy_builtins, str(job.agy_servers)
+
+
+@case
 def every_mcp_tool_naming_a_server_outside_the_jobs_list_is_a_live_stop():
     seat = load()
 
@@ -358,6 +376,38 @@ def a_finished_job_stands_whatever_it_read():
 def a_write_outside_the_root_fails_any_job():
     env = parse(load(), with_tool("write_file", os.path.join(FIXTURE_HOME, "outside.txt")), builtins=["Read", "Write"])
     return env["is_error"] and env["outsideProfile"][0]["why"] == "outside the root", str(env["outsideProfile"])
+
+
+@case
+def a_write_to_a_path_the_job_declared_is_the_jobs_own():
+    # Two finished reviews of 2026-12-25 came back as errors for writing the report file their jobs-file entry declares
+    # in `writes`, which lies in another repository. A path nobody declared still fails the run.
+    seat = load()
+    folder = os.path.join(FIXTURE_HOME, "holdout", "drafts")
+    declared = [os.path.join(folder, "review.md"), os.path.join(folder, "out") + os.sep, os.path.join(folder, "g*.md"), "rel/"]
+    paths = [os.path.join(folder, "review.md"), os.path.join(folder, "out", "a.md"), os.path.join(folder, "g1.md"),
+             os.path.join(ROOT, "rel", "x.md"), os.path.join(folder, "key.md")]
+    before = os.environ.get("SC_JOB_WRITES")
+    os.environ["SC_JOB_WRITES"] = json.dumps(declared)
+    try:
+        writes = seat.declared_writes(os.environ)
+        got = [seat.parse(with_tool("write_file", p), "gemini-3.8-flash", 0, seat.allowed(["Read", "Write"]), [ROOT],
+                          writes=writes)["is_error"] for p in paths]
+    finally:
+        os.environ.pop("SC_JOB_WRITES") if before is None else os.environ.update(SC_JOB_WRITES=before)
+    none = seat.declared_writes({})
+    return got == [False, False, False, False, True] and none == [], f"{got} {none}"
+
+
+@case
+def a_write_in_the_runs_own_scratch_folder_is_the_runs_own():
+    # agy tells its model to keep helper scripts in `brain/<conversation>/scratch`. Three finished, paid reviews of
+    # 2026-12-25 came back as errors for writing there. Another conversation's scratch stays outside.
+    brain = os.path.join(FIXTURE_HOME, ".gemini", "antigravity-cli", "brain")
+    own = next(json.loads(l)["conversation_id"] for l in with_tool("write_file", "x").splitlines() if '"init"' in l)
+    got = [parse(load(), with_tool("write_file", os.path.join(brain, conv, "scratch", "check.py")), builtins=["Read", "Write"])
+           for conv in (own, "00000000-0000-4000-8000-000000000000")]
+    return (not got[0]["is_error"] and got[0]["outsideProfile"] == [] and got[1]["is_error"]), str([g["outsideProfile"] for g in got])
 
 
 @case

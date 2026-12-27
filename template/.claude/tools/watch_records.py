@@ -8,6 +8,9 @@
 `sidecar_fanout.py --wait` and `--wait-on` run the same wait over one fan-out's jobs (`wait_fanout`). What a job is
 doing comes from `tools/job_state.py`; this file decides what is news and when to wake.
 
+A job its fan-out may still start again is live work: one held for a plan's reset prints what it waits for and until
+when, and its usage limit wakes nobody. It wakes the session when the fan-out gives it up.
+
 A wait is a background call, and its exit is the wake. It exits on:
 - a job that failed, died, was never started or whose files are gone;
 - the last end of a group (`wakeWith` in the fan-out's inventory; `alone` is a group of one). A clean end while
@@ -348,8 +351,9 @@ def clear_inflight(path):
 class View:
     """What a wait watches, at one poll. `settled` is False while the wait cannot know the session's shells yet."""
 
-    def __init__(self, jobs, rosters=(), shells=(), settled=True):
+    def __init__(self, jobs, rosters=(), shells=(), settled=True, unread=None):
         self.jobs, self.rosters, self.shells, self.settled = jobs, list(rosters), list(shells), settled
+        self.unread = unread  # what lost the latest roster read, so no rosters is not read as none
         self.processes = [job for job in jobs if job.kind == "process"]
         self.workflows = [job for job in jobs if job.kind == "workflow" and job.live]
 
@@ -379,7 +383,7 @@ def session_view(session):
         listed = _state(session).get(SHELLS_KEY)
         listed = listed if isinstance(listed, dict) else {}
         shells = [(ident, row["what"], row["since"]) for ident, row in (listed.get("shells") or {}).items()]
-        return View(job_state.jobs(session), rosters(), shells, (listed.get("at") or 0) >= armed)
+        return View(job_state.jobs(session), rosters(), shells, (listed.get("at") or 0) >= armed, rosters.failure)
     return read
 
 
@@ -406,7 +410,9 @@ def end_news(job, processes):
     """A job's end. It wakes at once when the job failed, else when no job of its group runs. A clean end its fan-out
     holds for a later stage is news once that stage ends. A launch its own caller waited for is that caller's news, and
     one this session stopped is no news to it. A launch its plan's usage limit refused wakes only as the last of its
-    group: the job that met the limit spent and woke the session, and each refusal behind it repeats that one fact."""
+    group: the job that met the limit spent and woke the session, and each refusal behind it repeats that one fact.
+    While the fan-out may still start again a job of its own that met the limit mid-run, that job woke nobody, so the
+    refusal does."""
     key = job_state.end_key(job)
     if job.stopped:
         return [News(key, False, "STOPPED %s (stopped by this session)" % job.label)]
@@ -414,7 +420,9 @@ def end_news(job, processes):
         return []
     last = not any(other.live for other in processes if other.line == job.line and other.group == job.group
                    and job.group != job_state.ALONE)
-    return [News(key, last or job.failed and not job.limit_until, _end_head(job), lambda: _end_lines(job))]
+    repeat = job.limit_until and not any(other.live and other.code == job_state.USAGE_LIMIT_CODE and not other.limit_until
+                                         for other in processes if other.line == job.line)
+    return [News(key, last or job.failed and not repeat, _end_head(job), lambda: _end_lines(job))]
 
 
 def _end_head(job):
@@ -452,7 +460,7 @@ def _running_news(job, now):
     out, stream = [], job.stream
     if job.stalled and _still_reasoning(job) is None:
         out.append(News("stall:%s:%s" % (job.id, job.stalled.get("ts")), True, _stall_text(job)))
-    if not stream or job.state != "running":
+    if not stream or job.state != "running" or job.ended:
         return out
     seen = job_state.compaction(stream)
     if _cycling(seen):
@@ -603,6 +611,8 @@ def wait_line(job):
 def _process_line(job, now):
     if job.state != "running":
         return [wait_line(job) if job.state == "waiting" else "QUEUED %s" % job.label]
+    if job.ended:
+        return ["RUNNING %s: ended, and its fan-out has not finished with it" % job.label]
     stream = job.stream
     wrote = max([stat.st_mtime for _, stat in _hook_state.stat_present(
         [path for path in glob.glob(glob.escape(job.record) + ".*") + [stream] if path])], default=job.began)
@@ -699,11 +709,15 @@ def wait(read, session, unregister, arm):
         for item in told_now:
             print("\n".join([item.head] + item.more()), flush=True)
         heads = {item.head for item in told_now}
-        for line in [line for job in view.processes if job.live for line in standing(job)] + _closing(session, view.live):
+        lost = ["ROSTERS UNREAD (%s: %s): a bench queue this session started may be running unseen"
+                % (type(view.unread).__name__, view.unread)] if view.unread else []
+        stands = [line for job in view.processes if job.live for line in standing(job)]
+        for line in stands + lost + _closing(session, view.live):
             if line not in heads:
                 print(line, flush=True)
         if not (woke or due):
-            print("NONE", flush=True)
+            if not view.unread:
+                print("NONE", flush=True)
             return 0
         for line in running_lines(view):
             print(line, flush=True)

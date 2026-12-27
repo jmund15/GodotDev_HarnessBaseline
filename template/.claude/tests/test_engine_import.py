@@ -140,6 +140,29 @@ class EngineImport(unittest.TestCase):
         self.write("art/unread.png", "u")
         self.assertEqual(self.outcome(), "IMPORT=CURRENT", "the engine skips a .gdignore folder")
 
+    def test_a_new_script_imports_once_because_the_engine_writes_its_uid(self):
+        self.write("Code/A.cs.uid", "uid://abc\n")
+        self.outcome()
+        self.write("Code/New.cs", "class New { }\n")
+
+        def writes_the_uid(repo, log):
+            self.write("Code/New.cs.uid", "uid://new\n")
+            return self.engine(repo, log)
+        self.assertEqual([self.outcome(engine=writes_the_uid), self.outcome()], ["IMPORT=RAN", "IMPORT=CURRENT"])
+        self.write("Code/New.cs", "class New { int x; }\n")
+        self.assertEqual(self.outcome(), "IMPORT=CURRENT", "an edit of a script the engine knows")
+        self.commit()
+        self.assertEqual(self.outcome(), "IMPORT=CURRENT", "a commit changes no content")
+        os.remove(self.repo / "Code/New.cs")
+        os.remove(self.repo / "Code/New.cs.uid")
+        self.outcome()
+        self.commit()
+        self.assertEqual(self.outcome(), "IMPORT=CURRENT", "a deletion reads the same once committed")
+        self.write("art/.gdignore", "")
+        self.outcome()
+        self.write("art/Tool.cs", "class Tool { }\n")
+        self.assertEqual(self.outcome(), "IMPORT=CURRENT", "the engine skips a .gdignore folder")
+
     def test_an_autoload_edit_keeps_the_import_and_any_other_project_setting_does_not(self):
         project = '[application]\n\n[autoload]\n\nGame="*res://g.gd"\n%s\n[input]\n%s'
         self.write("project.godot", project % ("", ""))

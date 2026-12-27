@@ -96,6 +96,49 @@ class PartitionTests(unittest.TestCase):
         self.assertEqual(b["tool:shell_other"], 1.0)
         self.assertEqual(b["tool:mcp"], 6.0)
 
+    def test_a_command_is_classed_by_the_programs_it_starts(self):
+        for want, program, command in (
+                ("shell_test", "run_tests.ps1", "cd /r && pwsh -NoProfile -File ci/run_tests.ps1 -Filter X"),
+                ("shell_test", "test_a.py", "X=1 timeout 60 python3 .claude/tests/test_a.py > log 2>&1; rc=$?"),
+                ("shell_test", "test_z.sh", "(bash .claude/tests/test_z.sh) & wait"),
+                ("shell_test", "vitest", "npx vitest run src/a.test.ts | tail -5"),
+                ("shell_test", "test", "npm run test -- --run"),
+                ("shell_test", "playwright", "for i in 1 2; do npx playwright test; done"),
+                ("shell_test", "dotnet test", "dotnet test --filter X"),
+                ("shell_other", "grep", "grep -n run_tests.ps1 .claude/tests/test_a.py"),
+                ("shell_other", "git", "git diff -- .claude/tests/test_a.py e2e/a.spec.ts"),
+                ("shell_other", "cat", "cat > n.txt <<'EOF'\npython3 .claude/tests/test_a.py\nEOF"),
+                ("shell_other", "python3", "python3 - <<'EOF'\nprint('run_tests.ps1; git commit')\nEOF"),
+                ("shell_other", "echo", "echo 'git commit && npx vitest'"),
+                ("shell_commit", "git commit", "cd /r; git -C x commit -F m.txt"),
+                ("shell_other", "node", "node -e 'require(\"vitest\")'")):
+            self.assertEqual(session_timeline.shell_class(command), (want, program), command)
+
+    def test_a_date_range_totals_every_transcript_by_role_and_program(self):
+        root = os.path.join(self.tmp.name, "projects")
+
+        def put(rel, rows, **extra):
+            path = os.path.join(root, *rel.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write("".join(json.dumps(dict(r, **extra)) + "\n" for r in rows))
+
+        def run(cmd):
+            return [owner(0), assistant(5, "m", [tool_use("u", "Bash", command=cmd)]), result(65, "u")]
+
+        put("p/s1.jsonl", run("python3 .claude/tests/test_a.py"), entrypoint="cli")
+        put("p/s2.jsonl", run("git status"), entrypoint="sdk-cli")
+        put("p/s1/subagents/agent-x.jsonl", run("git status"), entrypoint="cli")
+        put("other/s3.jsonl", run("git status"), entrypoint="cli")
+        got = session_timeline.rollup([root], T0.timestamp() - 1, T0.timestamp() + 3600, project="p")
+        self.assertEqual(got["roles"]["owner"]["buckets"]["tool:shell_test"], 60.0)
+        self.assertEqual(got["roles"]["owner"]["transcripts"], 1)
+        self.assertEqual(got["roles"]["sidecar"]["buckets"]["tool:shell_other"], 60.0)
+        self.assertEqual(got["roles"]["subagent"]["programs"]["git"], [60.0, 1])
+        self.assertEqual(got["files"], 3)
+        late = session_timeline.rollup([root], T0.timestamp() + 4000, T0.timestamp() + 5000)
+        self.assertEqual(late["roles"], {})
+
     def test_notification_after_assistant_is_idle_on_the_launching_tool_class(self):
         rows = [owner(0),
                 assistant(1, "a", [tool_use("bg1", "Bash", command="sleep 5", run_in_background=True)]),

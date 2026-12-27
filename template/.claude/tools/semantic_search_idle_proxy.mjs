@@ -17,7 +17,8 @@
  * an index of its own or a `doc_roots` row.
  * Reference: `.claude/reference/semantic_search_idle.md`.
  *
- * The stock backend cache stays untouched: a child-only import hook adds C# AST support.
+ * The stock backend cache stays untouched: a child-only import hook adds C# AST support,
+ * folder-narrowed ranking and one git history read per HEAD.
  * The shim controls when that child exists and who talks to it.
  */
 
@@ -44,14 +45,14 @@ if (!pluginRootArg) {
 	process.exit(2)
 }
 const PLUGIN_ROOT = path.resolve(pluginRootArg)
-// Unreviewed upstream bytes turn C# off for this frontend, not search: every result then says so.
+// Unreviewed upstream bytes turn the hook (C#, folder ranking, history reuse) off for this frontend, not search: every result then says so.
 // The revision joins the share key, so a stock backend never serves a C# frontend or the reverse.
 let CSHARP_REVISION = null
 let CSHARP_OFF = null
 try {
 	CSHARP_REVISION = buildCsharpPatch(PLUGIN_ROOT).revision
 } catch (err) {
-	CSHARP_OFF = `C# indexing is off (${err instanceof Error ? err.message : String(err)}); .cs files are not searched. Run python3 .claude/tools/semantic_search_idle_install.py --check.`
+	CSHARP_OFF = `C# indexing is off (${err instanceof Error ? err.message : String(err)}); .cs files are not searched, a restrictToDir search can miss matches and a failed git history read goes unsaid. Run python3 .claude/tools/semantic_search_idle_install.py --check.`
 	process.stderr.write(`semantic-search-idle-proxy: ${CSHARP_OFF}\n`)
 }
 
@@ -431,7 +432,7 @@ async function searchRoot(searchDir) {
 }
 
 /**
- * The engine matches `restrictToDir` as a plain prefix of its stored paths, so any other spelling reads
+ * The engine matches `restrictToDir` against its stored paths, so any other spelling reads
  * as "not indexed". Returns it relative to the index root with forward slashes; '' means no narrowing.
  */
 function indexRestrict(raw, { callerDir, indexDir, prefix }) {

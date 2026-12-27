@@ -575,6 +575,7 @@ def main():
                       "Statused in preceding summary: U2, U4" in out
                       and "settled (status carried forward; re-list one only if later conversation reopened it): U1\n" in out))
         os.environ["HARNESS_TASK_RECORD_DIR"] = os.path.join(tmp2, "tasks")
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # a write binds the record to the session that runs this proof
         import task_record
         task_record.open_record("goal-task", "carryfwd", "the goal")
         task_record.set_fields("goal-task", goal=[1])

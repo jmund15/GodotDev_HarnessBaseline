@@ -15,6 +15,7 @@ servers. agy has no system-prompt flag, so the repository root, the autonomy rai
 ride stdin ahead of the brief.
 """
 import contextlib
+import fnmatch
 import io
 import json
 import os
@@ -86,9 +87,12 @@ def granted(resolved, disallowed=()):
     return out
 
 
-def granted_servers(profile_servers):
-    """The workspace's read-only servers the kind's profile lists (guards/tool_profiles.json `mcpServers`)."""
-    return [server for server in READ_ONLY_SERVERS if server in profile_servers]
+def granted_servers(profile_servers, builtins=()):
+    """The workspace's read-only servers a job may call: those its kind's profile lists (guards/tool_profiles.json
+    `mcpServers`), and `git` for a kind with a shell. The workspace shows both servers to every seat, so an ungranted
+    one stops the run at the first call, and a shell reads git anyway."""
+    shell = "Bash" in builtins
+    return [server for server in READ_ONLY_SERVERS if server in profile_servers or (shell and server == "git")]
 
 
 def _mcp_servers(builtins, servers):
@@ -358,12 +362,13 @@ def _inside(path, roots):
     return False
 
 
-def _own_spill(path, conversation):
-    """True when `path` lies in this run's own `brain/<conversation>/.system_generated` dir, where agy spills a
-    large tool output and reads it back. Another conversation's spill stays outside."""
+def _own(path, conversation, folder):
+    """True when `path` lies in `folder` of this run's own `brain/<conversation>` dir: `.system_generated`, where agy
+    spills a large tool output and reads it back, or `scratch`, where agy tells its model to keep helper scripts.
+    Another conversation's dir stays outside."""
     parts = [p.lower() for p in os.path.normpath(path).split(os.sep)]
     conv = (conversation or "").lower()
-    return bool(conv) and any(parts[i:i + 3] == ["brain", conv, ".system_generated"] for i in range(len(parts) - 2))
+    return bool(conv) and any(parts[i:i + 3] == ["brain", conv, folder] for i in range(len(parts) - 2))
 
 
 def _paths(parameters):
@@ -402,9 +407,23 @@ def bench_inputs(env):
     return [f for f in env.get("BENCH_ARM_INPUT_FILES", "").split("|") if f]
 
 
-def parse(text, model, rc, allowed_names, roots, schema=None, cell_files=None):
-    """The result envelope of one agy stream. A write outside `roots` fails the run. A read outside them fails only a
-    bench cell (`cell_files` is a list, `bench_inputs`)."""
+def declared_writes(env):
+    """The paths this job's jobs-file entry declares it writes (`SC_JOB_WRITES`, set by the fan-out): files, folders
+    or globs. A bench cell writes in its root alone."""
+    return [] if env.get("BENCH_ARM") else json.loads(env.get("SC_JOB_WRITES") or "[]")
+
+
+def _declared(path, writes, base):
+    """True when `path` is a declared write, lies in a declared folder or matches a declared glob; a relative
+    declaration starts at `base`."""
+    named = [os.path.join(base, w) for w in writes]
+    return _inside(path, [w for w in named if "*" not in w]) or any(
+        fnmatch.fnmatch(_norm(path), os.path.normcase(os.path.normpath(w))) for w in named if "*" in w)
+
+
+def parse(text, model, rc, allowed_names, roots, schema=None, cell_files=None, writes=()):
+    """The result envelope of one agy stream. A write outside `roots` fails the run unless the job declared it
+    (`writes`). A read outside them fails only a bench cell (`cell_files` is a list, `bench_inputs`)."""
     readable = {_norm(f) for f in cell_files or ()}
     events = _events(text)
     init = next((e.get("init") for e in events if e.get("event") == "init"), None) or {}
@@ -431,8 +450,10 @@ def parse(text, model, rc, allowed_names, roots, schema=None, cell_files=None):
             outside.append({"tool": tool, "state": state, "why": "not granted to this kind"})
         for named in _paths((step.get("tool_info") or {}).get("parameters")):
             path = os.path.join(roots[0], named)  # agy runs in its first root, and this process elsewhere
-            if not _inside(path, roots) and not (tool in READ and (
-                    cell_files is None or _own_spill(path, conversation) or _norm(path) in readable)):
+            if _inside(path, roots) or _own(path, conversation, "scratch") or _declared(path, writes, roots[0]):
+                continue
+            if tool not in READ or not (cell_files is None or _own(path, conversation, ".system_generated")
+                                        or _norm(path) in readable):
                 outside.append({"tool": tool, "state": state, "why": "outside the root", "path": named})
     answer = (result.get("response") or "").strip()
     status = result.get("status")
@@ -474,11 +495,14 @@ def parse(text, model, rc, allowed_names, roots, schema=None, cell_files=None):
     return envelope
 
 
-def claude_chain(workdir):
+def claude_chain(workdir, own=True):
     """The CLAUDE layers a root without an `.agents` workspace gets on stdin: the run root's CLAUDE.md (its `.claude/`
-    first, else the harness's own) and each existing `@` import, up to 4 hops, fences and cycles skipped."""
+    first, else the harness's own when `own`) and each existing `@` import, up to 4 hops, fences and cycles
+    skipped."""
     near = (os.path.join(workdir, ".claude"), workdir)
-    base = next((b for b in near if os.path.isfile(os.path.join(b, "CLAUDE.md"))), str(HARNESS))
+    base = next((b for b in near if os.path.isfile(os.path.join(b, "CLAUDE.md"))), str(HARNESS) if own else "")
+    if not base:
+        return []
     found, seen = [], set()
 
     def walk(path, depth):
@@ -604,8 +628,8 @@ class Agy:
     def shape(self, job):
         """What the call reads beyond the flags: agy's settings and the record's tool profile."""
         profile = job.profile
-        job.agy_servers = granted_servers(profile.get("mcpServers") or [])
         job.agy_builtins = granted(profile["builtins"], _builtins(job.disallowed))
+        job.agy_servers = granted_servers(profile.get("mcpServers") or [], () if job.sealed else job.agy_builtins)
         job.agy_settings = settings(job.agy_builtins, job.agy_servers)
         job.profile = seat_profile(profile)
         job.max_output, job.settings, job.run_cwd = "", "", os.path.abspath(job.workdir)
@@ -623,7 +647,7 @@ class Agy:
             raise _refused(2, "[sidecar] could not write the run root's .agents workspace (%s)" % exc) from None
         appended = job_call.appended_text(job, hookless=hookless)
         job.append_chars = len(appended)
-        chain = claude_chain(job.run_cwd) if hookless and job.disclosure == "full" else []
+        chain = claude_chain(job.run_cwd, own=not job.sealed) if hookless and job.disclosure == "full" else []
         job.stdin = stdin_text(job.run_cwd, appended, chain, job.schema, job.prompt)
         job.settings_file = job_call.scratch_file(job, json.dumps(job.agy_settings) + "\n")
 
@@ -668,7 +692,8 @@ class Agy:
             with open(job.schema, encoding="utf-8") as fh:
                 schema = json.load(fh)
         envelope = parse(text, job.facts["SC_UPSTREAM"], code, allowed(job.agy_builtins, job.agy_servers),
-                         [job.run_cwd] + [os.path.abspath(d) for d in job.add_dirs], schema, bench_inputs(os.environ))
+                         [job.run_cwd] + [os.path.abspath(d) for d in job.add_dirs], schema, bench_inputs(os.environ),
+                         declared_writes(os.environ))
         output = json.dumps(envelope, ensure_ascii=False)
         if code == 0 and envelope["is_error"]:
             code = 1

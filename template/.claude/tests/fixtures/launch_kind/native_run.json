@@ -1,0 +1,29 @@
+{
+ "runId": "wf_00000000-001",
+ "workflowName": "dispatch",
+ "status": "completed",
+ "timestamp": "2026-12-24T07:00:00Z",
+ "logs": [
+  "PINS {\"job-native\":\"sonnet[1m]/xhigh/lane-review tier:architect req:- case:-\"}",
+  "TOOL-PROFILES {\"job-native\":{\"kind\":\"reviewer\",\"builtins\":[\"Read\",\"Glob\",\"Grep\",\"Bash\"],\"mcpServers\":[\"semantic-search\",\"git\"],\"add\":[],\"remove\":[],\"overrideMode\":\"shape-default\",\"enforcement\":\"agent-type\",\"agentType\":\"lane-review\",\"tier\":\"executor\",\"disclosure\":\"full\",\"guard\":\"review\"}}"
+ ],
+ "workflowProgress": [
+  {
+   "type": "workflow_agent",
+   "index": 1,
+   "label": "job-native",
+   "phaseIndex": 1,
+   "phaseTitle": "Dispatch",
+   "agentId": "a0000000000000001",
+   "agentType": "lane-review",
+   "model": "claude-sonnet-5-6[1m]",
+   "state": "done",
+   "startedAt": 1798095540722,
+   "queuedAt": 1798095536533,
+   "attempt": 1,
+   "tokens": 228224,
+   "toolCalls": 42,
+   "durationMs": 689573
+  }
+ ]
+}

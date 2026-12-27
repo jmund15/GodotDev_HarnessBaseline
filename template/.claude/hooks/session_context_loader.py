@@ -417,20 +417,23 @@ def workstation_status(root: Path) -> str | None:
 
 
 def cloud_session_blocks(root: Path) -> list[str]:
-    """The cloud capability contract (a step module's `cloud_lines`) and the memory index, which a cloud
-    VM cannot load otherwise.
+    """The cloud capability contract (a step module's `cloud_lines`) and the memory index."""
+    return [line for block in _step_results("cloud_lines", root) for line in block] + memory_index_lines(root)
 
-    The in-repo memory index reaches the model only through autoMemoryDirectory in
-    settings.local.json, which a cloud clone does not carry.
-    """
-    lines = [line for block in _step_results("cloud_lines", root) for line in block]
-    index = root / ".claude" / "auto-memory" / "MEMORY.md"
+
+def memory_index_lines(root: Path) -> list[str]:
+    """The memory index, for a checkout that pins no memory folder. The client loads it only through
+    autoMemoryDirectory in settings.local.json, which git ignores, so a cloud clone and a worktree carry none."""
     try:
-        body = index.read_text(encoding="utf-8", errors="replace").strip()
-        lines += ["", "<auto-memory-index dir=\".claude/auto-memory/\">", body, "</auto-memory-index>"]
-    except OSError:
+        if "autoMemoryDirectory" in json.loads((root / ".claude" / "settings.local.json").read_text(encoding="utf-8")):
+            return []
+    except (OSError, ValueError, TypeError):
         pass
-    return lines
+    try:
+        body = (root / ".claude" / "auto-memory" / "MEMORY.md").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return []
+    return ["", "<auto-memory-index dir=\".claude/auto-memory/\">", body, "</auto-memory-index>"]
 
 
 def delegate_context(root: Path) -> str:
@@ -445,6 +448,7 @@ def delegate_context(root: Path) -> str:
     if _STEP_FAULTS:
         lines.extend(["", "Session step modules: FAILED (" + "; ".join(_STEP_FAULTS) + ")"])
     lines.append("</session-context>")
+    lines.extend(_bulk(memory_index_lines(root)))
     return _within_cap(lines, root)
 
 
@@ -605,8 +609,7 @@ def main():
         output_lines.extend(["", "Session step modules: FAILED (" + "; ".join(_STEP_FAULTS) + ")"])
 
     # Last, so the cap cuts the cloud contract and memory index, the largest blocks, before the lines above.
-    if cloud:
-        output_lines.extend(_bulk(cloud_session_blocks(root)))
+    output_lines.extend(_bulk(cloud_session_blocks(root) if cloud else memory_index_lines(root)))
 
     print(_within_cap(output_lines, root))
     sys.exit(0)

@@ -117,7 +117,7 @@ def parse(argv, env=None):
         perm="", ledger="__default__", label="", kind="", tier="", pin_basis="", disclosure="",
         stall=env.get("SIDECAR_STALL_SEC") or "900", progress="", max_turns="",
         compact_at=env.get("SIDECAR_COMPACT_AT_TOKENS") or "", persist=True, add_dirs=[], context_files=[],
-        words=[], authorized=False, unsuspend=False, peak_ok=False, long_context=False, detach=False)
+        words=[], authorized=False, unsuspend=False, peak_ok=False, long_context=False, detach=False, sealed=False)
     flags, at = sidecar_flag_pairs(argv)
     job.words = argv[at:]
     bad = next(("-%s needs a value" % letter if value is None else "unknown flag -%s" % letter
@@ -172,6 +172,24 @@ def apply_kind(job):
     elif not job.disclosure:
         raise Refused(2, "-G %s needs -D <bare|pointer|full|none>: its row carries no disclosure" % job.kind)
     job.cache_ttl = os.environ.get("SIDECAR_CACHE_TTL") or row.get("cacheTtl") or "5m"
+    job.sealed = bool(row.get("sealed"))
+
+
+def sealed_input(job, name, env=None):
+    """A sealed kind is handed only what its caller gives it, through these environment inputs; every other kind reads
+    none: SC_SETTINGS_JSON, SC_SETTING_SOURCES, SC_STANDING_TEXT (a file), SC_TOOL_FRAME (kept on the record)."""
+    return (os.environ if env is None else env).get(name, "") if job.sealed else ""
+
+
+def caller_settings(job):
+    """The sealed caller's own settings object, the base the launch's rows merge into."""
+    text = sealed_input(job, "SC_SETTINGS_JSON")
+    try:
+        if text.strip() and not isinstance(json.loads(text), dict):
+            raise ValueError("it is not a JSON object")
+    except ValueError as exc:
+        raise Refused(2, "SC_SETTINGS_JSON refused: %s" % exc) from None
+    return text
 
 
 def _kind_refusal(kind):
@@ -323,9 +341,9 @@ def load_prompt(job):
             raise Refused(2, "prompt file not found: %s" % job.prompt_file)
         job.prompt = Path(job.prompt_file).read_bytes().decode("utf-8", "surrogateescape").rstrip("\r\n")
         # hooks/amend_delivery.py reads this path. Absolute: the child may run in another checkout.
-        job.prompt += ("\n\nAmendments: the harness delivers %s.amend.md to you when your parent writes or changes it; "
-                       "a delivered amendment overrides the brief, and your report names what you applied."
-                       % os.path.abspath(job.prompt_file))
+        amend = ("\n\nAmendments: the harness delivers %s.amend.md to you when your parent writes or changes it; "
+                 "a delivered amendment overrides the brief, and your report names what you applied.")
+        job.prompt += "" if job.sealed else amend % os.path.abspath(job.prompt_file)
         if job.kind == "author" and job.record and job.label:
             report = os.path.join(os.path.dirname(os.path.abspath(job.record)),
                                   re.sub(r"[^A-Za-z0-9._-]", "_", job.label) + ".md")
@@ -362,7 +380,15 @@ def scratch_file(job, text):
 def appended_text(job, hookless=False):
     """The one system-prompt text a launch appends. An isolated child (`bare`, `pointer`) runs no hooks, so its
     guards ride here, as does a `full` child's whose client runs none (`hookless`); a `none` reader gets its -C files
-    alone."""
+    alone. A sealed caller's standing text replaces all of it, ahead of its -C files."""
+    standing = sealed_input(job, "SC_STANDING_TEXT")
+    if standing:
+        try:
+            parts = [Path(local_path(standing)).read_text(encoding="utf-8")]
+        except (OSError, UnicodeError) as exc:
+            raise Refused(2, "SC_STANDING_TEXT refused: %s" % exc) from None
+        parts += [Path(path).read_text(encoding="utf-8", errors="replace") for path in job.context_files]
+        return "\n".join(parts)
     parts = [UNATTENDED.read_text(encoding="utf-8")] if job.disclosure != "none" else [""]
     if job.disclosure in ("bare", "pointer") or (hookless and job.disclosure == "full"):
         import guard_text
@@ -388,8 +414,8 @@ def settings_text(job):
     held = job.facts.get("SC_AC_AUTO_COMPACT_WINDOW")
     try:
         text, warnings = launch_settings.merge(
-            "", str(CLAUDE), job.kind, job.prompt_file, job.workdir, job.record, job.progress,
-            job.model if held else "", ",".join(job.profile["builtins"]))
+            caller_settings(job), str(CLAUDE), job.kind, job.prompt_file, job.workdir, job.record, job.progress,
+            job.model if held else "", ",".join(job.profile["builtins"]), sealed=job.sealed)
     except launch_settings.SettingsError as exc:
         raise Refused(2, str(exc)) from None
     for line in warnings:
@@ -431,6 +457,8 @@ def _scrubbed(env):
 
 def _shared_env(job, env):
     out = _scrubbed(env)
+    if job.sealed:  # a launch from inside a job inherits the limit this runner gave that job
+        out.pop("BASH_DEFAULT_TIMEOUT_MS", None)
     out["CLAUDE_CODE_ENTRYPOINT"] = "cli"  # `claude-desktop` makes the child use the host's login
     if "PWD" in out:  # an inherited one names the caller's directory
         out["PWD"] = job.run_cwd.replace("\\", "/")
@@ -480,7 +508,9 @@ def _route_env(job):
         if job.window:
             out["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = job.window
     else:
-        out.update(CLAUDE_CODE_PROMPT_CACHE_TTL=job.cache_ttl, BASH_DEFAULT_TIMEOUT_MS=BASH_TIMEOUT_MS[job.cache_ttl])
+        out["CLAUDE_CODE_PROMPT_CACHE_TTL"] = job.cache_ttl
+        if not job.sealed:
+            out["BASH_DEFAULT_TIMEOUT_MS"] = BASH_TIMEOUT_MS[job.cache_ttl]
         if not job.default_login:
             out["CLAUDE_CONFIG_DIR"] = job.config_dir
         for name, fact in (("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "SC_AC_AUTO_COMPACT_WINDOW"),
@@ -515,7 +545,11 @@ def check_window(job):
 def child_call(job, claude, resume="", env=None):
     """(environment, command) of the child. The prompt goes on stdin: Windows caps a command line near 32 KB. The key
     goes in the environment, never on a command line another process can read."""
-    env = dict(_shared_env(job, os.environ if env is None else env), **_route_env(job))
+    env = os.environ if env is None else env
+    sources = sealed_input(job, "SC_SETTING_SOURCES", env)
+    env = dict(_shared_env(job, env), **_route_env(job))
+    if sources:
+        env["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"] = "1"  # the --add-dir roots keep their instructions
     builtins = [name for name in (part.split("(")[0].strip() for part in job.profile["builtins"])
                 if name and not name.startswith("mcp__")]
     argv = [*claude, "-p", "--model", child_model(job)[0]]
@@ -537,6 +571,7 @@ def child_call(job, claude, resume="", env=None):
     if job.schema:
         argv += ["--json-schema", Path(job.schema).read_text(encoding="utf-8").rstrip("\r\n")]
     argv += ["--settings", job.settings] if job.settings else []
+    argv += ["--setting-sources", sources] if sources else []
     for path in (job.workdir, *job.add_dirs):
         argv += ["--add-dir", path]
     return env, argv

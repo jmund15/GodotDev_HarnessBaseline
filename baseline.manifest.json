@@ -1232,6 +1232,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/commands/reference/ladder_park_restore.md",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/commands/reference/metrics_reports.md",
       "layer": "pure",
       "sync": "auto"
@@ -3852,6 +3857,16 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/fixtures/launch_kind/native_run.json",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/launch_kind/sidecar.record.json",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/fixtures/load_probe/codex_toolsearch.record.json",
       "layer": "pure",
       "sync": "auto"
@@ -5357,6 +5372,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_metrics_report_kinds.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_metrics_report_panel_yield.py",
       "layer": "pure",
       "sync": "auto"
@@ -5523,6 +5543,11 @@
     },
     {
       "path": ".claude/tests/test_orchestration_metrics_failed_retry.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_orchestration_metrics_kind.py",
       "layer": "pure",
       "sync": "auto"
     },

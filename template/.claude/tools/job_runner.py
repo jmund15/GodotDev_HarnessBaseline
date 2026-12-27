@@ -683,8 +683,8 @@ def publish_record(job, code):
         "usage_limit": "1" if job.limited else "", "reset": str(job.limit_reset or ""), "perm": job.perm,
         "maxout": job.max_output, "stall": job.stall, "workpri": "tools" if os.environ.get("BENCH_ARM") else "",
         "pinbasis": job.pin_basis, "resumed": job.resume, "prof": json.dumps(job.profile), "prompt": job.prompt_file,
-        "brief_chars": len(job.prompt), "append_chars": job.append_chars, "ledger": job.ledger,
-        "ledger_default": Files(job).ledger()}, job.output)
+        "toolframe": job_call.sealed_input(job, "SC_TOOL_FRAME"), "brief_chars": len(job.prompt),
+        "append_chars": job.append_chars, "ledger": job.ledger, "ledger_default": Files(job).ledger()}, job.output)
     job.published = True
 
 

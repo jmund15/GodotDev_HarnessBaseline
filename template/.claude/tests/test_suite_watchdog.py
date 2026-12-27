@@ -274,27 +274,6 @@ catch { Write-Host "THREW=$($_.Exception.Message)" }
         m = subprocess.run(['pwsh', '-NoProfile', '-Command', manifest], env=case_env, capture_output=True, text=True)
         check(f'{label} throws and names the file, never a silent floor',
               'THREW=' in m.stdout and broken.split('/')[-1] in m.stdout and 'VALUE=' not in m.stdout, m.stdout + m.stderr)
-    cold = r'''
-$ErrorActionPreference='Stop'
-. $env:PROOF_LIB
-. (Join-Path $env:PROOF_SCRIPTS 'RuntimeSlots.ps1')
-$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:PROOF_SUITE,[ref]$null,[ref]$null)
-$cold=$ast.Find({param($a) $a -is [System.Management.Automation.Language.IfStatementAst] -and
-    $a.Extent.Text -match 'SuiteColdRecompileExtraMs'},$true)
-$block=[scriptblock]::Create($cold.Extent.Text.Replace('$PSBoundParameters','$bound'))
-function Resolve-Cold([hashtable] $bound, [int] $given, [bool] $held) {
-    $TimeoutMs = $given; $repo = $env:PROOF_ROOT; $HeldCheckout = $held; $ReapReport = $false
-    . $block; $TimeoutMs
-}
-if ((Resolve-Cold @{} 240000 $false) -ne 490000) { throw 'a cold default cap carries the recompile allowance' }
-if ((Resolve-Cold @{ TimeoutMs = 777 } 777 $false) -ne 777) { throw 'an explicit cap gets no recompile allowance' }
-if ((Resolve-Cold @{} 240000 $true) -ne 240000) { throw 'a held child gets no allowance; its holder owns the recompile' }
-'COLD=PASS'
-'''
-    cold_env = dict(env, PROOF_ROOT=str(target), PROOF_SCRIPTS=str(SUITE.parent), PROOF_SUITE=str(SUITE))
-    c = subprocess.run(['pwsh', '-NoProfile', '-Command', cold], env=cold_env, capture_output=True, text=True)
-    check('a cold checkout default cap carries the recompile allowance; explicit and held caps do not',
-          c.returncode == 0 and 'COLD=PASS' in c.stdout, c.stdout + c.stderr)
     # The wrapper's import step, with `python3` planted as the importer: which answers still reach the test run.
     imports = r'''
 $ErrorActionPreference='Stop'
@@ -309,9 +288,10 @@ $NoGodotRuntime=$false; $HeldCheckout=$false; $IgnoreEditor=[bool]$env:PROOF_IGN
 'TESTS_RUN'
 '''
 
-    def import_step(name, line, code, ignore=False):
+    def import_step(name, line, code, ignore=False, log=''):
         root = target / ('import_' + name)
         root.mkdir()
+        (root / 'import.log').write_text(log)
         run_env = dict(os.environ, PROOF_SUITE=str(SUITE), PROOF_ROOT=str(root), PROOF_LINE=line, PROOF_EXIT=str(code),
                        PROOF_IGNORE='1' if ignore else '')
         done = subprocess.run(['pwsh', '-NoProfile', '-Command', imports], env=run_env, capture_output=True, text=True)
@@ -325,9 +305,12 @@ $NoGodotRuntime=$false; $HeldCheckout=$false; $IgnoreEditor=[bool]$env:PROOF_IGN
           '--ignore-editor' not in argv, done.stdout + done.stderr + str(argv))
     done, argv = import_step('ignore', 'IMPORT=CURRENT', 0, ignore=True)
     check('-IgnoreEditor reaches the import', '--ignore-editor' in argv, done.stdout + done.stderr + str(argv))
-    done, _ = import_step('build', 'IMPORT=BUILD_FAILED reason=x', 1)
-    check('a failed build still runs dotnet test, which reports the compile errors',
-          done.returncode == 0 and 'TESTS_RUN' in done.stdout, done.stdout + done.stderr)
+    error = r'C:\r\A.cs(3,5): error CS0103: planted [C:\r\Game.csproj]'
+    done, _ = import_step('build', 'IMPORT=BUILD_FAILED reason=x', 1,
+                          log='A.cs(1,1): warning CS1591: noise\n%s\n%s\n    1 Error(s)\n' % (error, error))
+    check('a failed build runs no test: it names each compile error once and exits as a red run',
+          done.returncode == 1 and 'TESTS_RUN' not in done.stdout and 'STATUS=BUILD_FAILED' in done.stdout and
+          done.stdout.count('error CS0103') == 1 and 'CS1591' not in done.stdout, done.stdout + done.stderr)
     for name, line in (('editor', 'IMPORT=LIVE_EDITOR'), ('timeout', 'IMPORT=TIMEOUT reason=x')):
         done, _ = import_step(name, line, 1)
         check(f'{line.split()[0]} runs no test', done.returncode == 126 and 'TESTS_RUN' not in done.stdout and

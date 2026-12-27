@@ -264,8 +264,6 @@ function Assert-GateTargetCompatible {
 # Healthy first-test observations span 7–66 s (cadence_godot2_report F4/F6). A 90 s runtime-log
 # boot window leaves 24 s beyond that cold-reimport maximum; the attempt still retries once.
 $script:SuiteBootTimeoutMs = 90000
-# A cold checkout's first GdUnit4 recompile pass; a default-ceiling run adds this when a recompile runs.
-$script:SuiteColdRecompileExtraMs = 250000
 
 function Read-SuiteManifest {
     param([Parameter(Mandatory)] [string] $Path)

@@ -425,6 +425,8 @@ from _case_pool import _jobs as _case_jobs, _budget as _case_budget
 
 TMP = tempfile.mkdtemp(prefix='land_watch_')
 os.environ['GIT_SEQUENCE_EDITOR'] = 'true'
+# land_watch's own merge commits, and the proof runner's git has no identity.
+os.environ.update({'GIT_%s_%s' % (who, what): 't' for who in ('AUTHOR', 'COMMITTER') for what in ('NAME', 'EMAIL')})
 
 
 def g(cwd, *args):
@@ -536,15 +538,37 @@ def keep_resets_patch_equivalent():
             and line.startswith('CATCH-UP moved'))
 
 
-def stays_unique_local_commit():
+def merges_a_local_commit_keeping_dirty():
+    s, p = world()
+    mine = commit(s, 'mine.txt', 'mine\n') and head(s)
+    peer_pushes(p, 'a.txt', 'a\n')
+    put(s, 'g.txt', 'peer edit\n')
+    line = real_catch_up(s)
+    return (line.startswith('CATCH-UP moved') and g(s, 'rev-parse', 'HEAD^1', 'HEAD^2').split() == [mine, head(p)]
+            and read(s, 'a.txt') == 'a\n' and read(s, 'g.txt') == 'peer edit\n')
+
+
+def stays_on_a_conflict_and_names_the_file():
+    s, p = world()
+    commit(s, 'f.txt', 'mine\n')
+    peer_pushes(p, 'f.txt', 'theirs\n')
+    before = head(s)
+    line = real_catch_up(s)
+    return 'not moved' in line and 'f.txt' in line and head(s) == before and not g(s, 'status', '--porcelain')
+
+
+def a_refused_merge_leaves_no_merge_open():
     s, p = world()
     commit(s, 'mine.txt', 'mine\n')
-    peer_pushes(p, 'a.txt', 'a\n')
+    peer_pushes(p, 'f.txt', 'theirs\n')
+    put(s, 'f.txt', 'my dirty edit\n')
     before = head(s)
-    return 'not upstream' in real_catch_up(s) and head(s) == before
+    line = real_catch_up(s)
+    return ('refused' in line and head(s) == before and read(s, 'f.txt') == 'my dirty edit\n'
+            and not os.path.exists(os.path.join(s, '.git', 'MERGE_HEAD')))
 
 
-def stays_local_merge_commit():
+def moves_past_a_local_merge_commit():
     s, p = world()
     g(s, 'checkout', '-q', '-b', 'side')
     commit(s, 'x.txt', 'x\n')
@@ -554,8 +578,7 @@ def stays_local_merge_commit():
     for n in ('x.txt', 'a.txt'):
         pick(p, s, g(s, 'log', '-1', '--format=%H', '--grep=add ' + n))
     peer_pushes(p, 'b.txt', 'b\n')
-    before = head(s)
-    return 'not moved' in real_catch_up(s) and head(s) == before
+    return real_catch_up(s).startswith('CATCH-UP moved') and read(s, 'b.txt') == 'b\n' and read(s, 'x.txt') == 'x\n'
 
 
 def stays_staged_index():
@@ -784,8 +807,10 @@ CASES = [
     ('behind with no local commits: fast-forwards and keeps an unrelated dirty file', moves_behind_keeping_dirty),
     ('diverged, every local commit upstream by patch: keep-resets onto origin, keeping uncommitted edits',
      keep_resets_patch_equivalent),
-    ('a local commit not upstream: nothing moves', stays_unique_local_commit),
-    ('a local merge commit, which git cherry skips: nothing moves', stays_local_merge_commit),
+    ('a local commit not upstream: merges origin into it and keeps an unrelated dirty file', merges_a_local_commit_keeping_dirty),
+    ('a local commit that conflicts with origin: nothing moves, and the line names the file', stays_on_a_conflict_and_names_the_file),
+    ('a merge git refuses over a dirty file: nothing moves and no merge stays open', a_refused_merge_leaves_no_merge_open),
+    ('a local merge commit, which git cherry skips: merges origin in', moves_past_a_local_merge_commit),
     ('a staged index (a peer may be mid-commit): nothing moves', stays_staged_index),
     ('a branch other than the default: nothing moves', stays_off_default_branch),
     ('a rebase in progress: nothing moves', stays_mid_rebase),

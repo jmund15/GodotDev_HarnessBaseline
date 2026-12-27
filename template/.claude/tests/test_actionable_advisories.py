@@ -47,10 +47,12 @@ def _budget_input(tmp_path, monkeypatch, **payload_extra):
     monkeypatch.setenv('HARNESS_HOOK_STATE_DIR', str(tmp_path / 'state'))
     monkeypatch.setenv('CLAUDE_CODE_ENTRYPOINT', 'cli')
     monkeypatch.setattr(budget, 'find_state', lambda _: str(capture))
+    monkeypatch.setattr(budget, 'capture_path', lambda _: str(capture))  # it is the session's own
     monkeypatch.setattr(budget, 'dedupe_path', lambda _: str(tmp_path / 'dedupe.json'))
     monkeypatch.setattr(budget, 'prune_stale', lambda: None)
     monkeypatch.setattr(budget, 'seat_plan', lambda: 'anthropic')
     monkeypatch.setattr(budget, 'sample_usage', lambda *args: None)
+    monkeypatch.setattr(budget, 'live_capacity', lambda *a, **k: None)  # no case reaches the real meter
     payload = {'session_id': 'budget', **payload_extra}
     out = io.StringIO()
     monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(payload)))
@@ -63,6 +65,9 @@ def test_the_dispatcher_skips_the_budget_member_for_a_delegate(tmp_path, monkeyp
     # The audience decision is the dispatcher's alone (`prompt_dispatch.AUDIENCE`); budget_posture.main() holds none.
     import prompt_dispatch as pd
     timing = tmp_path / 'timing.jsonl'
+    for key in ('TMP', 'TEMP', 'TMPDIR'):  # this machine's captures could start a real live read
+        monkeypatch.setenv(key, str(tmp_path))
+    monkeypatch.setattr('tempfile.tempdir', str(tmp_path))
 
     def ran(extra, **env):
         for key in ('CLAUDE_CODE_SIDECAR', 'CLAUDE_CODE_ENTRYPOINT'):

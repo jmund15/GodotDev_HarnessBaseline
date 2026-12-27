@@ -990,6 +990,15 @@ class PreflightTests(Plant):
         self.assertTrue(any("job codify-derive: Write on kind 'scout': a job that writes is an author: "
                             "use kind author" in line for line in lines), lines)
 
+
+    def test_a_job_naming_its_brief_by_promptPath_takes_the_kind_checks(self):
+        """The fan-out plans a `promptPath` job as it plans a `promptFile` one, so what it refuses reads unmet here."""
+        job = {"label": "j", "promptPath": self.file("arm.md", 1), "model": "haiku", "effort": "low", "kind": "arm",
+               "armDisclosure": "none"}
+        lines = "\n".join(dispatch_size._kind_refusals([job]))
+        self.assertIn("unmet: job j: kind arm needs", lines)
+        self.assertNotIn("unmet", "\n".join(dispatch_size._kind_refusals([dict(job, baseBuiltins="Read")])))
+
     def test_a_declared_operation_the_kind_lacks_is_unmet_in_the_fan_outs_text(self):
         """`runs`/`writes` are checked against the kind's resolved tools by the fan-out's own predicate, on a
         sidecar job (`promptFile`) and a dispatch.js-shaped one (`promptPath`) alike."""

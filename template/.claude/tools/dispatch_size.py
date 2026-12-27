@@ -440,7 +440,7 @@ def _load_groups(path, since):
             try:
                 row = json.loads(line)
                 tokens = row.get("turn1ContextTokens")
-                kind = (row.get("toolProfile") or {}).get("kind")
+                kind = tool_profiles.record_kind(row.get("toolProfile")) if tool_profiles else None
                 stamp = calendar.timegm(time.strptime(row["timestamp"], "%Y-%m-%dT%H:%M:%SZ"))
             except (ValueError, KeyError, TypeError, AttributeError):
                 continue
@@ -804,7 +804,7 @@ def _kind_refusals(jobs: list) -> list:
         probe = copy.deepcopy(job)
         try:
             probe = sidecar_fanout.normalize_job(probe)
-            if isinstance(job.get("promptFile"), str):
+            if isinstance(job.get("promptFile"), str) or job.get("kind"):
                 sidecar_fanout.check_job_kind(probe, label)
                 sidecar_fanout.job_builtins(probe)
                 sidecar_fanout.check_job_fields(probe, label)

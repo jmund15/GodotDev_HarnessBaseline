@@ -947,6 +947,18 @@ def _sidecar_call(root: Path, out: Path, prefix: str, fold: dict | None, ledger:
     return call
 
 
+def _reviewed_blobs(root: Path, files: list[str], out: Path) -> Path:
+    """Write the path -> blob map a review with no fold records its rows over: the bytes on disk as the seats start."""
+    import review_ledger
+    ctx = review_ledger.Ctx(str(root))
+    hashes = ctx.hash_files(review_ledger.normalize_files(ctx.toplevel, [str(path) for path in files]))
+    absent = [path for path, sha in hashes.items() if sha is None]
+    if absent:
+        sys.exit("prepare: the spec's ledger names files that are not on disk: " + ", ".join(absent))
+    out.write_text(json.dumps(hashes, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return out
+
+
 def launch_fanout(call: list[str], cwd: Path) -> int:
     """The one place `prepare` starts a panel: the fan-out call it composed, run as its own process in `cwd`. It
     detaches the seats and stays until they need the session (`--wait`), or prints a NATIVE Workflow call and ends,
@@ -1460,12 +1472,7 @@ def prepare_command(argv: list[str]) -> None:
                 ledger[key] = packets[key]
     if ledger.get("files") and not ledger.get("blobs") and not (fold or {}).get("subjects"):
         # The launch refuses ledger flags that name no reviewed file; a fold's subjects or a freeze name them already.
-        import fold_check
-        frozen = fold_check.snapshot_blobs(str(root), [str(path) for path in ledger["files"]])
-        blobs = out / "blobs.json"
-        blobs.write_text(json.dumps({path: sha for path, sha in frozen["files"].items() if sha}, indent=2) + "\n",
-                         encoding="utf-8", newline="\n")
-        ledger["blobs"] = _rel(blobs, root)
+        ledger["blobs"] = _rel(_reviewed_blobs(root, ledger["files"], out / "blobs.json"), root)
 
     for row in dropped:
         print(f"dropped: {row.get('mandate')} coveredBy {row.get('coveredBy')}")

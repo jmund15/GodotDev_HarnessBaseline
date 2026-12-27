@@ -22,6 +22,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import _hook_call  # noqa: E402
+# The transport proof's registry copy, whose host probe is planted: a blocking capture never reads the real meter.
+from test_budget_posture_transport import REGISTRY  # noqa: E402
 HOOKS = os.path.join(HERE, "..", "hooks")
 HOOK = os.path.join(HOOKS, "budget_posture.py")
 COMPACT_START = os.path.join(HOOKS, "subagent_compaction_rail.py")
@@ -87,7 +89,8 @@ def sampler_cases(cases, home):
     samples = os.path.join(tempfile.mkdtemp(prefix="bpssamples_"), "samples.jsonl")
     env = dict(os.environ, HARNESS_HOOK_STATE_DIR=state, TMP=tmp, TEMP=tmp, TMPDIR=tmp,
                HOME=home, USERPROFILE=home, PROVIDER_CAPACITY_CACHE=capacity_cache(),
-               PYTHONIOENCODING="utf-8", HARNESS_USAGE_SAMPLES=samples)
+               PYTHONIOENCODING="utf-8", HARNESS_USAGE_SAMPLES=samples, HARNESS_MODEL_REGISTRY=REGISTRY,
+               PLANTED_LIVE_READING=os.path.join(tmp, "live.json"))
     for key in ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_TRANSPORT", "ANTHROPIC_BASE_URL"):
         env.pop(key, None)
 
@@ -122,14 +125,16 @@ def sampler_cases(cases, home):
     racers = [subprocess.Popen([sys.executable, HOOK], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, env=env, text=True, encoding="utf-8")
               for _ in range(2)]
-    for i, proc in enumerate(racers):
-        proc.stdin.write(json.dumps({"session_id": "bpsrace%d" % i, "prompt": "go"}))
+    for proc in racers:
+        proc.stdin.write(json.dumps({"session_id": "bps00001", "prompt": "go"}))
         proc.stdin.close()
     for proc in racers:
         proc.wait()
     cases.append(("two concurrent runs on one capture append one sample per window",
                   len(read_samples(samples)) == 6))
 
+    for session in ("bps00003", "bps00004"):
+        write_windows(tmp, session, 42.0, 15, time.time() - 1)
     blocker = os.path.join(tempfile.mkdtemp(prefix="bpsblock_"), "a_file")
     with open(blocker, "w", encoding="utf-8") as fh:
         fh.write("not a directory")
@@ -202,7 +207,8 @@ def main():
     env = dict(os.environ, HARNESS_HOOK_STATE_DIR=state, TMP=tmp, TEMP=tmp, TMPDIR=tmp,
                HOME=home, USERPROFILE=home, PROVIDER_CAPACITY_CACHE=capacity_cache(),
                PYTHONIOENCODING="utf-8",
-               HARNESS_USAGE_SAMPLES=os.path.join(tempfile.mkdtemp(prefix="bpcsamples_"), "s.jsonl"))
+               HARNESS_USAGE_SAMPLES=os.path.join(tempfile.mkdtemp(prefix="bpcsamples_"), "s.jsonl"),
+               HARNESS_MODEL_REGISTRY=REGISTRY, PLANTED_LIVE_READING=os.path.join(tmp, "live.json"))
     env.pop("CLAUDE_CODE_ENTRYPOINT", None)
     env.pop("CLAUDE_CODE_TRANSPORT", None)
     env.pop("ANTHROPIC_BASE_URL", None)
@@ -261,6 +267,8 @@ def main():
         json.dump({"rate_limits": {"captured_at": now,
                                    "seven_day": {"used_percentage": 100.0, "resets_at": now + 3600}}}, fh)
     out = prompt(env, session="bpc00005")
+    cases.append(("the spent capture's live read runs the planted probe, never the real meter",
+                  os.path.exists(os.path.join(tmp, "live.json.probes"))))
     cases.append(("a 100%-used week reads Exhausted, never a pace band",
                   "7d Exhausted: 100% used" in out and "7d On pace" not in out and "7d Surplus" not in out))
 

@@ -89,6 +89,9 @@ FIXTURE = [
     ("injection-prefixed", user("<system-reminder>hook context</system-reminder>\n"
                                 "Please keep going with the plan.", "u05")),
     ("envelope-only", user("<task-notification>background task completed</task-notification>", "u06")),
+    # The client writes these two itself when the owner stops a turn; nobody typed them.
+    ("interrupt notice", user([{"type": "text", "text": "[Request interrupted by user]"}], "u06a")),
+    ("interrupt notice", user([{"type": "text", "text": "[Request interrupted by user for tool use]"}], "u06b")),
     ("agent-message", user('<agent-message from="peer">Peer update for the owner.</agent-message>', "u07")),
     ("command with args", user("<command-name>/model</command-name>\n<command-message>model</command-message>\n"
                                "<command-args>fable</command-args>", "u08")),
@@ -181,7 +184,7 @@ def main():
     kinds = {u: (r[u].kind if r[u] else None) for u in r}
     cases.append(("kinds per shape", kinds == {
         "u01": "prompt", "u02": "prompt", "u03": "meta_arguments", "u04": "prompt", "u05": "prompt",
-        "u06": "prompt", "u07": "prompt", "u08": "command", "u09": "command", "u10": None,
+        "u06": "prompt", "u06a": "prompt", "u06b": "prompt", "u07": "prompt", "u08": "command", "u09": "command", "u10": None,
         "u11": "answer", "u12": "tool_result", "u13": "prompt", "u14": "prompt", "u15": "prompt",
         "u17": "queued_prompt", "u18": "prompt",
         "u19": "queued_prompt", "u20": "queued_prompt",

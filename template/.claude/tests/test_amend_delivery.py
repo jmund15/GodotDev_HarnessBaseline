@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _hook_call  # noqa: E402
@@ -424,13 +425,18 @@ r = subprocess.run([sys.executable, HOOK], input="not json", capture_output=True
 check("an unreadable payload blocks nothing", r.returncode == 0 and '"block"' not in r.stdout, r.stdout + r.stderr)
 
 # ---- every engine's prompt line carries the key the hook parses -----------------------------------------------------
-HEAD = "Amendments: the harness delivers "
-for rel in ("workflows/dispatch.js", "tools/job_call.py"):
-    with open(os.path.join(CLAUDE, rel), encoding="utf-8") as fh:
-        src = fh.read()
-    check(rel + " ends every job's prompt with the key line and no instruction to poll",
-          HEAD in src and " to you when your parent writes or changes it" in src
-          and not re.search(r"at each item and before returning, Read", src), rel)
+with open(os.path.join(CLAUDE, "workflows/dispatch.js"), encoding="utf-8") as fh:
+    src = fh.read()
+check("workflows/dispatch.js ends every job's prompt with the key line and no instruction to poll",
+      "Amendments: the harness delivers " in src and " to you when your parent writes or changes it" in src
+      and not re.search(r"at each item and before returning, Read", src))
+sys.path.insert(0, os.path.join(CLAUDE, "tools"))
+import job_call  # noqa: E402
+write(os.path.join(ROOT, "sidecar.md"), "Do the work.\n")
+side = SimpleNamespace(prompt_file=os.path.join(ROOT, "sidecar.md"), kind="scout", record="", label="", sealed=False)
+job_call.load_prompt(side)
+check("the hook finds the brief's amendment file in the prompt a sidecar job is sent",
+      amend_delivery.amend_path_in(side.prompt) == os.path.abspath(side.prompt_file) + ".amend.md", side.prompt)
 check("the hook parses the exact line the engines write",
       amend_delivery.amend_path_in(LINE % "C:\\Users\\x y\\brief.md.amend.md") == "C:\\Users\\x y\\brief.md.amend.md")
 

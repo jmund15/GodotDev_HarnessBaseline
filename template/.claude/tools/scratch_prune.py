@@ -8,7 +8,7 @@
       KEEP-GIT: the entry holds a real repository (a `.git` directory with a HEAD, or a live
       linked worktree) with work git has nowhere else: commits no ref of the checkout reaches,
       on no remote of that repository, or modified tracked files (line-ending changes ignored).
-      `gitWork` names each such repository and its work. An empty
+      `gitWork` names each such repository and its work, a KEEP-WORKTREE row's worktrees included. An empty
       `.git` shell (no HEAD, counted in `gitShells`) or a clean copy whose commits the checkout
       holds is judged like any other row.
       KEEP-REFERENCED: something that runs reads the entry, i.e. a tracked or untracked file of a
@@ -33,7 +33,7 @@
       KEEP-REFERENCED or KEEP-RECENT row stands: the judge saw the row's recorded facts. Each
       DELETE/ARCHIVE row is re-checked against the live tree and skipped when it holds `gitWork` now
       (a verdict never carries the owner's word for work git has nowhere else), its entry vanished,
-      its newest mtime or `gitWork` changed, or a new code referrer appeared since the inventory.
+      its newest mtime changed, or a new code referrer appeared since the inventory.
       ARCHIVE copies `archiveFiles` (default: every .md in the entry) to
       <vault>/<project vault folder>/Archived/Scratch/<YYYY-MM>/<entry>/, verifies
       size and read-back, then deletes the entry; every key-shape match (`vault_sync.mask_bytes`) is
@@ -300,20 +300,24 @@ def _within(inner, outer):
 
 
 class MainCommits:
-    """Every commit the checkout's refs reach, read once on first use."""
+    """Every commit the checkout's refs and its own HEAD reach, read once on first use. A commit that only another
+    worktree's detached HEAD reaches is not one of them: it goes with that worktree."""
 
     def __init__(self, repo):
         self.repo, self._set = Path(repo), None
 
     def get(self):
         if self._set is None:
-            run = git_run(['rev-list', '--all'], cwd=str(self.repo))
+            run = git_run(['rev-list', '--single-worktree', '--all'], cwd=str(self.repo))
             self._set = set(run.text.split()) if run.returncode == 0 else set()
         return self._set
 
 
 def _git_read(repo_dir, args, env=None):
-    return git_run(args, cwd=str(repo_dir), env=env, prefix=('-c', 'safe.directory=*'))
+    """Read `repo_dir`'s own repository. Named outright: when git cannot open the `.git` it finds, it goes on to the
+    checkout around it and answers for that one."""
+    return git_run(args, cwd=str(repo_dir), env=env,
+                   prefix=('-c', 'safe.directory=*', '--git-dir', str(Path(repo_dir) / '.git')))
 
 
 def _read_only_env(repo_dir, scratch_dir):
@@ -329,11 +333,11 @@ def _read_only_env(repo_dir, scratch_dir):
     return env
 
 
-def repo_work(repo_dir, main):
-    """Describe the work a nested repository holds that git has nowhere else; [] when none.
-    A repository git cannot read is reported as work, so an unreadable one is never judged."""
+def repo_work(repo_dir, main, tips='--all'):
+    """Describe the work a nested repository, or a worktree of the checkout (`tips` HEAD), holds that git has nowhere
+    else; [] when none. A repository git cannot read is reported as work, so an unreadable one is never judged."""
     work = []
-    commits = _git_read(repo_dir, ['rev-list', '--all'])
+    commits = _git_read(repo_dir, ['rev-list', tips])
     if commits.returncode:
         return ['unreadable repository: ' + commits.err_text.strip()[:120]]
     remote = _git_read(repo_dir, ['rev-list', '--remotes'])
@@ -360,14 +364,12 @@ def repo_work(repo_dir, main):
 def _row(path, scratch, worktrees, references, keep_days, now, verified, main):
     info = walk_entry(path, scratch)
     resolved = path.resolve()
-    git, git_work = None, []
-    if any(_within(wt, resolved) for wt in worktrees):
-        git = 'worktree'
-    elif info['repos']:
-        git = 'repo'
-        for repo_dir in info['repos']:
-            rel = Path(repo_dir).relative_to(path).as_posix() if Path(repo_dir) != path else '.'
-            git_work += ['{}: {}'.format(rel, item) for item in repo_work(repo_dir, main)]
+    own = [] if _is_link(path) else [wt for wt in worktrees if _within(wt, resolved)]
+    git = 'worktree' if own else 'repo' if info['repos'] else None
+    held = [(wt.relative_to(resolved), repo_work(wt, main, 'HEAD')) for wt in own]
+    held += [(Path(repo_dir).relative_to(path), repo_work(repo_dir, main)) for repo_dir in info['repos']
+             if Path(repo_dir).resolve() not in own]
+    git_work = ['{}: {}'.format(rel.as_posix(), item) for rel, work in held for item in work]
     cited = sorted(references.get(path.name, ()))
     referrers = {'code': [c for c in cited if referrer_kind(c) == 'code'],
                  'prose': [c for c in cited if referrer_kind(c) == 'prose']}
@@ -465,17 +467,20 @@ def _clear_readonly_and_retry(failures):
 
 
 def remove_entry(path):
-    """Delete a file or tree, clearing read-only bits; return the paths that could not go."""
+    """Delete a file or tree, clearing read-only bits; return the paths that could not go. A link goes alone: what it
+    points at is not the entry's."""
     failures = []
-    if path.is_dir() and not _is_link(path):
+    linked = _is_link(path)
+    if path.is_dir() and not linked:
         shutil.rmtree(path, onexc=_clear_readonly_and_retry(failures))
     else:
         try:
-            os.chmod(path, stat.S_IWRITE)
+            if not linked:  # chmod would reach through to the target
+                os.chmod(path, stat.S_IWRITE)
             os.remove(path)
         except OSError as exc:
             failures.append('{}: {}'.format(path, exc))
-    if path.exists() and not failures:
+    if os.path.lexists(path) and not failures:
         failures.append('{}: still present after removal'.format(path))
     return failures
 
@@ -483,6 +488,8 @@ def remove_entry(path):
 def remove_entry_with_worktrees(path, repo):
     """Remove an entry; a registered git worktree in or at it goes through `git worktree remove`
     first so the checkout's registry stays true. Returns the paths that could not go."""
+    if _is_link(path):  # resolved, it would name worktrees that live elsewhere
+        return remove_entry(path)
     failures = []
     resolved = path.resolve()
     main = Path(repo).resolve()
@@ -631,8 +638,6 @@ def apply(inv, verdicts, vault):
                 drift = 'holds git work git has nowhere else, so only the owner removes it: ' + '; '.join(live['gitWork'])
             elif live['newestMtime'] != row['newestMtime']:
                 drift = 'newest mtime changed since the inventory'
-            elif live['gitWork'] != row.get('gitWork', []):
-                drift = 'git work changed since the inventory: ' + '; '.join(live['gitWork'])
             elif set(live['referrers']['code']) - set(row.get('referrers', {}).get('code', [])):
                 drift = 'now read by ' + ', '.join(sorted(set(live['referrers']['code'])
                                                            - set(row.get('referrers', {}).get('code', []))))

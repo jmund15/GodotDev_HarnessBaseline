@@ -344,9 +344,9 @@ def main():
         out = run_real(payload_for("bpc00001", "next slice"), plain)
         case("case 2: spendable telemetry speaks at the first prompt, before any dispatch",
              "[budget-posture]" in out and ran_ok("budget_posture"))
-        write_capture(tmp, "bpc00002", 100.0)
+        write_capture(tmp, "bpc00002", 95.0)
         out = run_real(payload_for("bpc00002", "next slice"), plain)
-        controls["budget_posture"] = "[budget-posture]" in out and "Exhausted" in out and ran_ok("budget_posture")
+        controls["budget_posture"] = "[budget-posture]" in out and "Hot" in out and ran_ok("budget_posture")
 
         night = os.path.join(root, "night")
         marker = os.path.join(night, ".claude", "scratch", "overnight", "active-ovn00001.json")
