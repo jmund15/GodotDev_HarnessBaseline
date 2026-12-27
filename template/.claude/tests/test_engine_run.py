@@ -260,12 +260,15 @@ class EngineRunTests(unittest.TestCase):
             base, repo, env = self.planted(tmp)
             env["PATH"] = str(base) + os.pathsep + env["PATH"]
             (repo / "Game.csproj").write_text("<Project/>", encoding="utf-8")
+            # The file and its .uid exist from the start: a new C# file is imported, an edited one is not.
+            (repo / "A.cs").write_text("class A {}", encoding="utf-8")
+            (repo / "A.cs.uid").write_text("uid://a", encoding="utf-8")
             assembly = repo / ".godot/mono/temp/bin/Debug/Game.dll"
             assembly.parent.mkdir(parents=True)
             assembly.write_text("x", encoding="utf-8")
             first = self.launch(base, env, "--path", str(repo), "x.tscn")
             self.assertEqual(0, first.returncode, first.stdout + first.stderr)
-            (repo / "A.cs").write_text("class A {}", encoding="utf-8")
+            (repo / "A.cs").write_text("class A { int b; }", encoding="utf-8")
             (base / "calls.log").unlink()
             self.launch(base, env, "-Exec", "-Repo", str(repo), str(base / "dotnet.cmd"), "test")
             self.assertEqual(["dotnet test"], [" ".join(call.split()[:2]) for call in self.calls(base)])
