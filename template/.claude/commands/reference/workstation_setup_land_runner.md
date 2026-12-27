@@ -13,20 +13,23 @@ Read at `/workstation_setup`'s land-runner phase on a machine the user lands fro
    and run none of them: `gh api -X POST repos/:owner/:repo/actions/runners/registration-token --jq .token`,
    then, in the `<label>` runner directory (the runner version `reference/project_stack.md` pins),
    `.\config.cmd --url https://github.com/<owner>/<repo> --token <token> --name <label> --labels <label> --unattended`.
-2. **Starts at logon, restarts on exit, never times out.** `Get-ScheduledTask '<label> runner'` exists and is Running. Its
-   action is `pwsh.exe -NoProfile -WindowStyle Hidden -Command "while ($true) { & .\run.cmd; Start-Sleep -Seconds 60 }"`
-   in the runner directory: the listener exits on an error its helper calls non-retryable (a session GitHub expired
-   during a network stall), `run.cmd` then returns, and without the loop the runner stays offline until the next logon
-   while every main check queues. Its trigger is `MSFT_TaskLogonTrigger`, and `Settings.ExecutionTimeLimit` is `PT0S` (Task Scheduler's
-   default limit would end a long land). Absent or wrong → replace it with `-Force`:
-   `$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries`,
+2. **Starts at logon, comes back when it stops, never times out.** `Get-ScheduledTask '<label> runner'` exists and is
+   Running. Its action is `pwsh.exe -NoProfile -WindowStyle Hidden -Command "& .\run.cmd"` in the runner directory. It has
+   two triggers: one at logon, and one that repeats every few minutes. The repeating one starts the runner again whatever
+   ended it (the listener quit on an expired session, or its hidden window was closed) and does nothing while it runs;
+   with the logon trigger alone every main check queues, unseen, until the next logon. `Settings.MultipleInstances` is
+   `IgnoreNew`, and `Settings.ExecutionTimeLimit` is `PT0S` (Task Scheduler's default limit would end a long check).
+   Absent or wrong → replace it with `-Force`, which leaves a running instance running:
+   `$a = New-ScheduledTaskAction -Execute pwsh.exe -Argument '-NoProfile -WindowStyle Hidden -Command "& .\run.cmd"' -WorkingDirectory '<runner directory>'`,
+   `$t = (New-ScheduledTaskTrigger -AtLogOn -User '<DOMAIN\user>'), (New-ScheduledTaskTrigger -Once -At 00:00 -RepetitionInterval (New-TimeSpan -Minutes 5))`,
+   `$s = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries`,
    then `Register-ScheduledTask -Force -TaskName '<label> runner' -Action $a -Trigger $t -Settings $s -User '<DOMAIN\user>' -RunLevel Limited`.
    The runner directory's `.env` holds `GITHUB_ACTIONS_RUNNER_CHANNEL_TIMEOUT=300`, the listener's maximum: it kills a job whose worker
    has not taken it within that many seconds (default 30), and under load a worker starts slower than 30. The listener
    reads `.env` only at start, so restart the task after writing it, while no land job runs: stop the task's `pwsh.exe`
    with `python3 .claude/tools/reap.py --why "restart the <label> runner" <its pid>` (the tree
    dies with it), then `Start-ScheduledTask '<label> runner'`. `Stop-ScheduledTask` alone ends only that `pwsh.exe`
-   and leaves `Runner.Listener.exe` running without its restart loop.
+   and leaves the old `Runner.Listener.exe` holding the runner's session, which the next start then cannot take.
 3. **Worktree pattern.** `land.yml` runs on a GitHub-hosted runner, so no land worktree exists. A runner worktree is
    made `git worktree add --detach <path> origin/main`, `git worktree lock <path> --reason "<reason>"`, then
    `submodule update --init --recursive` inside it; `git -C <path> submodule status` shows no `-` prefix.
