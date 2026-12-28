@@ -82,6 +82,18 @@ class VerifyRetryOnlyTests(unittest.TestCase):
         run = self.run_verify()
         self.assertIn('STUB only=Prototypes retry=False', run.stdout, run.stdout + run.stderr)
 
+    def test_a_library_that_does_not_build_alone_fails_the_run(self):
+        """The game's build compiles the library's files too, so an error only the library's own project shows is new here."""
+        self.assertNotIn('LIBRARY=', self.run_verify().stdout, 'a checkout with no library has nothing to build')
+        library = self.tmp / 'Jmodot/Jmodot.csproj'
+        library.parent.mkdir()
+        for body, code, line in (('<Target Name="Build" />', 0, 'LIBRARY=OK'),
+                                 ('<Target Name="Build"><Error Code="CS0419" Text="ambiguous cref" /></Target>', 1, 'error CS0419')):
+            library.write_text(f'<Project>{body}<Target Name="Restore" /></Project>', encoding='utf-8')
+            run = self.run_verify()
+            self.assertEqual(run.returncode, code, run.stdout + run.stderr)
+            self.assertIn(line, run.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -81,8 +81,10 @@ function Move-FileIntoPlace {
 
 # A name count, not a capacity claim: the default below is the measured count; the measurement and its re-measure
 # triggers: auto-memory/archive/gotcha_runtime_suite_pipe_contention.md (running.md §Runtime slots owns the rollback).
+# A machine with fewer cores than that runs one game a core: on 4 cores six ran 3% faster than four and took 12.2 GB
+# against 8.9, which a 16 GB cloud VM does not have to spare.
 $script:RuntimeSlotMax = 8
-$script:RuntimeSlotDefault = 6
+$script:RuntimeSlotDefault = [math]::Min(6, [math]::Max(2, [Environment]::ProcessorCount))
 $script:RuntimeSlotNamePrefix = 'Global\gdunit4-{{PROJECT_NAME}}-runlock'
 $script:CheckoutLockPrefix = 'Global\gdunit4-runlock-'
 $script:RuntimeSlotRecordRoot = ''     # '' = <Get-HarnessTempRoot>\harness-activity\runtime-slots

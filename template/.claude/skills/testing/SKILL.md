@@ -20,12 +20,10 @@ GdUnit4Net for {{PROJECT_NAME}}. Version SSOT: `{{PROJECT_NAME}}.csproj` Package
 ## Quick Start
 
 ```bash
-# Windows: a class, namespace or suite by filter
+# A class, namespace or suite by filter
 pwsh -NoProfile -File .claude/scripts/run_test_suite.ps1 -Filter "FullyQualifiedName~Tests.Logic.Lint"
-# Windows: the domains a drive changed
+# The domains a drive changed
 pwsh -NoProfile -File .claude/scripts/verify.ps1 -Scope <domains>
-# Cloud only (GdUnit4 needs a display); run by suite, never the full tree
-xvfb-run --auto-servernum dotnet test --settings .runsettings --verbosity quiet --filter "FullyQualifiedName~Tests.Logic"
 ```
 
 `reference/running.md` §Scope-sized runs and §Hang-safe runs hold the wrappers' options; `change_control` §Gate cadence owns when to run them.
@@ -33,13 +31,11 @@ xvfb-run --auto-servernum dotnet test --settings .runsettings --verbosity quiet 
 - **Full prefix `~Tests.<Suite>` is mandatory** — short `~Logic` matches only a subset, mimicking a silent skip. A zero-match run is not a RED, and a unit-only pass does not cover integration. An integration regression's seam test goes RED before GREEN (`skills/_brainstorm_shared/drive_execution.md` §Slices owns the floor rule).
 - **A filter narrower than a whole suite has no count sentinel.** Check count magnitude and duration; the TRX testName list is the arbiter (`change_control` §Green-output trust).
 - **`--filter ~` is SUBSTRING, not regex** — escaped metacharacters (`Visual\.`) match literally and hit nothing, mimicking an empty suite rather than erroring. Disambiguate sibling prefixes with a trailing plain dot (`~Tests.Integration.Visual.` excludes `Visuals`).
-- **ALWAYS `--verbosity quiet`** — the implicit rebuild otherwise floods Bash output with compiler warnings; counts and error messages survive quiet.
-- **NEVER `--no-build`** — stale DLLs silently mask broken tests after branch switches/merges; `dotnet test` rebuilds automatically.
-- **ALWAYS `--settings .runsettings`** — GODOT_BIN fallback, 30min safety timeout, `TreatNoTestsAsError`, `MaxCpuCount=1`.
+- **NEVER `--no-build`** — stale DLLs silently mask broken tests after branch switches/merges; the runner rebuilds what changed.
 - **How to wait on a run** is your rails' (a delegate) or `CLAUDE.interactive.md` §Waits and wakes' (an orchestrator); a gate call uses `-Detach`.
 - **NEVER pipe test output through `| tail` / `| head`** — they buffer the whole stream and hang on long runs. Use `2>&1` alone.
 - **Add `[RequireGodotRuntime]` to a test that builds or calls any Godot type:** nodes, scenes, `GD.Load`, and value types such as `Vector2`/`Vector3`/`StringName`. Analyzer GdUnit0501 rejects the test otherwise, even for pure math. Only plain C# types need no attribute.
-- **Runtime slots: on Windows, run suites through `run_test_suite.ps1` or `verify.ps1`, never bare `dotnet test`.** A bare run takes neither the checkout lock nor a runtime slot, so it collides with peer runs. Logic runs never take `-NoGodotRuntime` — a runtime test silent-skips without the runtime, so the suite reports green with its subjects unrun. Lock and slot mechanics, triggers and rollback: `reference/running.md` §Runtime slots and parallel dev.
+- **Runtime slots: run suites through `run_test_suite.ps1` or `verify.ps1`, on Windows and in the cloud, never bare `dotnet test`.** A bare run takes neither the checkout lock nor a runtime slot, so it collides with peer runs. It also plays the game in real time in a drawn window, several times slower than the runner's fixed-rate windowless one, most of all on a cloud VM with no GPU. Logic runs never take `-NoGodotRuntime` — a runtime test silent-skips without the runtime, so the suite reports green with its subjects unrun. Lock and slot mechanics, triggers and rollback: `reference/running.md` §Runtime slots and parallel dev.
 
 ## Test Domains
 

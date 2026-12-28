@@ -9,7 +9,8 @@
       gate     in the main check after the land; a session runs one locally
                only to reproduce a main-check red                        (regression_gate.ps1)
 
-  After its suites it fails on the doc-comment defects the gate fails on (doc_defects.py).
+  After its suites it fails on the doc-comment defects the gate fails on (doc_defects.py), and on a library that
+  does not build on its own.
 
   `verify` expands one or more DOMAIN names into the Logic filter and Integration
   segments that domain owns, then runs them after the gate's static guards
@@ -333,6 +334,18 @@ if ($ran -gt 0 -and $blockedTiers.Count -eq 0 -and $exitCode -in 0, 1, 3, 124) {
     $docExit = $LASTEXITCODE
     if ($docExit -eq 1 -and $exitCode -eq 0) { $exitCode = 1 }
     $docsUnread = $docExit -notin 0, 1
+
+    # The gate builds the library's own project too: some errors show only there, and a land must not be the first to see one.
+    $library = Join-Path $repo 'Jmodot/Jmodot.csproj'
+    if (Test-Path -LiteralPath $library) {
+        $built = & dotnet build $library --nologo --verbosity quiet 2>&1
+        $libraryOk = $LASTEXITCODE -eq 0
+        if (-not $libraryOk) {
+            $built | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match 'error ' } | Select-Object -Unique -First 20 | ForEach-Object { Write-Output $_ }
+            if ($exitCode -eq 0) { $exitCode = 1 }
+        }
+        Write-Output "LIBRARY=$(if ($libraryOk) { 'OK' } else { 'BUILD_FAILED' })"
+    }
 }
 
 Write-Output ''
