@@ -355,14 +355,15 @@ class LlamaServer:
         # No kill-on-close tree here: if this process is killed, the pipe closes and the wrapper cleans up itself.
         held = Hold(subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=2,  # the runner's stdout is the job's result
                                      start_new_session=os.name != "nt"), folder)
-        while not os.path.exists(ready):
+        while True:
+            with contextlib.suppress(OSError):  # not there yet, or its rename still holds it (Windows)
+                held.env = json.loads(Path(ready).read_text(encoding="utf-8"))
+                return held
             code = held.died()
             if code is not None:
                 held.stop()
                 raise Refused(code or 1, "[sidecar] the GPU hold ended before its server was up (its output above)")
             time.sleep(0.2)
-        held.env = json.loads(Path(ready).read_text(encoding="utf-8"))
-        return held
 
 
 PROXIES = {"litellm": Litellm(), "codex": Codex()}

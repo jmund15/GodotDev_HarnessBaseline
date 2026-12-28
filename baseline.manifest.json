@@ -1112,6 +1112,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/commands/model_ingest.md",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/commands/mvp_plan.md",
       "layer": "coding",
       "sync": "auto"

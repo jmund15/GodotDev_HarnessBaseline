@@ -18,7 +18,7 @@ Read-only. You compare the battery's results board with the model ladder for the
 ## What counts as a gap
 A board result is a lead, never a cell change by itself: the ladder rests on use and `pub` as well as `bench`, and §What lands decides between them. For every gap, report what the rated dispatches and `pub` evidence show for that row on that shape, or that none exist; a gap that use or `pub` contradicts is reported as that disagreement, never as cell text.
 
-A task whose section says `not certified, so no word and no verdict` yields no gap from the board, a thin one included, because nothing has shown its figures hold. Gaps 7 and 8 read the ladder alone, so check them for that task too.
+A task whose section says `not certified` yields no gap from the board, a thin one included, because nothing has shown its figures hold. Gaps 7 and 8 read the ladder alone, so check them for that task too.
 
 Decide each comparison by its range and its word. The word says what may be claimed, the range says how loose that claim is, and you never make a word out of an average or a distance. The word is about the pin in the table row, or on the indented line, against the pin it is read against:
 - `ahead` or `behind`: it scores above or below.
