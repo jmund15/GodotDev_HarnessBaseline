@@ -52,6 +52,14 @@ def blob_id(data: bytes) -> str:
     return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
 
 
+def _base(data: bytes) -> str:
+    """A base file's text. One that is no text reads as empty, so its page counts as broken and the rest go on."""
+    try:
+        return data.decode('utf-8')
+    except UnicodeDecodeError:
+        return ''
+
+
 def _entries(bases: dict, pages: dict) -> tuple[list[Entry], list[str]]:
     """({path: base text}, {path: bytes}) as entries, and the paths whose two files do not fit together."""
     entries, broken = [], sorted(set(pages) - set(bases))
@@ -70,7 +78,7 @@ def in_checkout(repo) -> tuple[list[Entry], list[str]]:
 
     def files(kind):
         return {p.relative_to(root / kind).as_posix(): p for p in (root / kind).rglob('*') if p.is_file()}
-    return _entries({k.removesuffix('.sha'): p.read_text(encoding='utf-8') for k, p in files('base').items()},
+    return _entries({k.removesuffix('.sha'): _base(p.read_bytes()) for k, p in files('base').items()},
                     {k: p.read_bytes() for k, p in files('pages').items()})
 
 
@@ -92,7 +100,7 @@ def landed(git, ref: str) -> tuple[list[Entry], list[str]]:
         if kind in ('base', 'pages'):
             data = git('cat-file', 'blob', meta.split()[2]).stdout
             if kind == 'base':
-                bases[path.removesuffix('.sha')] = data.decode('utf-8')
+                bases[path.removesuffix('.sha')] = _base(data)
             else:
                 pages[path] = data
     return _entries(bases, pages)
@@ -182,7 +190,10 @@ def deliver(git, vault, entries: list[Entry], refuse, taken) -> tuple[list[Entry
     `refuse(path, bytes)` names why a page may not be carried, or None. `taken(entry, live)` is `earlier` for it."""
     done, held = [], []
     for entry in entries:
-        why = refuse(entry.path, entry.text or b'') or _deliver_one(git, Path(vault) / entry.path, entry, taken)
+        try:
+            why = refuse(entry.path, entry.text or b'') or _deliver_one(git, Path(vault) / entry.path, entry, taken)
+        except (OSError, ValueError) as error:  # one page that cannot be written never stops the vault's own sync
+            why = f'it could not be written: {error}'
         if why:
             held.append({'path': entry.path, 'why': why})
         else:
