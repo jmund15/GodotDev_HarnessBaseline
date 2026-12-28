@@ -223,6 +223,7 @@
     ".claude/commands/ladder_ingest.md": "pure",
     ".claude/commands/memory_audit.md": "pure",
     ".claude/commands/merge_pr.md": "coding",
+    ".claude/commands/model_ingest.md": "pure",
     ".claude/commands/mvp_plan.md": "coding",
     ".claude/commands/orchestration_metrics.md": "pure",
     ".claude/commands/overnight.md": "pure",

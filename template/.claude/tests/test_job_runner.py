@@ -1656,6 +1656,21 @@ class Proxied(Behind):
         self.assertEqual(self.wrapper.options.get("stdout"), 2, "the hold's lines would land in the job's result")
         self.assertEqual(Child.started[0].env["HARNESS_SLOT_BUDGET"], "1", "the job's own runs take no second lane")
 
+    def test_a_ready_file_still_held_by_its_rename_is_read_again(self):
+        """Windows refuses a read while the holder's rename still has the file: the launch waits, it does not die."""
+        real, refused = Path.read_text, []
+
+        def held(path, *args, **kwargs):
+            if path.name == "ready.json" and len(refused) < 2:
+                refused.append(path)
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", held):
+            code, _, err = self.proxied(LOCAL, "-e", "low")
+        self.assertEqual((code, len(refused)), (0, 2), err)
+        self.assertEqual(Child.started[0].env["HARNESS_SLOT_BUDGET"], "1")
+
     def test_a_hold_that_ends_under_a_running_job_ends_it_with_the_holds_code(self):
         """backend_hold.py stops its command when the server stalls twice (exit 5)."""
         with mock.patch.object(job_proxy.Hold, "died", lambda held: 5 if Child.started else None):
