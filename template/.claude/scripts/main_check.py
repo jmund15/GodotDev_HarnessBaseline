@@ -1074,8 +1074,10 @@ def run_finalize(repo, run_id):
             new_reds.add(name)
     if failed:
         commit = non_harness_commit(repo, range_start, tip)
+        # With no one culprit the red belongs to every session in the range: a row naming nobody reads as green to all of them.
+        whose = session_of(repo, commit) if commit else range_sessions(repo, range_start, tip)
         for test_id in failed:
-            rows.append(new_row(test_id, "gate", commit, session_of(repo, commit), "gate FAIL: " + test_id, now))
+            rows.append(new_row(test_id, "gate", commit, whose, "gate FAIL: " + test_id, now))
     advance = close_ok and gate_ok
     reasons = [why for why in (close_why, gate_why) if why]
     outcome = "no-verdict" if not advance else "red" if (rec.get("red") or failed) else "green"
