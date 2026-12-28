@@ -1,7 +1,8 @@
 """Re-runnable proof for hooks/cloud_test_enforcer.py.
 
-Each case feeds a real PreToolUse payload. Cloud bare tests get updatedInput plus a note;
-wrapped tests, non-test tools and non-cloud calls pass unchanged.
+Each case feeds a real PreToolUse payload. With PowerShell on PATH a filtered cloud test goes to the test runner;
+without it, or in a shape the runner cannot take, it keeps the plain launch with the import and a display in front.
+Non-test tools and non-cloud calls pass unchanged.
 
     python3 .claude/tests/test_cloud_test_enforcer.py
 """
@@ -9,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -18,13 +20,20 @@ HOOK = os.path.join(HERE, "..", "hooks", "cloud_test_enforcer.py")
 IMPORT = 'python3 .claude/scripts/engine_import.py . --require-import --timeout 360 --wait 360 && '
 BARE = 'xvfb-run --auto-servernum dotnet test'
 XVFB = IMPORT + BARE
+RUNNER = 'pwsh -NoProfile -File .claude/scripts/run_test_suite.ps1 -Filter '
+# The hook looks for PowerShell on PATH: one folder holds a stand-in, the other nothing.
+WITH_PWSH, NO_PWSH = tempfile.TemporaryDirectory(), tempfile.TemporaryDirectory()
+for _name in ('pwsh', 'pwsh.exe'):
+    with open(os.path.join(WITH_PWSH.name, _name), 'w', encoding='utf-8') as _stub:
+        _stub.write('#!/bin/sh\n')
+    os.chmod(_stub.name, 0o755)
 
 
-def run(command, cloud=True, tool="Bash", flag=None, spawned=False):
+def run(command, cloud=True, tool="Bash", flag=None, spawned=False, pwsh=False):
     """The hook on one payload, from its `main()` in this process (`_hook_call.call`); `spawned` starts it as the client
     does, for the one case whose subject is the process."""
     payload = {"tool_name": tool, "tool_input": {"command": command}}
-    env = dict(os.environ, CLAUDE_CODE_REMOTE="true" if cloud else "false")
+    env = dict(os.environ, CLAUDE_CODE_REMOTE="true" if cloud else "false", PATH=(WITH_PWSH if pwsh else NO_PWSH).name)
     if flag is not None:
         env["CLAUDE_CODE_REMOTE"] = flag
     if spawned:
@@ -43,6 +52,29 @@ def test_cloud_test_rewrite():
     result = run('cd /repo && dotnet test --filter Tests.Logic')
     assert rewritten(result) == 'cd /repo && ' + XVFB + ' --settings .runsettings --filter Tests.Logic'
     assert 'additionalContext' in json.loads(result.stdout)['hookSpecificOutput']
+
+
+def test_a_filtered_test_goes_to_the_runner():
+    logic = '"FullyQualifiedName~Tests.Logic.A|FullyQualifiedName~Tests.Logic.B"'
+    for before, after in (
+            ('dotnet test --filter ' + logic, RUNNER + logic),
+            ('dotnet test --settings .runsettings --verbosity quiet --filter ' + logic + ' 2>&1', RUNNER + logic + ' 2>&1'),
+            ('dotnet test {{PROJECT_NAME}}.csproj --nologo --filter=' + logic + ' > out.log', RUNNER + logic + ' > out.log'),
+            ('xvfb-run --auto-servernum dotnet test --settings .runsettings --filter ' + logic, RUNNER + logic),
+            ('xvfb-run -a dotnet test --filter X -v q; echo done', RUNNER + 'X; echo done'),
+            ('cd /repo && time dotnet test --filter X --logger "trx;LogFileName=a.trx"', 'cd /repo && time ' + RUNNER + 'X'),
+            ('make check || dotnet test --filter X', 'make check || ' + RUNNER + 'X')):
+        assert rewritten(run(before, pwsh=True)) == after, before
+
+
+def test_a_shape_the_runner_cannot_take_keeps_the_plain_launch():
+    for rest in ('', ' --list-tests --filter X', ' --settings other.runsettings --filter X', ' --filter X -- A.B=1',
+                 ' --filter', ' Other.sln --filter X'):
+        got = rewritten(run('dotnet test' + rest, pwsh=True))
+        assert got.startswith(XVFB) and RUNNER not in got, rest
+    own = 'xvfb-run --auto-servernum dotnet test --settings .runsettings'
+    assert json.loads(run(own, pwsh=True).stdout) == {}
+    assert json.loads(run(own + ' --filter X').stdout) == {}, 'no PowerShell: a hand-made display launch stays'
 
 
 def test_cloud_read_only_mentions():
@@ -138,6 +170,8 @@ def main():
 if __name__ == "__main__":
     rc = main()
     test_cloud_test_rewrite()
+    test_a_filtered_test_goes_to_the_runner()
+    test_a_shape_the_runner_cannot_take_keeps_the_plain_launch()
     test_cloud_read_only_mentions()
     test_assignment_mentions_are_data()
     test_shell_prefixes_do_not_hide_the_test()

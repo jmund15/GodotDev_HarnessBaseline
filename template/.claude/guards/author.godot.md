@@ -10,7 +10,7 @@
 - `.cs` changes owe the drive-close scope run, no carve-outs; your dispatcher runs it (`author.md`). The full gate runs in the main check after the land. [`change_control` §Gate cadence]
 - After a `.cs` change, the last test run before you return carries the repo-scan lints: join them to your own filter, `pwsh -NoProfile -File .claude/scripts/run_test_suite.ps1 -Filter "<your filter>|FullyQualifiedName~Tests.Logic.Lint"`. They scan the whole repo, so your slice tests cannot show what your edit trips there. Join any runs with no edit between them the same way, because each run pays the build and test start-up again. Run a filter apart only where the runner refuses the mix (`STATUS=MIXED_RENDER_FILTER`) or a red must stand alone. Where your dispatch bars Godot runs, report this run and your test runs as owed. [change_control §Gate cadence]
 - A Godot run is wide when its filter is not a test class, `Class.Method` or a known test-method name, or when it is `verify.ps1 -Scope`, the regression gate, the integration batches or unfiltered `dotnet test`. The `Tests.Logic.Lint` lints are never wide. [`author.md`]
-- Godot/C# tests: load `testing` first. On Windows run them through `run_test_suite.ps1`, never bare `dotnet test`, and never pass `--no-build`. [testing §Quick Start]
+- Godot/C# tests: load `testing` first. Run them through `run_test_suite.ps1`, in the cloud too, never bare `dotnet test`, and never pass `--no-build`. [testing §Quick Start]
 - A `///` is authoritative about its own member only: write obligations (what a caller must honour), never observations about other code; TODO/future notes go in `//`, never `///`. [rules/csharp_patterns.md §Core Conventions]
 
 ## condensed

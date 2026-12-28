@@ -141,6 +141,17 @@ class Outbox(unittest.TestCase):
         self.assertEqual(report['deliveredEdits'], ['Proj/b.md'])
         self.assertEqual(self.live.read_text(), PAGE.replace('two', 'mine'))
 
+    def test_an_entry_that_cannot_be_read_or_written_is_held_and_the_rest_go_through(self):
+        self.edit('two', 'TWO')
+        self.edit('other', 'OTHER', 'Proj/b.md')
+        self.edit('', 'fresh\n', 'Proj/sub/n.md')
+        (self.cloud / '.claude/vault-outbox/base/Proj/a.md.sha').write_bytes(b'\xff\xfe')
+        self.land()
+        write(self.vault / 'Proj/sub', 'a file where the new page needs a folder\n')
+        report = self.sync()
+        self.assertEqual(sorted(row['path'] for row in report['heldEdits']), ['Proj/a.md', 'Proj/sub/n.md'])
+        self.assertEqual(report['deliveredEdits'], ['Proj/b.md'])
+
     def test_a_delivered_edit_never_comes_back_over_a_later_one(self):
         self.edit('two', 'TWO')
         self.land()
