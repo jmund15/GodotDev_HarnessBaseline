@@ -579,6 +579,14 @@ class Verdict(StageCase):
         self.assertEqual({(r['commit'], r['session'], r['platform']) for r in self.gate_rows()}, {(culprit, 'sess-p', PLATFORM)})
         self.assertEqual((self.state['checkedTo'], self.state['run']['outcome']), (culprit, 'red'), out)
 
+    def test_a_gate_fail_no_one_commit_owns_names_every_session_the_range_holds(self):
+        # With two commits that owe the gate, none is the culprit: a row naming nobody let the land read as green.
+        self.project_range()
+        self.project_range(session='sess-q')
+        self.plan_gate(self.gate_step('FAIL', failed=['Planted.Tests.Logic.Math.Add_Fails']))
+        rc, out = self.run_planted('r1')
+        self.assertEqual([(r['commit'], r['session']) for r in self.gate_rows()], [(None, 'sess-h sess-p sess-q')], out)
+
     def test_two_failed_test_lines_one_a_bare_duplicate_write_one_row_for_the_full_id(self):
         culprit = self.project_range()
         full = 'Planted.Tests.Logic.Math.Add_Fails'
