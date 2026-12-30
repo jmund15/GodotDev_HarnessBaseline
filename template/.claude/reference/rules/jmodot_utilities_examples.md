@@ -26,7 +26,7 @@ The two sanctioned ways a pure-Logic call site gets randomness without construct
 
 - **Generator:** `JmoRng` wraps Godot's `RandomNumberGenerator` (PCG32 today). Godot does not promise the algorithm, so a seed is only sure to replay on the same engine version. The static `JmoRng.Rnd` singleton is retired.
 - **Test-host crash:** construction allocates a `Godot.RandomNumberGenerator`, whose constructor runs `Godot.StringName..cctor` through native code; without engine bootstrap that SIGSEGVs.
-- **Eager field initializer:** a `JmoRng.NonDeterministic()` field initializer on a `Resource`-derived type runs at Godot type registration and at `.tres` load, so it crashes any pure-CLR test that constructs the Resource, even one that never calls the entry method.
+- **Eager field initializer:** a `JmoRng` built in a field initializer on a `Resource`-derived type runs at Godot type registration and at `.tres` load, so it crashes any pure-CLR test that constructs the Resource, even one that never calls the entry method.
 - **Lifetime:** cache the instance as a member field on the owning node or component, or as a method-local where the scope is one call. Drawing each sample from a fresh instance breaks the generator's statistical guarantees.
 - **Migration backlog:** `JmoRng.NonDeterministic()` is Guid-seeded. `Grep "NonDeterministic\("` lists the current call sites.
 
