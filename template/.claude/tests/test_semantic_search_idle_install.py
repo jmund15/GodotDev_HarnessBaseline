@@ -25,10 +25,11 @@ import semantic_search_idle_install as inst  # noqa: E402
 
 REGISTRY_SOURCE = (Path(os.environ.get("HARNESS_CALLER_HOME") or Path.home())
                    / ".claude" / "plugins" / "installed_plugins.json")
-if not REGISTRY_SOURCE.exists():
+PLUGIN_KEY = "semantic-search@dreb"
+if not (REGISTRY_SOURCE.exists()
+        and json.loads(REGISTRY_SOURCE.read_text(encoding="utf-8")).get("plugins", {}).get(PLUGIN_KEY)):
     import _platform_skip
     _platform_skip.skip_proof("test_semantic_search_idle_install", "no semantic-search plugin is installed on this machine")
-PLUGIN_KEY = "semantic-search@dreb"
 STOCK_ENTRY = {"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/server.js"]}
 
 

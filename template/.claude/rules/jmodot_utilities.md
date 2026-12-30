@@ -48,7 +48,7 @@ Each of these exists — check it before hand-rolling an equivalent.
 
 **Runtime requirement:** constructing a `JmoRng` SIGSEGVs a test host without engine bootstrap, so a test that constructs one carries `[RequireGodotRuntime]` (analyzer `GdUnit0501` enforces). A pure-Logic call site instead takes **(a)** the roll as a parameter or **(b)** a delegate that tests fill with `new Random(seed).Next`. **Never** field-initialize `JmoRng.NonDeterministic()` on a `Resource`-derived type; initialize to `null!` and assign in the entry method.
 
-**Construction and lifetime:** use `RandomStreams.X.CreateRng(parentSeed)` (`Global/RandomStreamsExtensions.cs`); `new JmoRng(int seed)` is the explicit-seed form, and every `JmoRng.NonDeterministic()` call site is tracked migration debt. Cache one instance per owning scope; **never** allocate one per call inside a loop. Never call `FromRawStreamName` directly.
+**Construction and lifetime:** where the project names its random streams, create each instance through that stream helper (find it with `CreateRng(`), so one parent seed replays the run; `new JmoRng(int seed)` is the explicit-seed form, and `JmoRng.NonDeterministic()` is only for a roll no replay needs. Cache one instance per owning scope; **never** allocate one per call inside a loop. Never call `FromRawStreamName` directly.
 
 **Range asymmetry:** `GetRndInRange(float min, float max)` throws `ArgumentException` on min > max, while the `int` overload is inclusive with no validation, so the caller guards inspector-driven ranges with `Math.Min`/`Math.Max`.
 

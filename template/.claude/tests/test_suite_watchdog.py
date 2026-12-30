@@ -9,6 +9,13 @@ ROOT = Path(__file__).resolve().parents[2]
 LIB = ROOT / '.claude/scripts/GodotProcess.ps1'
 SUITE = ROOT / '.claude/scripts/run_test_suite.ps1'
 failures = []
+CRASH_LOG = '''handle_crash: Program crashed with signal 11
+Engine version: Godot Engine
+[1] /lib/libc.so.6(+0x1) [0x1]
+    [1] void Godot.Node.Free() (/root/godot/Node.cs:1)
+    [2] void Sample.Bag.Drop() (/game/Bag.cs:15)
+    [3] void Sample.Robber.Hit() (/game/Robber.cs:20)'''
+BY = {'dropped': 'load-and-drop', 'freed': 'free-on-refcounted', 'failed': 'failed-load', 'earlier': 'load-and-drop'}
 
 
 def check(name, ok, detail=''):
@@ -158,6 +165,7 @@ function Start-IsolatedNativeProcess {
     ($Arguments -join ' ') | Add-Content (Join-Path $repo 'launch.args')
     if ($env:PROOF_LOG_MODE -ne 'none') {
         "Vulkan attempt $global:launches" | Set-Content $godotLog
+        if ($env:PROOF_LOG_MODE -eq 'crashed') { $env:PROOF_CRASH_LOG | Add-Content $godotLog }
         if ($env:PROOF_LOG_MODE -eq 'connected') { 'GodotGdUnit4RestApi:: Waiting for client connecting' | Add-Content $godotLog }
     }
     $p=[pscustomobject]@{Id=1234;Handle=1}
@@ -171,7 +179,7 @@ if ($env:PROOF_RECORD_BUDGET) {
         param($Process, $TimeoutMs, $GodotLog, $WrapperLog, [switch] $NoGodotRuntime, [scriptblock] $SilenceBudget, [scriptblock] $GameCrashed)
         $b = if ($SilenceBudget) { & $SilenceBudget } else { 'none' }
         "$b" | Add-Content (Join-Path $repo 'budget.log')
-        'stall-hang'
+        if ($env:PROOF_LOG_MODE -eq 'crashed') { 'game-crashed' } else { 'stall-hang' }
     }
 }
 $ast=[System.Management.Automation.Language.Parser]::ParseFile($env:PROOF_SUITE,[ref]$null,[ref]$null)
@@ -180,6 +188,7 @@ $loop=$ast.Find({param($a) $a -is [System.Management.Automation.Language.WhileSt
 . ([scriptblock]::Create($loop.Extent.Text))
 '''
     env['PROOF_SUITE'] = str(SUITE)
+    env['PROOF_CRASH_LOG'] = CRASH_LOG
 
     def run_loop(name, log_mode, timeout_ms, results_root=None, stale=False, filter_text='', stall_ms=0, timed_ms=0,
                  record_budget=False):
@@ -232,6 +241,57 @@ $loop=$ast.Find({param($a) $a -is [System.Management.Automation.Language.WhileSt
     check('the shipped attempt loop gives a run silent in a selected case its declared budget before ending it as a stall',
           p.returncode == 124 and 'reason=stall-hang' in p.stdout and budgets(root) == ['1500', '1500'],
           p.stdout + p.stderr + str(budgets(root)))
+    root, p = run_loop('crashed', 'crashed', 20000, record_budget=True)
+    check('a crashed game names its crash on both attempts and is never green',
+          p.returncode == 124 and p.stdout.count('reason=game-crashed') == 2 and
+          p.stdout.count('CAUSE=ENGINE_CRASH') == 2 and 'STATUS=DONE' not in p.stdout, p.stdout + p.stderr)
+
+    causes = r'''
+$ErrorActionPreference='Stop'
+. $env:PROOF_LIB
+$log=Join-Path $env:PROOF_ROOT 'cause.log'
+$fatal='FATAL: Condition "gchandle.is_released()" is true.'
+foreach ($case in @(
+    @('engine', $env:PROOF_CRASH_LOG), @('dropped', $fatal), @('freed', "ERROR: Can't free a RefCounted object.`n$fatal"),
+    @('failed', "ERROR: Failed loading resource: res://a.tres.`nERROR: System.InvalidOperationException: Handle is not initialized.`nERROR: $fatal"),
+    @('earlier', "ERROR: Failed loading resource: res://a.tres.`nERROR: a later test's own error.`nERROR: $fatal"),
+    @('clean', 'all good'))) {
+    $case[1] | Set-Content $log
+    "$($case[0])=" + ((@(Get-CrashCause -Path (Join-Path $env:PROOF_ROOT 'absent.log'), $log)) -join ' ')
+}
+'''
+    p = subprocess.run(['pwsh', '-NoProfile', '-Command', causes], env=env, capture_output=True, text=True)
+    said = dict(line.split('=', 1) for line in p.stdout.splitlines() if '=' in line)
+    check('a crash the engine reports names its signal and the first project frame',
+          'CAUSE=ENGINE_CRASH' in said.get('engine', '') and 'signal 11' in said['engine'] and
+          'Sample.Bag.Drop' in said['engine'] and 'Godot.Node.Free' not in said['engine'], p.stdout + p.stderr)
+    for kind in BY:
+        check(f'a released gchandle after {kind} evidence is blamed on that and nothing else',
+              f'CAUSE=GCHANDLE_RELEASED by={BY[kind]} ' in said.get(kind, ''), p.stdout + p.stderr)
+    check('a log that names no crash gets no cause', said.get('clean') == '', p.stdout + p.stderr)
+
+    if sys.platform == 'linux':
+        planted = r'''
+$ErrorActionPreference='Stop'
+. $env:PROOF_LIB
+$log=Join-Path $env:PROOF_ROOT 'game.log'; $fake=Join-Path $env:PROOF_ROOT 'Godot_fake'
+Copy-Item /bin/sh $fake; & chmod +x $fake
+function Start-Fake([string[]] $Extra) { Start-Process $fake -ArgumentList (@('-c', '"sleep 60; :"', 'x') + $Extra) -PassThru }
+$editor = Start-Fake @('--build-solutions'); $game = Start-Fake @('--log-file', $log)
+try {
+    $seen=@{}
+    "alive=$(Test-GameCrashed -RootPid $PID -Seen $seen -GodotLog $log)"
+    & kill -9 $editor.Id; $editor.WaitForExit()
+    "editor=$(Test-GameCrashed -RootPid $PID -Seen $seen -GodotLog $log)"
+    & kill -SEGV $game.Id; $game.WaitForExit()
+    "game=$(Test-GameCrashed -RootPid $PID -Seen $seen -GodotLog $log)"
+}
+finally { foreach ($x in $editor, $game) { if (-not $x.HasExited) { $x.Kill($true) } } }
+'''
+        p = subprocess.run(['pwsh', '-NoProfile', '-Command', planted], env=env, capture_output=True, text=True)
+        check('on Linux the run\'s own game counts as crashed once it is gone, an editor pass never does',
+              p.stdout.split() == ['alive=False', 'editor=False', 'game=True'], p.stdout + p.stderr)
+
     for tagged, results_root in (('tagged', None), ('non-tagged', '')):
         root, p = run_loop('args-' + tagged, 'plain', 50, results_root=results_root)
         launches = (root / 'launch.args').read_text().splitlines()

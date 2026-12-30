@@ -1215,7 +1215,7 @@ function Register-OverlapSignature {
 function Get-OverlapSignatureKind {
     param([string] $SkipKind = '', [int] $ExitCode = 0, [string] $GodotLog = '', [string] $Platform = (Get-HostPlatform))
     Set-StrictMode -Version Latest
-    if ($SkipKind -eq 'refcounted-free-fatal') { return $null }
+    if ($SkipKind -eq 'gchandle-fatal') { return $null }
     if ($SkipKind -and $SkipKind -in $script:OverlapSignatureKinds) { return $SkipKind }
     if (Test-NativeCrashExit -ExitCode $ExitCode -Platform $Platform) { return 'testhost-native-crash' }
     try {

@@ -436,22 +436,60 @@ function Test-NativeCrashExit {
 
 # True once a Godot started under $RootPid has died of a crash. Call it on every poll with the same $Seen table: an exit
 # code can be read only through a handle taken while the process lived. Windows reports a crash as the exception's own code,
-# a negative number below the -1 a kill leaves. Linux gives no exit code for another process's child, so there it stays false.
+# a negative number below the -1 a kill leaves. Linux gives no exit code for another process's child, so there the game that
+# writes $GodotLog counts as crashed once it is gone: a game that quit normally leaves a runner that ends within the caller's
+# grace, and an editor pass, which names no such log, is never counted.
 function Test-GameCrashed {
-    param([Parameter(Mandatory)] [int] $RootPid, [Parameter(Mandatory)] [hashtable] $Seen)
+    param([Parameter(Mandatory)] [int] $RootPid, [Parameter(Mandatory)] [hashtable] $Seen, [string] $GodotLog = '',
+          [string] $Platform = (Get-HostPlatform))
+    $linux = $Platform -eq 'linux'
     foreach ($game in @(Get-Process -Name 'Godot*' -ErrorAction SilentlyContinue)) {
         if ($Seen.ContainsKey($game.Id)) { continue }
         $map = Get-ProcSnapshot
         $proc = $map[[int] $game.Id]
         if (-not $proc) { continue }
         $ours = Test-ChainReachesPid -Proc $proc -Map $map -RootPid $RootPid -MaxHops 8
+        if ($linux) { $ours = $ours -and $GodotLog -and ([string] $proc.CommandLine).Contains($GodotLog) }
         try { if ($ours) { $null = $game.Handle } } catch { $ours = $false }
         $Seen[$game.Id] = if ($ours) { $game } else { $null }
     }
     foreach ($game in @($Seen.Values)) {
-        try { if ($game -and $game.HasExited -and $game.ExitCode -lt -1) { return $true } } catch { }
+        try { if ($game -and $game.HasExited -and ($linux -or $game.ExitCode -lt -1)) { return $true } } catch { }
     }
     return $false
+}
+
+# What killed a game, as its logs tell it: a CAUSE line and where to look, or nothing when no log names a crash. A released
+# gchandle has three known causes and the fatal itself reads the same for each, so the evidence logged beside it decides.
+function Get-CrashCause {
+    param([string[]] $Path)
+    $lines = @(foreach ($file in $Path) { if ($file -and (Test-Path -LiteralPath $file)) { Get-Content -LiteralPath $file } })
+    if ($lines -match 'gchandle\.is_released') {
+        # A failed load counts only as the last error before the fatal: a test that loads a broken file on purpose logs one too.
+        $errors = @($lines -match '^\s*(\w+ )?ERROR:' -notmatch 'Handle is not initialized')
+        $fatalAt = [Array]::FindIndex([string[]] $errors, [Predicate[string]] { param($e) $e -match 'gchandle\.is_released' })
+        $last = if ($fatalAt -gt 0) { $errors[$fatalAt - 1].Trim() } else { '' }
+        $freed = @($lines -match 'Can.t free a RefCounted')
+        if ($last -match 'Failed loading resource|referenced non-existent resource') {
+            "CAUSE=GCHANDLE_RELEASED by=failed-load  A load failed and dropped what it had half built: $last"
+            '  Fix the broken reference first; the crash follows from it.'
+        }
+        elseif ($freed) {
+            "CAUSE=GCHANDLE_RELEASED by=free-on-refcounted  $($freed[0].Trim())"
+            '  Every Resource is RefCounted, so Free() on one kills the host later. Sweep: python3 .claude/hooks/refcounted_free_guard.py'
+        }
+        else {
+            'CAUSE=GCHANDLE_RELEASED by=load-and-drop  A scripted resource was loaded by path, dropped, and loaded again before its finalizer ran (Godot #83762).'
+            '  Load it through the project''s pinning loader, which keeps what it loads.'
+        }
+        '  The site is often in another suite than the one that died.'
+        return
+    }
+    $at = 0
+    while ($at -lt $lines.Count -and $lines[$at] -notmatch 'Program crashed') { $at++ }
+    if ($at -ge $lines.Count) { return }
+    $frame = @($lines[$at..($lines.Count - 1)] -match '^\s*\[\d+\] \S+ [\w.]+\.[\w.<>`]+\(' -notmatch '^\s*\[\d+\] \S+ (Godot|System)\.') | Select-Object -First 1
+    "CAUSE=ENGINE_CRASH  $($lines[$at].Trim())$(if ($frame) { "  first project frame: $($frame.Trim())" })"
 }
 
 $script:ClockTicksPerSecond = 0

@@ -818,8 +818,8 @@ try {
         }
         $got = Get-OverlapSignatureKind -SkipKind '' -ExitCode -1073741795 -GodotLog $clean -Platform windows
         Assert-True 'T11 the native-crash exit code alone maps to testhost-native-crash' ($got -eq 'testhost-native-crash') "got=$got"
-        $got = Get-OverlapSignatureKind -SkipKind 'refcounted-free-fatal' -ExitCode 1 -GodotLog $clean
-        Assert-True 'T11 refcounted-free-fatal is never a kind' ($null -eq $got) "got=$got"
+        $got = Get-OverlapSignatureKind -SkipKind 'gchandle-fatal' -ExitCode 1 -GodotLog $clean
+        Assert-True 'T11 gchandle-fatal is never a kind' ($null -eq $got) "got=$got"
         $bad = Join-Path $work 'godot_cache.log'
         [System.IO.File]::WriteAllText($bad, "ERROR: Unable to open file: user://cache/x.bin`n")
         $got = Get-OverlapSignatureKind -SkipKind '' -ExitCode 1 -GodotLog $bad
