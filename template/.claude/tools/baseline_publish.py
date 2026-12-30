@@ -37,6 +37,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import baseline_sync as sync  # noqa: E402
 import baseline_identity  # noqa: E402
 import autolearn_outcomes  # noqa: E402
+import vault_outbox  # noqa: E402
 import _git_run  # noqa: E402  (baseline_sync put hooks/ on the path)
 from _proof_runner import catalog  # noqa: E402
 
@@ -741,7 +742,76 @@ def _gh(cwd: Path, args: list[str]) -> subprocess.CompletedProcess[bytes]:
             f"gh {' '.join(args[:2])}", _once, retryable=_gh_reads_only(args))
     except OSError as exc:
         raise PublishError(f"gh {' '.join(args)} failed: {exc}") from exc
+    if result.returncode != 0 and args[:1] == ["pr"] and b"GraphQL is not available" in (result.stderr or b""):
+        return _gh_pr_rest(cwd, args)
     return result
+
+
+class _RestRefused(Exception):
+    """A `gh api` call that failed; carries its CompletedProcess."""
+
+
+def _gh_pr_rest(cwd: Path, args: list[str]) -> subprocess.CompletedProcess[bytes]:
+    """The `gh pr` calls this module makes, answered over REST in the shape it reads from gh. `gh pr` is built on
+    GraphQL, which a cloud session's proxy refuses."""
+    def option(name: str) -> str:
+        return args[args.index(name) + 1]
+
+    def api(*call: str):
+        answer = _gh(cwd, ["api", *call])
+        if answer.returncode != 0:
+            raise _RestRefused(answer)
+        return json.loads(_lf(answer.stdout).decode("utf-8") or "null")
+
+    def reply(value, code: int = 0) -> subprocess.CompletedProcess[bytes]:
+        text = value if isinstance(value, str) else json.dumps(value)
+        return subprocess.CompletedProcess(["gh", *args], code, (text + "\n").encode("utf-8"), b"")
+
+    def state_of(pull: dict) -> str:
+        return "MERGED" if pull.get("merged_at") else str(pull["state"]).upper()
+
+    action = args[1]
+    try:
+        if action in ("list", "create"):
+            remote = _git_text(cwd, ["remote", "get-url", "origin"])
+            repo = re.sub(r"\.git$", "", re.split(r"github\.com[:/]", remote)[-1])
+            if action == "list":
+                pulls = api(f"repos/{repo}/pulls?head={repo.split('/')[0]}:{option('--head')}&state={option('--state')}")
+                return reply([{"url": pull["html_url"], "state": state_of(pull)} for pull in pulls])
+            return reply(api("-X", "POST", f"repos/{repo}/pulls", "-f", f"title={option('--title')}",
+                             "-f", f"head={option('--head')}", "-f", f"base={option('--base')}",
+                             "-F", f"body=@{option('--body-file')}")["html_url"])
+        repo, number = args[2].split("github.com/", 1)[1].split("/pull/")
+        one = f"repos/{repo}/pulls/{number}"
+        if action == "merge":
+            return reply(api("-X", "PUT", f"{one}/merge", "-f", "merge_method=merge",
+                             "-f", f"sha={option('--match-head-commit')}"))
+        if action == "close":
+            api("-X", "POST", f"repos/{repo}/issues/{number}/comments", "-f", f"body={option('--comment')}")
+            return reply(api("-X", "PATCH", one, "-f", "state=closed"))
+        pull = api(one)
+        if action == "view":
+            state = state_of(pull)
+            merged = {"oid": pull["merge_commit_sha"]} if state == "MERGED" else None
+            return reply(state if "-q" in args else {"state": state, "mergeCommit": merged})
+        if action == "checks":
+            runs = api(f"repos/{repo}/commits/{pull['head']['sha']}/check-runs?per_page=100")["check_runs"]
+            if "--required" in args:
+                rules = api(f"repos/{repo}/rules/branches/{pull['base']['ref']}")
+                required = {check["context"] for rule in rules if rule["type"] == "required_status_checks"
+                            for check in rule["parameters"]["required_status_checks"]}
+                runs = [run for run in runs if run["name"] in required]
+            if not runs:
+                return subprocess.CompletedProcess(["gh", *args], 1, b"", b"no checks reported")
+            buckets = {"success": "pass", "neutral": "skipping", "skipped": "skipping"}
+            checks = [{"name": run["name"], "state": str(run["conclusion"] or run["status"]).upper(),
+                       "bucket": buckets.get(run["conclusion"], "fail") if run["conclusion"] else "pending",
+                       "link": run["details_url"]} for run in runs]
+            found = {check["bucket"] for check in checks}
+            return reply(checks, 1 if "fail" in found else 8 if "pending" in found else 0)
+    except _RestRefused as refused:
+        return refused.args[0]
+    raise PublishError(f"gh pr {action} has no REST form here")
 
 
 def _gh_text(cwd: Path, args: list[str]) -> str:
@@ -1049,17 +1119,19 @@ def _open_pr(worktree: Path, journal: dict, journal_path: Path, root: Path,
 
 
 def _landing_refusal(source: dict) -> str | None:
-    """Why the source commit is not on the project's `origin/main`, or None when it is. A worktree source is a
+    """Why the source commit is not on the project's default branch, or None when it is. A worktree source is a
     baseline author's own tree and a repository with no `origin` has nothing to land onto: neither is checked."""
     if source["kind"] != "commit":
         return None
     repo = Path(source["repo"])
     if _git(repo, ["remote", "get-url", "origin"], check=False).returncode != 0:
         return None
-    if _git(repo, ["fetch", "-q", "origin", "main"], check=False).returncode != 0:
-        return "origin/main could not be fetched, so the landing is unknown"
-    landed = _git(repo, ["merge-base", "--is-ancestor", source["commit"], "origin/main"], check=False)
-    return None if landed.returncode == 0 else f"source commit {source['commit'][:12]} is not on origin/main yet"
+    ref = vault_outbox.default_branch(lambda *call: _git(repo, list(call), check=False))
+    branch = _git_text(repo, ["rev-parse", "--abbrev-ref", ref]) if ref else "origin/main"
+    if _git(repo, ["fetch", "-q", "origin", branch.removeprefix("origin/")], check=False).returncode != 0:
+        return f"{branch} could not be fetched, so the landing is unknown"
+    landed = _git(repo, ["merge-base", "--is-ancestor", source["commit"], branch], check=False)
+    return None if landed.returncode == 0 else f"source commit {source['commit'][:12]} is not on {branch} yet"
 
 
 def _publish(worktree: Path, journal: dict, journal_path: Path, root: Path,

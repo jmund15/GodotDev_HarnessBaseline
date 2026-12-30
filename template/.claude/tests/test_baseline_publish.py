@@ -1227,6 +1227,25 @@ def test_the_merge_waits_until_the_source_commit_is_on_origin_main() -> None:
         assert journal["steps"][5]["status"] == "red", journal["steps"]
 
 
+def test_a_source_lands_on_the_projects_own_default_branch() -> None:
+    publish = _load_publish()
+    with _fixture() as path:
+        project = _remote(path)
+        root = path / "consumer"
+        _init_repo(root)
+        _write(root / "a.txt", b"a\n")
+        _commit(root, "landed")
+        subprocess.run(["git", "-C", str(root), "remote", "add", "origin", str(project)], check=True)
+        push = ["git", "-C", str(root), "push", "-q", "origin", "HEAD:refs/heads/master"]
+        subprocess.run(push, check=True)
+        subprocess.run(["git", "-C", str(root), "fetch", "-q", "origin"], check=True)
+        _write(root / "a.txt", b"b\n")
+        source = {"kind": "commit", "repo": str(root), "commit": _commit(root, "not landed")}
+        assert "not on origin/master" in (publish._landing_refusal(source) or ""), publish._landing_refusal(source)
+        subprocess.run(push, check=True)
+        assert publish._landing_refusal(source) is None
+
+
 def test_open_only_is_a_resume_flag_and_excludes_dry_run() -> None:
     publish = _load_publish()
     for argv in (["--open-only", "--from-commit", "HEAD"], ["--resume", "x", "--open-only", "--dry-run"]):
@@ -2913,6 +2932,87 @@ def _with_replay(outcomes, call):
             mock.patch.object(publish, "_resolve_gh", lambda: "gh"), \
             contextlib.redirect_stderr(io.StringIO()):
         return publish, calls, call(publish)
+
+
+def _rest_only_github(routes, asked):
+    """`gh` in a session whose proxy refuses GraphQL: every `gh pr` fails, `gh api` answers from `routes`."""
+    def run(cmd, *_args, **_kwargs):
+        args = cmd[1:]
+        asked.append(args)
+        if args[0] == "pr":
+            return subprocess.CompletedProcess(cmd, 1, b"", b"HTTP 403: GitHub GraphQL is not available from here; use the REST API")
+        method = args[args.index("-X") + 1] if "-X" in args else "GET"
+        path = next(arg for arg in args[1:] if arg.startswith("repos/"))
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(routes[(method, path)]).encode(), b"")
+    return run
+
+
+def test_without_graphql_every_pr_step_is_answered_over_rest() -> None:
+    from unittest import mock
+    publish = _load_publish()
+    url, base = "https://github.com/o/r/pull/7", "repos/o/r/"
+    pull = {"html_url": url, "state": "open", "merged_at": None, "merge_commit_sha": "t" * 40,
+            "head": {"sha": "a" * 40, "ref": "publish/x"}, "base": {"ref": "main"}}
+
+    def check(name, status, conclusion):
+        return {"name": name, "status": status, "conclusion": conclusion, "details_url": "https://ci/actions/runs/7/job/1"}
+
+    runs = {"check_runs": [check("root", "completed", "success"), check("lane", "completed", "failure"),
+                           check("slow", "in_progress", None)]}
+    routes = {
+        ("GET", base + "pulls?head=o:publish/x&state=all"): [pull],
+        ("POST", base + "pulls"): pull,
+        ("GET", base + "pulls/7"): pull,
+        ("GET", base + "commits/" + "a" * 40 + "/check-runs?per_page=100"): runs,
+        ("GET", base + "rules/branches/main"): [{"type": "deletion"}, {
+            "type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "root"}]}}],
+        ("PUT", base + "pulls/7/merge"): {"merged": True},
+        ("POST", base + "issues/7/comments"): {},
+        ("PATCH", base + "pulls/7"): {},
+    }
+    asked = []
+    with _fixture() as path, mock.patch.object(publish, "_resolve_gh", lambda: "gh"):
+        _init_repo(path / "wt")
+        subprocess.run(["git", "-C", str(path / "wt"), "remote", "add", "origin", "https://github.com/o/r.git"], check=True)
+        with mock.patch.object(publish, "_gh_run", _rest_only_github(routes, asked)):
+            def gh(*args):
+                done = publish._gh(path / "wt", ["pr", *args])
+                return done.returncode, done.stdout.decode(), done.stderr.decode()
+
+            code, out, _ = gh("list", "--head", "publish/x", "--state", "all", "--json", "url,state")
+            assert (code, json.loads(out)) == (0, [{"url": url, "state": "OPEN"}]), out
+            code, out, _ = gh("create", "--head", "publish/x", "--base", "main", "--title", "t", "--body-file", "b.md")
+            assert (code, out.strip()) == (0, url), out
+            code, out, _ = gh("view", url, "--json", "state,mergeCommit")
+            assert json.loads(out) == {"state": "OPEN", "mergeCommit": None}, "an open PR's test merge is no merge: " + out
+            code, out, _ = gh("checks", url, "--required", "--json", "name,state,bucket")
+            assert (code, [(c["name"], c["bucket"]) for c in json.loads(out)]) == (0, [("root", "pass")]), out
+            code, out, _ = gh("checks", url, "--json", "name,state,link")
+            assert code == 1 and [c["state"] for c in json.loads(out)] == ["SUCCESS", "FAILURE", "IN_PROGRESS"], out
+            assert json.loads(out)[0]["link"].split("/job/")[0].endswith("/actions/runs/7"), out
+            runs["check_runs"] = []
+            code, out, err = gh("checks", url, "--required", "--json", "name,state,bucket")
+            assert code == 1 and "checks reported" in err, (out, err)
+            assert gh("merge", url, "--merge", "--match-head-commit", "a" * 40)[0] == 0
+            assert "sha=" + "a" * 40 in asked[-1], "the merge must be bound to the checked head: %r" % (asked[-1],)
+            pull.update(state="closed", merged_at="2026-01-01T00:00:00Z", merge_commit_sha="m" * 40)
+            assert json.loads(gh("view", url, "--json", "state,mergeCommit")[1]) == {
+                "state": "MERGED", "mergeCommit": {"oid": "m" * 40}}
+            assert gh("view", url, "--json", "state", "-q", ".state")[1].strip() == "MERGED"
+            assert gh("close", url, "--comment", "gone")[0] == 0 and "state=closed" in asked[-1], asked[-1]
+
+
+def test_a_rest_answer_that_fails_is_the_steps_failure() -> None:
+    from unittest import mock
+    publish = _load_publish()
+
+    def run(cmd, *_args, **_kwargs):
+        said = b"GitHub GraphQL is not available" if cmd[1] == "pr" else b"HTTP 409: Head branch was modified"
+        return subprocess.CompletedProcess(cmd, 1, b"", said)
+
+    with mock.patch.object(publish, "_resolve_gh", lambda: "gh"), mock.patch.object(publish, "_gh_run", run):
+        done = publish._gh(Path("."), ["pr", "merge", "https://github.com/o/r/pull/7", "--merge", "--match-head-commit", "a"])
+    assert done.returncode == 1 and b"409" in done.stderr, done
 
 
 def test_a_push_that_resets_once_is_retried() -> None:

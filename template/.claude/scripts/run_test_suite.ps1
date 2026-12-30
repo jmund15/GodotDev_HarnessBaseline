@@ -673,7 +673,7 @@ try {
         $gamesSeen = @{}
         $attemptState = Wait-SuiteAttempt -Process $p -TimeoutMs $TimeoutMs -GodotLog $godotLog -WrapperLog $log -NoGodotRuntime:$NoGodotRuntime `
             -SilenceBudget { Get-FilterSilenceBudgetMs -Repo $repo -Filter $Filter } `
-            -GameCrashed { Test-GameCrashed -RootPid $p.Id -Seen $gamesSeen }
+            -GameCrashed { Test-GameCrashed -RootPid $p.Id -Seen $gamesSeen -GodotLog ($godotLog -replace '\\', '/') }
         $sw.Stop()
         $secs = [math]::Round($sw.Elapsed.TotalSeconds, 1)
 
@@ -685,6 +685,11 @@ try {
             else { Clear-TestRunners -Repo $repo -Site "suite:$Label:hang" }
             if (-not $NoGodotRuntime -and -not $HeldCheckout) { Wait-PipeDrained -Repo $repo -SettleMs (Get-PipeSettleMs -UniquePipe $false -Attempt $attempt) }
             Save-HungGodotLog -GodotLog $godotLog -Attempt $attempt
+            $cause = @(Get-CrashCause -Path $godotLog, $log, $errLog)
+            if (-not $cause -and $attemptState -eq 'game-crashed') {
+                $cause = 'CAUSE=UNKNOWN  The game died and no log says why. A stack overflow, an unhandled exception or a kill from outside leaves no line.'
+            }
+            $cause | Write-Output
             if ($attempt -lt $maxAttempts) {
                 Write-Output "RETRY=HANG  label=$Label  attempt=$attempt  elapsed=${secs}s  reason=$attemptState  (tree-killed PID $($p.Id); re-running once)"
                 continue
@@ -698,10 +703,10 @@ try {
         $code = $p.ExitCode
         if ($HeldCheckout) { Clear-OwnTree -Site "own-tree:$Label" }
         # These are NOT one condition. Reporting them all as "connect failed" sends the reader after
-        # the pipe when the cause is a RefCounted Free() in some suite's teardown, so name which
+        # the pipe when the cause is a resource the engine lost, so name which
         # signature actually matched — ordered most-specific first.
         $skipSignatures = [ordered]@{
-            'refcounted-free-fatal' = 'gchandle\.is_released'
+            'gchandle-fatal'        = 'gchandle\.is_released'
             'executor-connect'      = 'GodotRuntimeExecutor failed|Connection timeout|Failed to bind socket|The server returned an unexpected status code'
             'run-aborted'           = 'Test Run Aborted'
         }
@@ -741,12 +746,7 @@ try {
         if ($code -ne 0) { Write-FailureLines -OwnTrx $passTrx -Since $runStartedAt }
         if ($skip) {
             Write-Output "WARN=SILENT_SKIP_SIGNATURE  signature=$skipKind  (persisted after retry -- results INVALID, counts prove nothing)"
-            if ($skipKind -eq 'refcounted-free-fatal') {
-                Write-Output 'CAUSE=REFCOUNTED_FREE  A Free() on a RefCounted (every Resource is one) released its gchandle; the finalizer then killed the host.'
-                Write-Output '  It is NOT a pipe/connect failure, and the faulting teardown is usually in a DIFFERENT suite than the one that died.'
-                Write-Output '  Name it: grep the log for "Can.t free a RefCounted" -- those ERROR lines carry the faulting type.'
-                Write-Output '  Sweep it: python .claude/hooks/refcounted_free_guard.py'
-            }
+            Get-CrashCause -Path $godotLog, $log, $errLog | Write-Output
             Write-Output '  Before bisecting the change under test: re-run this exact filter in the PRIMARY checkout. A fresh worktree is not a control'
             Write-Output '  (.runsettings is gitignored, .godot is cold). Bisect the FILTER, not the code.'
         }
