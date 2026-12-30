@@ -260,7 +260,7 @@ public partial class AISteeringProcessor3D : Node, IBlackboardProvider
 
 ## Stat-Driven AI
 
-AI reads stats so buffs, debuffs and per-creature stat sheets change behavior without code. AI attributes live in `Global/Attributes/AI/`. A sensor resizes from a stat only through its `_rangeDefinition`, as `NPCs/sight_sensor.tscn` does with `sight_range`.
+AI reads stats so buffs, debuffs and per-creature stat sheets change behavior without code. A sensor resizes from a stat only through its `_rangeDefinition`: give it the attribute resource that holds the range.
 
 | Component | Type | Purpose |
 |-----------|------|---------|

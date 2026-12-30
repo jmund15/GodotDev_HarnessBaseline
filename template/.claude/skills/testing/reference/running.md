@@ -22,7 +22,7 @@ That import is the run's one editor pass, so a run skips gdUnit4's own (`RECOMPI
 
 **Omit `-TimeoutMs` for the default ceiling.** The ceiling is the sum of every recorded unit and tier duration (`Get-SuiteDefaultCeilingMs`, `GodotProcess.ps1` owns the values). A run still writing progress may run to 3× it. A run silent for `SuiteStallMs` plus the longest `[TestCase(Timeout=)]` among the cases its filter selects is killed (`stall-hang`): a case prints nothing while it runs, so it may be silent for the budget it declares. An explicit `-TimeoutMs` overrides the ceiling.
 
-A separate 90 s runtime-boot watchdog stops an attempt whose fresh Godot log never reaches `Waiting for client connecting`; it retries once and keeps `godot_test.hang<n>.log` for each hung attempt. A final hang still reports `STATUS=HANG`, never green.
+A separate 90 s runtime-boot watchdog stops an attempt whose fresh Godot log never reaches `Waiting for client connecting`; it retries once and keeps `godot_test.hang<n>.log` for each hung attempt. A final hang still reports `STATUS=HANG`, never green. A game that dies ends the attempt after a 20 s grace with `reason=game-crashed`, and a `CAUSE=` line gives what the logs say killed it: read that line, not the hang.
 
 ## On-demand batteries outside the gate
 
@@ -45,7 +45,7 @@ A `Tests/<X>/` directory outside `/regression_gate`'s filters is an on-demand ba
 
 Trigger kinds: `testhost-native-crash`, `executor-connect`, `run-aborted`, `cache-file-error`
 
-`refcounted-free-fatal` is never a trigger; it follows `CAUSE=REFCOUNTED_FREE` to the load-and-drop hunt. A test that goes red only under overlap is a defect to root-cause, not a trigger.
+`gchandle-fatal` is never a trigger; follow its `CAUSE=GCHANDLE_RELEASED by=<cause>` line. A test that goes red only under overlap is a defect to root-cause, not a trigger.
 
 **Who acts:** the session that sees the candidate. It does not ask first. It commits but does not push.
 
