@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Guard against Export VALUE LOSS in .tres / .tscn files -- two shapes, one C# default index.
 
-Shape 1 -- null-strip (`+Field = null` ADDED). An editor resave of a scene whose script
+Both are read by comparing each block (a node, a sub-resource) with itself before the change, never line by line: a
+setting belongs to its block, and a block that now runs another script has no old setting to lose.
+
+Shape 1 -- null-strip (`Field = null` GAINED). An editor resave of a scene whose script
 grew a new [Export] writes previously-omitted Exports as explicit `Field = null`; on load
 null coerces to type-zero, not the C# field-init default, so a MEANINGFUL default
 (`= true`, `MaxSlots = 24`, `NodePath _childPath = "Child"`) is lost with a green
 build (a scene's `GetNode(empty)` NRE).
 
-Shape 2 -- vanished line (`-Field = value` REMOVED, no replacement). Since 4.7.1 the text
+Shape 2 -- vanished line (`Field = value` gone from its block). Since 4.7.1 the text
 saver OMITS every script property equal to its C# default (resource_format_text.cpp,
 `PropertyUtils::get_property_default_value`), so a resave legitimately deletes
 `StrengthRequired = 1` when the C# default is 1 -- a diff that reads exactly like data
@@ -45,11 +48,12 @@ from _hook_parts import bounded_report  # noqa: E402
 sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 sys.stderr.reconfigure(encoding="utf-8", newline="\n")
 
-# An added scene line `+Field = null` -- Field is a leading-Uppercase Export or a
-# leading-underscore private Export (this project's `[Export] private _field` form).
-ADDED_NULL = re.compile(r"^\+(_?[A-Za-z][A-Za-z0-9_]*)\s*=\s*null\s*$")
-# Any property assignment line, either diff side. Engine keys are never [Export]s.
-PROP_LINE = re.compile(r"^([-+])(_?[A-Za-z][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
+# A property assignment line: a leading-Uppercase Export or a leading-underscore private one
+# (this project's `[Export] private _field` form). Engine keys are never [Export]s.
+PROP_LINE = re.compile(r"^(_?[A-Za-z][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
+BLOCK_HDR = re.compile(r"^\[(gd_scene|gd_resource|ext_resource|sub_resource|node|resource|connection|editable)\b(.*)\]\s*$")
+ATTR = re.compile(r'(\w+)="([^"]*)"')
+EXT_REF = re.compile(r'^ExtResource\("([^"]*)"\)$')
 ENGINE_KEYS = {"script", "resource_name", "resource_local_to_scene"}
 FILE_HDR = re.compile(r"^\+\+\+ b/(.*)$")
 
@@ -162,64 +166,80 @@ def canon_tres(value: str):
 
 
 def diff_lines(worktree=False):
-    cmd = ["git", "diff", "-U0", "--no-color"]
+    # Whole files, so each side of the diff can be read back as its blocks.
+    cmd = ["git", "diff", "-U1000000", "--no-color"]
     cmd += ["HEAD"] if worktree else ["--cached"]
     cmd += ["--", "*.tres", "*.tscn"]
     return _git_run.run(cmd[1:], env=_GIT_ENV).text.splitlines()
 
 
-def scan_diff(worktree=False):
-    """Return (added_nulls, vanished): added_nulls = [(path, field)] per added `Field = null`;
-    vanished = [(path, field, old_value)] per removed `Field = value` whose file gains no
-    `+Field = ...` line (the property is GONE, not changed)."""
-    added_nulls = []
-    removed = {}   # path -> {field: value}
-    readded = {}   # path -> {field}
-    current = None
-    removed_node = False
-    lines = diff_lines(worktree)
-    for index, line in enumerate(lines):
+def changed_files(lines):
+    """Yield (path, old lines, new lines) for each changed file the new side still has."""
+    path, old, new, in_hunk = None, [], [], False
+    for line in [*lines, "diff --git"]:
         line = line.rstrip("\r")
-        if line.startswith(("@@", "diff --git", "+[", " [")):
-            removed_node = False
-        if line.startswith("-["):
-            # A removed block is whole unless a block of its kind is added after it in the hunk
-            # (a rename or re-id can hide a strip). A node re-added as an instance takes its
-            # properties from the instanced scene, so its old lines were moved, not stripped.
-            removed_node = True
-            kind = line[2:].split(" ", 1)[0].rstrip("]")
-            for following in lines[index + 1:]:
-                if following.startswith(("@@", "diff --git")):
-                    break
-                if following.startswith("+[" + kind) and "instance=" not in following:
-                    removed_node = False
-                    break
-        if removed_node and line.startswith("-"):
-            continue
-        hdr = FILE_HDR.match(line)
-        if hdr:
-            current = hdr.group(1)
-            continue
-        if line.startswith("+++ /dev/null"):
-            current = None
-            continue
-        if line.startswith(("+++", "---")) or current is None:
-            continue
-        m = ADDED_NULL.match(line)
-        if m:
-            added_nulls.append((current, m.group(1)))
-        p = PROP_LINE.match(line)
-        if not p or p.group(2) in ENGINE_KEYS:
-            continue
-        sign, field, value = p.groups()
-        if sign == "-":
-            removed.setdefault(current, {})[field] = value
+        if line.startswith("diff --git"):
+            if path is not None:
+                yield path, old, new
+            path, old, new, in_hunk = None, [], [], False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif not in_hunk:
+            hdr = FILE_HDR.match(line)
+            path = hdr.group(1) if hdr else path
         else:
-            readded.setdefault(current, set()).add(field)
-    vanished = [(path, field, value)
-                for path, fields in removed.items()
-                for field, value in fields.items()
-                if field not in readded.get(path, ())]
+            if line[:1] in (" ", "-"):
+                old.append(line[1:])
+            if line[:1] in (" ", "+"):
+                new.append(line[1:])
+
+
+def read_blocks(lines):
+    """A scene's blocks: key -> (the script it runs, {field: value}). A sub-resource is keyed by its id, a node by its
+    name and parent."""
+    scripts, blocks, block = {}, {}, None
+    for line in lines:
+        hdr = BLOCK_HDR.match(line)
+        if hdr:
+            kind, attrs = hdr.group(1), dict(ATTR.findall(hdr.group(2)))
+            block = None
+            if kind == "ext_resource":
+                scripts[attrs.get("id")] = attrs.get("path")
+            elif kind in ("sub_resource", "node", "resource"):
+                block = blocks.setdefault((kind, attrs.get("id") if kind == "sub_resource" else attrs.get("name"),
+                                           attrs.get("parent")), [None, {}])
+            continue
+        prop = PROP_LINE.match(line) if block is not None else None
+        if not prop:
+            continue
+        field, value = prop.groups()
+        if field == "script":
+            ref = EXT_REF.match(value)
+            block[0] = scripts.get(ref.group(1), value) if ref else value
+        elif field not in ENGINE_KEYS:
+            block[1][field] = value
+    return blocks
+
+
+def scan_diff(worktree=False):
+    """Return (added_nulls, vanished): added_nulls = [(path, field)] per `Field = null` a block gained;
+    vanished = [(path, field, old_value)] per field gone from a block that still runs the same script. A block that is
+    gone, or runs another script, has no field left to lose. A block under a new key that runs the script of one that is
+    gone may be that one renamed, so what no such block sets counts as vanished."""
+    added_nulls, vanished = [], []
+    for path, old_lines, new_lines in changed_files(diff_lines(worktree)):
+        old, new = read_blocks(old_lines), read_blocks(new_lines)
+        for key, (_, fields) in new.items():
+            before = old.get(key, (None, {}))[1]
+            added_nulls += [(path, field) for field, value in fields.items()
+                            if value == "null" and before.get(field) != "null"]
+        for key, (script, fields) in old.items():
+            heirs = [new[key]] if key in new else [block for other, block in new.items()
+                                                   if other not in old and other[0] == key[0]]
+            heirs = [kept for runs, kept in heirs if runs == script]
+            if heirs:
+                vanished += [(path, field, value) for field, value in fields.items()
+                             if not any(field in kept for kept in heirs)]
     return added_nulls, vanished
 
 

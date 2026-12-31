@@ -6747,6 +6747,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_tres_nullstrip_guard_blocks.py",
+      "layer": "godot",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_tres_nullstrip_guard_output.py",
       "layer": "godot",
       "sync": "auto"
