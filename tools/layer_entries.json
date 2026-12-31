@@ -1350,6 +1350,7 @@
     ".claude/tests/test_tres_format_guard.py": "godot",
     ".claude/tests/test_tres_format_worktree.py": "godot",
     ".claude/tests/test_tres_guard_registration.py": "godot",
+    ".claude/tests/test_tres_nullstrip_guard_blocks.py": "godot",
     ".claude/tests/test_tres_nullstrip_guard_output.py": "godot",
     ".claude/tests/test_tres_script_strip_guard_output.py": "godot",
     ".claude/tests/test_tres_script_strip_guard_shapes.py": "godot",
