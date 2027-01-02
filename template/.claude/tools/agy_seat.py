@@ -3,7 +3,8 @@
 each callable in a test.
 
 agy runs unchanged and headless on the owner's Google login, one fresh conversation per job (`-r` is refused, which
-bounds quota use). Nothing here reads, copies or forwards anything under ~/.gemini or calls a Google endpoint: agy
+bounds quota use). Only the runner goes on with a conversation, its own job's after the provider broke it off
+(`Agy.resumable`): a new run would pay for every turn again. Nothing here reads, copies or forwards anything under ~/.gemini or calls a Google endpoint: agy
 holds its own login.
 
 agy's `--settings` deny rules reach only its file, command, URL and MCP tools (the GOVERNED families); a browser,
@@ -68,6 +69,9 @@ FAMILY_RULES = ("read_file(*)", "write_file(*)", "command(*)", "read_url(*)")
 ALWAYS_DENY = ("execute_url(*)",)
 # agy wrote its terminal error step and then stayed alive past the result grace; `follow` ended its tree.
 ERRORED_RC = 87
+# What a resumed conversation is told. It holds the brief and every turn since.
+GO_ON = ("The provider broke off your last turn. Go on from where you stopped: what you wrote to files is still there, so "
+         "check the last one before you write it again. Then end with the full answer your brief asks for.\n")
 # How long agy's stdout may stay open after agy itself exits. A process agy started inherits the pipe, so
 # agy's exit alone does not close it and an EOF-only read would wait for that descendant's whole run.
 PIPE_DRAIN_SEC = 2.0
@@ -421,6 +425,18 @@ def _declared(path, writes, base):
         fnmatch.fnmatch(_norm(path), os.path.normcase(os.path.normpath(w))) for w in named if "*" in w)
 
 
+def _last_copy(answer):
+    """(text, value) of the last JSON document of `answer`: agy can print a turn's answer twice, one under the other.
+    Anything beside whole documents is an error, as it is to json.loads."""
+    at, value = len(answer) - len(answer.lstrip()), None
+    while True:
+        value, end = json.JSONDecoder().raw_decode(answer, at)
+        rest = len(answer) - len(answer[end:].lstrip())
+        if rest == len(answer):
+            return answer[at:end], value
+        at = rest
+
+
 def parse(text, model, rc, allowed_names, roots, schema=None, cell_files=None, writes=()):
     """The result envelope of one agy stream. A write outside `roots` fails the run unless `writes` holds it:
     the paths the job declared and the report file the launcher's prompt named. A read outside them fails only a
@@ -464,7 +480,7 @@ def parse(text, model, rc, allowed_names, roots, schema=None, cell_files=None, w
         try:
             fenced = re.fullmatch(r"```(?:json)?\s*\n(.*)\n```", answer, re.S)
             answer = fenced.group(1) if fenced else answer
-            structured = json.loads(answer)
+            answer, structured = _last_copy(answer)
             validate(structured, schema)
         except ValueError as exc:
             failed, structured = True, None
@@ -494,6 +510,16 @@ def parse(text, model, rc, allowed_names, roots, schema=None, cell_files=None, w
     if errored and not result_event:
         envelope["stop_reason"] = "terminal-error-step"
     return envelope
+
+
+def broken_off(text, envelope):
+    """The conversation of a run that ended on agy's error step with no result, else None. A fault the provider named
+    is a refusal a resume repeats, and a run that left its profile must not go on."""
+    events = _events(text)
+    if (envelope.get("stop_reason") != "terminal-error-step" or envelope["outsideProfile"]
+            or any(e.get("event") == "agy_error" for e in events)):
+        return None
+    return next((e.get("conversation_id") for e in events if e.get("event") == "init"), None)
 
 
 def claude_chain(workdir, own=True):
@@ -558,7 +584,6 @@ def stdin_text(root, appended, hookless_chain, schema, prompt):
 class Agy:
     """The runner's `agy` client (tools/job_call.py `Claude` states the interface)."""
 
-    resumes = False
     KINDS = ("scout", "lens", "reviewer", "author", "judge", "gate", "arm")  # `lens` reaches the retired-kind answer
     VALUE_FLAGS = ("-m", "-e", "-t", "-l", "-d", "-f", "-R", "-P", "-G", "-S", "-D", "-C", "-x", "-T", "-B", "-Q",
                    "-Y", "-a", "-Z")
@@ -662,6 +687,9 @@ class Agy:
         env["PWD"] = job.run_cwd.replace("\\", "/")
         argv = [*job.program, "--output-format", "stream-json", "--model", job.facts["SC_UPSTREAM"], "--settings",
                 job.settings_file, "--disable-slash-commands"]
+        if resume:
+            argv += ["--conversation", resume]
+            job.stdin = GO_ON
         argv += ["--effort", job.effort] if job.effort not in ("", "none") else []
         argv += ["--json-schema", os.path.abspath(job.schema)] if job.schema else []
         argv += ["--print-timeout", job.timeout + "s"] if job.timeout else []
@@ -695,6 +723,7 @@ class Agy:
         envelope = parse(text, job.facts["SC_UPSTREAM"], code, allowed(job.agy_builtins, job.agy_servers),
                          [job.run_cwd] + [os.path.abspath(d) for d in job.add_dirs], schema, bench_inputs(os.environ),
                          declared_writes(os.environ) + ([job.report] if job.report else []))
+        job.agy_broken = broken_off(text, envelope)
         output = json.dumps(envelope, ensure_ascii=False)
         if code == 0 and envelope["is_error"]:
             code = 1
@@ -702,6 +731,9 @@ class Agy:
             with open(job.progress, "ab") as fh:
                 fh.write(output.encode("utf-8", "surrogateescape") + b"\n")
         return code, output
+
+    def resumable(self, job):
+        return (job.agy_broken, "broken-off") if job.agy_broken else (None, None)
 
     def refusal_output(self, code):
         """A foreground launch that stopped before agy still leaves a result in <record>.out."""

@@ -625,17 +625,16 @@ def hold_child(proc):
 
 
 def run_to_result(job, files, helpers=()):
-    """The child, then its session resumed while it ends on a fault a resume cures (tools/sidecar_resume_check.py).
+    """The child, then its session resumed while it ends on a fault a resume cures (the client's `resumable`).
     A resume continues a paid session; it never starts the work again."""
     code = run_child(job, files, helpers=helpers)
-    if job.format != "stream-json" or not job_call.client(job.client).resumes:
-        return code
+    client = job_call.client(job.client)
     limit = int(os.environ.get("SC_COMPACT_RESUMES") or 3)
     for turn in range(1, limit + 1):
-        session, reason = sidecar_resume_check.classify(job.output.splitlines())
+        session, reason = client.resumable(job)
         if job.limited or code == TIMED_OUT or not session or ended_under(helpers):
             return code
-        print("[sidecar] run ended on a %s ending; resuming session %s with the brief (%d/%d)"
+        print("[sidecar] run ended on a %s ending; resuming session %s (%d/%d)"
               % (reason, session, turn, limit), file=sys.stderr)
         code = run_child(job, files, resume=session, helpers=helpers)
         lines = job.output.splitlines()
@@ -646,7 +645,7 @@ def run_to_result(job, files, helpers=()):
                           "before deliberate recovery." % turn)
             print(job.reason, file=sys.stderr)
             return code or 1
-    session, reason = sidecar_resume_check.classify(job.output.splitlines())
+    session, reason = client.resumable(job)
     if session and not job.limited:
         print("[sidecar] RESUME BUDGET EXHAUSTED after %d resumes: the run STILL ended on a %s ending, so the result "
               "below is that ending, NOT the deliverable. Raise SC_COMPACT_RESUMES, or shrink the read footprint."

@@ -645,9 +645,13 @@ class Claude:
     shape(job), declared_window(job); the run half: prepare(job), call(job, resume) -> (env, argv), stdin(job),
     stdout(out), stderr() (None leaves the child the runner's own), watched(job), bound(job),
     follow(job, proc, path), result(job, code, text) -> (code, output); and ok_line(job, probed),
-    refusal_output(code), login_help(job, unauthorized), `resumes`."""
+    refusal_output(code), login_help(job, unauthorized), and resumable(job) -> (session, reason) of an ended run that
+    `call(job, session)` can go on with, else (None, None)."""
 
-    resumes = True
+    def resumable(self, job):
+        import sidecar_resume_check
+        return (sidecar_resume_check.classify(job.output.splitlines()) if job.format == "stream-json"
+                else (None, None))
 
     def refuse_flags(self, argv, check=False):
         pass

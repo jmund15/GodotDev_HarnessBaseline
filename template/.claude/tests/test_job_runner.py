@@ -1050,6 +1050,30 @@ class Google(Planted):
                 got, _, err = self.google(script=script)
                 self.assertEqual((got, self.beside(".exit").strip()), (code, str(code)), err)
 
+    def test_a_google_run_the_provider_broke_off_goes_on_in_its_own_conversation(self):
+        broken = agy_stream("error_stall.jsonl")
+        code, _, err = self.google(script=[(broken, 1), (agy_stream("base.jsonl"), 0)])
+        self.assertEqual((code, len(Child.started)), (0, 2), err)
+        argv = Child.started[1].argv
+        self.assertEqual(argv[argv.index("--conversation") + 1], broken[0]["conversation_id"])
+        self.assertNotIn("Do the planted work.", Child.started[1].brief)
+        self.assertFalse(json.loads(self.beside(".out"))["is_error"])
+
+    def test_a_google_run_goes_on_only_after_a_break_nobody_named_and_never_without_end(self):
+        broken = agy_stream("error_stall.jsonl")
+        wrote = json.loads(json.dumps(broken[1]))
+        wrote["step_update"].update(step_type="tool", tool_name="write_to_file", tool_info={
+            "name": "write_to_file", "parameters": {"Path": str(self.tmp / "elsewhere.txt")}})
+        named = json.dumps({"status": "PERMISSION_DENIED", "code": 403, "short_error": "no access"})
+        for name, rows, said, starts in (("it breaks off every time", broken, b"", 4),
+                                         ("it had written outside its root", [broken[0], wrote, broken[2]], b"", 1),
+                                         ("the provider named a fault", broken, b"AGY_ERROR: %s\n" % named.encode(), 1)):
+            with self.subTest(name):
+                self.plant()
+                Child.said_err = said
+                code, _, err = self.google(script=[(rows, 1)])
+                self.assertEqual((code, len(Child.started)), (1, starts), err)
+
     def test_a_schema_the_cli_cannot_take_is_refused_before_it_is_asked_anything(self):
         schema = self.dir / "bad.json"
         schema.write_text(json.dumps({"type": "object", "anyOf": [{"required": ["a"]}]}), encoding="utf-8")
