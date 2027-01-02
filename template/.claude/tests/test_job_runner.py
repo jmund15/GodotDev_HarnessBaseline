@@ -1333,7 +1333,10 @@ class Reads(Planted):
 class Prompted(Planted):
     """What the prompt names by absolute path, so a child working in another checkout finds it."""
 
-    def prompt(self, record="spill/j.record.json", label="job", kind="author"):
+    def prompt(self, **how):
+        return self.loaded(**how).prompt
+
+    def loaded(self, record="spill/j.record.json", label="job", kind="author"):
         job = SimpleNamespace(prompt_file="brief.md", argv_prompt="", record=record, label=label,
                               profile={}, resume="", kind=kind, sealed=False)
         here = os.getcwd()
@@ -1342,7 +1345,7 @@ class Prompted(Planted):
             job_call.load_prompt(job)
         finally:
             os.chdir(here)
-        return job.prompt
+        return job
 
     def named(self, pattern, text):
         found = re.findall(pattern, text)
@@ -1362,6 +1365,28 @@ class Prompted(Planted):
             with self.subTest(name):
                 text = self.prompt(**how)
                 self.assertEqual(("Write your full report" in text, ".amend.md to you" in text), (False, True))
+
+    def test_an_agy_run_may_write_the_report_file_the_launcher_named_and_no_other_beside_it(self):
+        # 2027-01-02: three finished designs came back as exit 1 for writing the report their own prompt asked for,
+        # which lies in the fan-out folder, outside a run root in another repository.
+        fixture = Path(__file__).parent / "fixtures" / "agy" / "stream.jsonl"
+
+        def code(job, path):
+            rows = [json.loads(line) for line in fixture.read_text(encoding="utf-8").splitlines() if line.strip()]
+            for row in rows:
+                step = row.get("step_update") or {}
+                if step.get("tool_name") == "read_file":
+                    step["tool_name"] = step["tool_info"]["name"] = "write_file"
+                    step["tool_info"]["parameters"] = {"Path": str(path)}
+            vars(job).update(schema="", progress="", limited=False, add_dirs=[], run_cwd=str(self.dir / "elsewhere"),
+                             facts={"SC_UPSTREAM": "gemini-3.8-flash"}, agy_builtins=["Read", "Write"], agy_servers=[])
+            with mock.patch.dict(os.environ):
+                os.environ.pop("SC_JOB_WRITES", None)
+                return agy_seat.Agy().result(job, 0, "\n".join(json.dumps(row) for row in rows))[0]
+        author = self.loaded()
+        report = self.named(r"Write your full report to (\S+?\.md)\b", author.prompt)
+        self.assertEqual((code(author, report), code(author, report.with_name("other.md")),
+                          code(self.loaded(kind="scout"), report)), (0, 1, 1))
 
 
 class Binaries(Planted):

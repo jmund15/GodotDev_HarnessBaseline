@@ -422,8 +422,9 @@ def _declared(path, writes, base):
 
 
 def parse(text, model, rc, allowed_names, roots, schema=None, cell_files=None, writes=()):
-    """The result envelope of one agy stream. A write outside `roots` fails the run unless the job declared it
-    (`writes`). A read outside them fails only a bench cell (`cell_files` is a list, `bench_inputs`)."""
+    """The result envelope of one agy stream. A write outside `roots` fails the run unless `writes` holds it:
+    the paths the job declared and the report file the launcher's prompt named. A read outside them fails only a
+    bench cell (`cell_files` is a list, `bench_inputs`)."""
     readable = {_norm(f) for f in cell_files or ()}
     events = _events(text)
     init = next((e.get("init") for e in events if e.get("event") == "init"), None) or {}
@@ -693,7 +694,7 @@ class Agy:
                 schema = json.load(fh)
         envelope = parse(text, job.facts["SC_UPSTREAM"], code, allowed(job.agy_builtins, job.agy_servers),
                          [job.run_cwd] + [os.path.abspath(d) for d in job.add_dirs], schema, bench_inputs(os.environ),
-                         declared_writes(os.environ))
+                         declared_writes(os.environ) + ([job.report] if job.report else []))
         output = json.dumps(envelope, ensure_ascii=False)
         if code == 0 and envelope["is_error"]:
             code = 1
