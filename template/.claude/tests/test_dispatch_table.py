@@ -709,6 +709,14 @@ def test_a_running_job_line_names_what_was_asked_and_nothing_else():
         assert text.startswith("⏳ still running · 3") and not reason, (text, reason)
 
 
+def test_a_job_its_fan_out_holds_shows_what_it_waits_for_and_no_run_time():
+    with JobPlant() as plant:
+        plant.fanout({"label": "a"})
+        plant.row("a", hold="held until plan go resets")
+        text, _ = stop(plant)
+        assert text.splitlines()[1].endswith(" · a · waiting: held until plan go resets"), text
+
+
 def test_a_stop_while_the_fan_out_holds_a_job_keeps_it_in_sight():
     """A usage limit ends an attempt; the fan-out starts the job again at the plan's reset, any number of times."""
     with JobPlant() as plant:

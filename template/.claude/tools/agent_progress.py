@@ -179,8 +179,9 @@ class Progress:
                 self._call(ts, name, inp, None)
             elif body.get("state") in ("DONE", "TOOL_ERROR", "ERROR"):
                 self._result(ts, name, inp["command"], _text(info.get("output")))
-        elif event == "result":
+        elif event == "result":  # its usage sums the whole run, so it is no request's context
             self._say(ts, body.get("response"))
+        elif event == "step_update":
             usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
             total = sum(v for v in (usage.get("input_tokens"), usage.get("cache_read_tokens")) if isinstance(v, (int, float)))
             if total > 0 and ts is not None:

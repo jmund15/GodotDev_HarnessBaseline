@@ -261,4 +261,7 @@ agy = ap.read(str(agy_stream))
 check(agy.readable and agy.tools, "an agy stream is readable and its init lists the tools", str(agy.rows))
 check(len(agy.calls) >= 3 and agy.said, "agy tool steps count as calls and its answer is said", "%d %d" % (len(agy.calls), len(agy.said)))
 
+# The closing `result` row sums the run's requests, so it is never the context of one.
+check([tokens for _, tokens in agy.contexts] == [9769, 10145], "an agy step's own usage is its context", str(agy.contexts))
+
 print("test_agent_progress: %d passed, 0 failed" % PASS)

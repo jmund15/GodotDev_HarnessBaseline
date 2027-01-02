@@ -17,7 +17,8 @@
             - one that runs with nothing waiting on it blocks the turn and names the call that waits. So do a bench
               roster and a background shell. A payload with `stop_hook_active` never blocks for these.
             Last comes the running block: `⏳ still running · N · ctx 250k (25%)`, then one line per job,
-            `model · effort · plan · label · elapsed · ctx 376k · 2 compactions`; an unread or zero clause is omitted.
+            `model · effort · plan · label · elapsed · ctx 376k · 2 compactions`; an unread or zero clause is omitted,
+            and a waiting job shows `waiting: <what for>` in place of its elapsed time.
             A Workflow shows its agent count, its pins and its agents' summed compactions.
             An index line whose jobs all ended, were checked and were told is closed, so later reads skip it.
 
@@ -607,6 +608,12 @@ def _gauge(job):
     return None, 0
 
 
+def _wait_text(job):
+    """`waiting: <what for>` of a job held or short of room, so time spent waiting never reads as time spent running."""
+    message = (job.waiting or {}).get("message") if job.state == "waiting" else None
+    return "waiting: %s" % message if message else None
+
+
 def _running_line(job, now):
     """`model · effort · plan · label · elapsed · ctx · compactions` for one unfinished job; the plan is the one the job
     pays on, so the owner tells one plan's draw from another's. No engine script, launcher or agent-type name."""
@@ -624,7 +631,7 @@ def _running_line(job, now):
             _session_plan_name() or "this session's plan", _elapsed(now - job.at)]
     else:
         parts = [_sidecar_shown(job.model) if job.model else UNKNOWN, job.effort or UNKNOWN, job.plan, job.label,
-                 "queued" if job.state == "queued" else _elapsed(now - (job.began or now))]
+                 "queued" if job.state == "queued" else _wait_text(job) or _elapsed(now - (job.began or now))]
     return "  " + " · ".join([str(part) for part in parts if part] + gauge)
 
 
