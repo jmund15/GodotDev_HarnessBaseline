@@ -333,7 +333,9 @@ def load_credential(job):
 
 # ------------------------------------------------------------------ what the child reads
 def load_prompt(job):
-    """`job.prompt`: the brief, then the amendment line and, for an author, its report path."""
+    """`job.prompt`: the brief, then the amendment line and, for an author, its report path, kept as `job.report`
+    because a client that judges where a run wrote must accept it."""
+    job.report = ""
     if not job.prompt_file:
         job.prompt = " ".join(job.words)
     else:
@@ -345,10 +347,10 @@ def load_prompt(job):
                  "a delivered amendment overrides the brief, and your report names what you applied.")
         job.prompt += "" if job.sealed else amend % os.path.abspath(job.prompt_file)
         if job.kind == "author" and job.record and job.label:
-            report = os.path.join(os.path.dirname(os.path.abspath(job.record)),
-                                  re.sub(r"[^A-Za-z0-9._-]", "_", job.label) + ".md")
+            job.report = os.path.join(os.path.dirname(os.path.abspath(job.record)),
+                                      re.sub(r"[^A-Za-z0-9._-]", "_", job.label) + ".md")
             job.prompt += ("\n\nWrite your full report to %s; that file is yours alone, and a report path the brief "
-                           "names elsewhere means this one." % report)
+                           "names elsewhere means this one." % job.report)
     if not job.prompt:
         raise Refused(2, "empty prompt")
 

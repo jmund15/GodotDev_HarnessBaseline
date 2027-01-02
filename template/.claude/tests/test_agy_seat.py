@@ -130,7 +130,7 @@ def the_result_judges_the_stream_against_the_jobs_own_tools():
 
     def result(resolved):
         job = shaped(seat, resolved)
-        job.schema, job.progress, job.limited, job.add_dirs, job.run_cwd = "", "", False, [], ROOT
+        job.schema, job.progress, job.limited, job.add_dirs, job.run_cwd, job.report = "", "", False, [], ROOT, ""
         job.facts = {"SC_UPSTREAM": "gemini-3.8-flash"}
         code, output = seat.Agy().result(job, 0, text("stream.jsonl"))
         return code, json.loads(output)
