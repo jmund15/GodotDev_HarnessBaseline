@@ -500,6 +500,20 @@ def a_fenced_json_answer_is_structured_as_the_opencode_launcher_reads_it():
             and got["result"] == '{"verdict": "ok"}'), str(got)
 
 
+
+@case
+def an_answer_printed_twice_is_read_as_its_last_copy():
+    """agy can return a turn's answer once more on the next line, whole."""
+    seat = load()
+    schema = {"type": "object", "required": ["verdict"], "properties": {"verdict": {"type": "string"}}}
+    events, got = lines("base.jsonl"), []
+    for response in ('{"verdict": "a"}\n{"verdict": "b"}', '{"verdict": "a"}\nand a note', '{"verdict": "a"}\n{"other": 1}'):
+        events[-1]["result"]["response"] = response
+        got.append(parse(seat, joined(events), schema=schema))
+    return (got[0]["structured_output"] == {"verdict": "b"} and got[0]["result"] == '{"verdict": "b"}'
+            and not got[0]["is_error"] and got[1]["is_error"] and got[2]["is_error"]), str(got)
+
+
 STUB = textwrap.dedent('''
     import json, sys, time
     lines = [json.dumps(json.loads(l)) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
